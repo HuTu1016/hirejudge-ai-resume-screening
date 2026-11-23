@@ -1,4 +1,5 @@
 import asyncio
+import logging
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -8,6 +9,8 @@ import pymupdf as fitz
 import mammoth
 import pdfplumber
 from docx import Document
+
+logger = logging.getLogger(__name__)
 
 SectionKind = Literal["experience", "education", "skills", "projects", "summary", "other"]
 QuarantineReason = Literal["encrypted_pdf", "parse_error"]
@@ -244,11 +247,12 @@ async def parse_resume_file(
         try:
             fitz_text, offsets = _extract_pdf_pymupdf(file_path)
         except Exception as exc:
+            logger.warning("PyMuPDF failed to open uploaded PDF: %s", exc)
             return ParsedDocument(
                 raw_text="",
                 effective_char_count=0,
                 quarantine_reason="encrypted_pdf",
-                error_detail=f"PDF 加密或结构损坏：{exc}",
+                error_detail="PDF 文件已加密或内部结构损坏，无法提取正文（已安全隔离）",
             )
 
         best_text = fitz_text
@@ -305,11 +309,12 @@ async def parse_resume_file(
             error_detail=f"PDF 经三级解析后有效字符仍不足 50（当前 {best_eff}）",
         )
     except Exception as exc:
+        logger.warning("Unexpected document parse error: %s", exc)
         return ParsedDocument(
             raw_text="",
             effective_char_count=0,
-            quarantine_reason="encrypted_pdf",
-            error_detail=str(exc),
+            quarantine_reason="parse_error",
+            error_detail="文档解析发生内部异常，文件可能已损坏或格式不规范（已安全隔离）",
         )
 
 

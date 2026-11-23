@@ -9,6 +9,7 @@ import {
   X,
   XCircle,
 } from 'lucide-react'
+import { ApiError } from '@/api/client'
 import { useWorkbenchStore } from '@/stores/workbench-store'
 import {
   fetchBatchStatus,
@@ -65,20 +66,31 @@ export function QueueIsland({
       queryKey: ['batch-status', batchId],
       queryFn: ({ signal }: { signal: AbortSignal }) =>
         fetchBatchStatus(batchId, { signal, roleMode: role, viewEpoch }),
-      refetchInterval: (query: { state: { data?: { items: BatchQueueItem[] } } }) => {
+      refetchInterval: (query: {
+        state: { data?: { items: BatchQueueItem[] }; error?: unknown }
+      }) => {
+        if (query.state.error) return false
         const items = query.state.data?.items
         if (!items || items.length === 0) return 2500
         const hasPending = items.some((item) => !isTerminalStage(item.stage))
         return hasPending ? 2500 : false
       },
-      retry: 1,
+      retry: (failureCount: number, error: unknown) => {
+        if (error instanceof ApiError && error.status === 404) return false
+        return failureCount < 1
+      },
     })),
   })
 
-  // 统计活跃非终态任务数量并通知左侧 Rail 徽标
+  // 统计活跃非终态任务数量并通知左侧 Rail 徽标；遇到 404 失效历史批次自动清理
   React.useEffect(() => {
     let activeCount = 0
-    for (const q of batchQueries) {
+    batchQueries.forEach((q, idx) => {
+      if (q.error instanceof ApiError && q.error.status === 404) {
+        const staleId = activeBatchIds[idx]
+        if (staleId) removeBatchId(staleId)
+        return
+      }
       const items = q.data?.items ?? []
       activeCount += items.filter((item) => !isTerminalStage(item.stage)).length
       if (
@@ -90,9 +102,9 @@ export function QueueIsland({
         completedNotifyRef.current.add(q.data.batchId)
         onBatchUpdated()
       }
-    }
+    })
     onActiveCountChange(activeCount)
-  }, [batchQueries, onActiveCountChange, onBatchUpdated])
+  }, [batchQueries, activeBatchIds, removeBatchId, onActiveCountChange, onBatchUpdated])
 
   if (!islandOpen) return null
 
@@ -232,7 +244,12 @@ export function QueueIsland({
                                 ? `${item.displayCode} · ${item.originalFilename}`
                                 : item.displayCode}
                             </span>
-                            {item.stage === 'completed' ? (
+                            {item.stage === 'completed' && item.errorMessage ? (
+                              <Badge variant="warning">
+                                <AlertTriangle className="h-3 w-3" strokeWidth={1.75} aria-hidden="true" />
+                                <span>已隔离</span>
+                              </Badge>
+                            ) : item.stage === 'completed' ? (
                               <Badge variant="success">
                                 <CheckCircle2 className="h-3 w-3" strokeWidth={1.75} aria-hidden="true" />
                                 <span>完成</span>
@@ -259,7 +276,9 @@ export function QueueIsland({
                           </div>
 
                           <div className="mt-1.5 text-[11px] text-ink-secondary">
-                            {STAGE_LABEL[item.stage]}
+                            {item.stage === 'completed' && item.errorMessage
+                              ? '已移入异常文档隔离区（不占候选人编号）'
+                              : STAGE_LABEL[item.stage]}
                           </div>
 
                           {!isTerminalStage(item.stage) && (

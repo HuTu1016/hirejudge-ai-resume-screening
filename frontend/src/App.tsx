@@ -308,12 +308,12 @@ export default function App() {
       {/* Stage 7 评测门控实验室 Dialog */}
       <EvalLabDialog />
 
-      {/* 全局 3 秒非阻塞 Toast */}
+      {/* 全局 3 秒非阻塞 Toast（固定底部居中，绝不遮挡顶部岗位标题与工具栏） */}
       {toastMessage && (
         <div
           role="status"
           aria-live="polite"
-          className="pointer-events-none fixed left-1/2 top-4 z-[60] -translate-x-1/2 px-4"
+          className="pointer-events-none fixed bottom-6 left-1/2 z-[60] -translate-x-1/2 px-4"
         >
           <div className="rounded-card border border-border-control bg-ink-primary px-4 py-2 text-xs font-medium text-surface shadow-floating">
             {toastMessage}

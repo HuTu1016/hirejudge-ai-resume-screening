@@ -82,6 +82,10 @@ def test_overlapping_work_intervals_union_years():
     )
     assert 3.0 <= years <= 3.15
 
+    # 防回归：10/11/12 两位月份绝不能被截断为 1 月（2023.02 ~ 2024.12 应为 23 个月 ≈ 1.92 年）
+    years_dec = compute_union_experience_years([("2023.02", "2024.12")])
+    assert 1.85 <= years_dec <= 2.0
+
 
 def test_weighted_score_knockout_cap_and_tier_thresholds():
     dim_scores = {"skill": 88.0, "project": 84.0, "experience": 80.0, "education": 90.0}

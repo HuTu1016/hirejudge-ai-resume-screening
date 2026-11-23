@@ -133,7 +133,7 @@ def _parse_year_month(ym_str: str) -> int | None:
     if s in {"至今", "现在", "present", "now", "current"}:
         now = datetime.now()
         return now.year * 12 + now.month
-    m = re.search(r"(19\d\d|20\d\d)\s*[-./年]\s*(0?[1-9]|1[0-2])", s)
+    m = re.search(r"(19\d\d|20\d\d)\s*[-./年]\s*(1[0-2]|0?[1-9])", s)
     if m:
         return int(m.group(1)) * 12 + int(m.group(2))
     m_year = re.search(r"(19\d\d|20\d\d)", s)

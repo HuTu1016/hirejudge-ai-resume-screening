@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useState, type MouseEvent } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import {
   Briefcase,
@@ -40,14 +40,18 @@ export function LeftRailNav({ queueActiveCount, onFocusJobsSelector }: LeftRailN
   const [popoverOpen, setPopoverOpen] = useState(false)
   const isHr = role === 'hr_admin'
 
-  function handleRoleClick() {
+  function handleRoleClick(e: MouseEvent<HTMLButtonElement>) {
     if (!isHr) {
       if (!hasConfirmedAdminInSession) {
         setPopoverOpen(true)
       } else {
+        e.preventDefault()
+        setPopoverOpen(false)
         confirmEnterAdmin()
       }
     } else {
+      e.preventDefault()
+      setPopoverOpen(false)
       switchToBlindMode(queryClient)
     }
   }
@@ -139,7 +143,15 @@ export function LeftRailNav({ queueActiveCount, onFocusJobsSelector }: LeftRailN
           {darkMode ? <Sun className="h-4 w-4" aria-hidden="true" /> : <Moon className="h-4 w-4" aria-hidden="true" />}
         </button>
 
-        <Popover open={popoverOpen} onOpenChange={setPopoverOpen}>
+        <Popover
+          open={popoverOpen}
+          onOpenChange={(next) => {
+            if (next && (isHr || hasConfirmedAdminInSession)) {
+              return
+            }
+            setPopoverOpen(next)
+          }}
+        >
           <PopoverTrigger asChild>
             <button
               type="button"

@@ -77,6 +77,10 @@ async def test_langgraph_4_agent_pipeline_executes_end_to_end():
     assert "FastAPI" in result["matched_skills"]
     assert len(result["recommend_reasons"]) >= 2
 
+    # 校验项目起止日期中的 11 月/12 月未被正则截断为 1 月
+    periods = [sec["period"] for sec in result["sanitized_resume_sections"]]
+    assert any("2024.11" in p for p in periods)
+
     # 校验每一条证据原文都真实存在于 sanitized_text 中
     all_evidences = [
         ev["text"]

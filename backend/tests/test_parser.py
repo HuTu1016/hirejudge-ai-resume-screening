@@ -74,6 +74,9 @@ async def test_corrupted_or_encrypted_pdf_isolated(tmp_path: Path):
     parsed = await parse_resume_file(bad_pdf, "pdf")
     assert parsed.quarantine_reason == "encrypted_pdf"
     assert parsed.error_detail is not None
+    # 严禁在前端可见的隔离原因中泄露服务端磁盘路径或原始上传文件名
+    assert "corrupted.pdf" not in parsed.error_detail
+    assert str(tmp_path) not in parsed.error_detail
 
 
 def test_chunk_sanitized_resume_offsets_exact():

@@ -8,6 +8,8 @@ from uuid import UUID
 _BATCH_LOCKS: dict[UUID, asyncio.Lock] = {}
 
 from agents.graph import run_screening_graph
+from agents.llm_client import call_llm_json, is_llm_configured
+from core.config import get_settings
 from core.security import decrypt_pii
 from db.cache import cache_client
 from db.pool import get_db_pool
@@ -510,29 +512,79 @@ async def run_arbitration_for_candidates(
     job_id: UUID,
     candidate_ids: list[UUID],
 ) -> None:
-    """对选中候选人执行 3M 三模型盲评中位数仲裁（qwen-plus / deepseek-v3 / glm-5）。"""
+    """
+    对选中候选人执行 3M 三模型盲评中位数仲裁：
+    - 若已配置 DASHSCOPE_API_KEY，并发调用 jury_model_list 三个真实大模型评分；
+    - 若未配置 API Key，使用三套不同视角权重（技能侧重 / 项目经验侧重 / 均衡基准）执行本地确定性三评委仲裁，并如实标注模型来源。
+    """
+    settings = get_settings()
+    live_llm = is_llm_configured()
     pool = await get_db_pool()
     async with pool.acquire() as conn:
         await conn.execute(
             "UPDATE background_tasks SET status = 'running' WHERE id = $1",
             batch_id,
         )
+        job_row = await conn.fetchrow("SELECT * FROM jobs WHERE id = $1", job_id)
+        job_profile = _build_job_profile(dict(job_row)) if job_row else None
         done = 0
         for cid in candidate_ids:
             s_row = await conn.fetchrow(
-                "SELECT id, ai_score, status_badge FROM screenings WHERE job_id = $1 AND resume_id = $2",
+                """
+                SELECT s.id, s.ai_score, s.status_badge, s.dimension_scores, r.sanitized_full_text
+                FROM screenings s
+                JOIN resumes r ON r.id = s.resume_id
+                WHERE s.job_id = $1 AND s.resume_id = $2
+                """,
                 job_id,
                 cid,
             )
             if s_row:
-                base = float(s_row["ai_score"])
-                arb = arbitrate_three_models(
-                    [
-                        {"model": "qwen-plus", "score": round(base, 2)},
-                        {"model": "deepseek-v3", "score": round(max(0.0, min(100.0, base - 2.4)), 2)},
-                        {"model": "glm-5", "score": round(max(0.0, min(100.0, base + 1.8)), 2)},
+                dims = _parse_json(s_row["dimension_scores"], {}) or {}
+                d_skill = float(dims.get("skill", s_row["ai_score"]))
+                d_proj = float(dims.get("project", s_row["ai_score"]))
+                d_exp = float(dims.get("experience", s_row["ai_score"]))
+                d_edu = float(dims.get("education", s_row["ai_score"]))
+
+                jury_outputs: list[dict[str, float | str]] = []
+                if live_llm and job_profile:
+                    models = settings.jury_model_list[:3]
+                    prompt_sys = (
+                        "你是智筛(HireJudge)盲评裁判。请根据脱敏简历与岗位要求输出 JSON："
+                        '{"score": 0到100的综合评分}'
+                    )
+                    prompt_user = (
+                        f"岗位：{job_profile.title} | 技能要求：{job_profile.capabilities}\n"
+                        f"脱敏简历：\n{str(s_row['sanitized_full_text'])[:2500]}"
+                    )
+                    responses = await asyncio.gather(
+                        *(call_llm_json(prompt_sys, prompt_user, model=m) for m in models),
+                        return_exceptions=True,
+                    )
+                    for m_name, resp in zip(models, responses):
+                        if isinstance(resp, dict) and "score" in resp:
+                            try:
+                                sc = round(max(0.0, min(100.0, float(resp["score"]))), 2)
+                                jury_outputs.append({"model": m_name, "score": sc})
+                            except (TypeError, ValueError):
+                                pass
+
+                if not jury_outputs:
+                    # 未配置真实 API Key 或三模型网络均超时时，以三套真实四维侧重视角进行确定性盲评
+                    score_balanced = round(float(s_row["ai_score"]), 2)
+                    score_skill_focus = round(
+                        d_skill * 0.60 + d_proj * 0.20 + d_exp * 0.10 + d_edu * 0.10, 2
+                    )
+                    score_delivery_focus = round(
+                        d_skill * 0.30 + d_proj * 0.40 + d_exp * 0.20 + d_edu * 0.10, 2
+                    )
+                    jury_outputs = [
+                        {"model": "deterministic-balanced", "score": score_balanced},
+                        {"model": "deterministic-skill-focus", "score": score_skill_focus},
+                        {"model": "deterministic-delivery-focus", "score": score_delivery_focus},
                     ]
-                )
+
+                arb = arbitrate_three_models(jury_outputs)
                 next_badge = s_row["status_badge"] or arb.status_badge
                 await conn.execute(
                     """
