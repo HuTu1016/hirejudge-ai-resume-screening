@@ -1,0 +1,50 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "HireJudgeRubricEvaluationSchema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "dimension_scores",
+    "ai_score",
+    "tier",
+    "knockout_failed",
+    "has_prompt_injection",
+    "recommend_reasons",
+    "risk_points"
+  ],
+  "properties": {
+    "dimension_scores": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["skill", "project", "experience", "education"],
+      "properties": {
+        "skill": { "type": "number", "minimum": 0, "maximum": 100 },
+        "project": { "type": "number", "minimum": 0, "maximum": 100 },
+        "experience": { "type": "number", "minimum": 0, "maximum": 100 },
+        "education": { "type": "number", "minimum": 0, "maximum": 100 }
+      }
+    },
+    "ai_score": { "type": "number", "minimum": 0, "maximum": 100 },
+    "tier": { "type": "string", "enum": ["强烈推荐", "建议复核", "不予推荐"] },
+    "knockout_failed": { "type": "boolean" },
+    "has_prompt_injection": { "type": "boolean" },
+    "recommend_reasons": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["index", "text", "evidence_index"],
+        "properties": {
+          "index": { "type": "integer", "minimum": 1 },
+          "text": { "type": "string", "minLength": 4 },
+          "evidence_index": { "type": "integer", "minimum": 1 }
+        }
+      }
+    },
+    "risk_points": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "type": "string", "minLength": 2 }
+    }
+  }
+}

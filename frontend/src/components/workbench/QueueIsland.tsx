@@ -1,0 +1,339 @@
+import * as React from 'react'
+import { useQueries } from '@tanstack/react-query'
+import {
+  AlertTriangle,
+  CheckCircle2,
+  Loader2,
+  RefreshCw,
+  Trash2,
+  X,
+  XCircle,
+} from 'lucide-react'
+import { useWorkbenchStore } from '@/stores/workbench-store'
+import {
+  fetchBatchStatus,
+  resolveBatchConflict,
+  retryBatchItem,
+} from '@/api/hirejudge'
+import type { BatchMicroStage, BatchQueueItem } from '@/types/hirejudge'
+import { Button } from '@/components/ui/button'
+import { Badge } from '@/components/ui/badge'
+
+const STAGE_LABEL: Record<BatchMicroStage, string> = {
+  uploading: '正在校验与上传',
+  ocr_parsing: '正文与结构化解析',
+  pii_masking: '隐私 PII 脱敏剥离',
+  scoring: '多维度模型打分中',
+  completed: '已完成入库',
+  person_conflict: '检测到同人历史记录冲突',
+  prompt_injection_locked: '注入告警已拦截隔离',
+  timeout_failed: '解析或模型调用超时失败',
+}
+
+function isTerminalStage(stage: BatchMicroStage): boolean {
+  return (
+    stage === 'completed' ||
+    stage === 'prompt_injection_locked' ||
+    stage === 'timeout_failed'
+  )
+}
+
+interface QueueIslandProps {
+  onBatchUpdated: () => void
+  onActiveCountChange: (count: number) => void
+}
+
+export function QueueIsland({
+  onBatchUpdated,
+  onActiveCountChange,
+}: QueueIslandProps) {
+  const {
+    role,
+    viewEpoch,
+    islandOpen,
+    activeBatchIds,
+    toggleIsland,
+    removeBatchId,
+    showToast,
+  } = useWorkbenchStore()
+
+  const [busyItemId, setBusyItemId] = React.useState<string | null>(null)
+  const completedNotifyRef = React.useRef<Set<string>>(new Set())
+
+  const batchQueries = useQueries({
+    queries: activeBatchIds.map((batchId) => ({
+      queryKey: ['batch-status', batchId],
+      queryFn: ({ signal }: { signal: AbortSignal }) =>
+        fetchBatchStatus(batchId, { signal, roleMode: role, viewEpoch }),
+      refetchInterval: (query: { state: { data?: { items: BatchQueueItem[] } } }) => {
+        const items = query.state.data?.items
+        if (!items || items.length === 0) return 2500
+        const hasPending = items.some((item) => !isTerminalStage(item.stage))
+        return hasPending ? 2500 : false
+      },
+      retry: 1,
+    })),
+  })
+
+  // 统计活跃非终态任务数量并通知左侧 Rail 徽标
+  React.useEffect(() => {
+    let activeCount = 0
+    for (const q of batchQueries) {
+      const items = q.data?.items ?? []
+      activeCount += items.filter((item) => !isTerminalStage(item.stage)).length
+      if (
+        q.data &&
+        items.length > 0 &&
+        items.every((item) => isTerminalStage(item.stage)) &&
+        !completedNotifyRef.current.has(q.data.batchId)
+      ) {
+        completedNotifyRef.current.add(q.data.batchId)
+        onBatchUpdated()
+      }
+    }
+    onActiveCountChange(activeCount)
+  }, [batchQueries, onActiveCountChange, onBatchUpdated])
+
+  if (!islandOpen) return null
+
+  const handleResolveConflict = async (
+    batchId: string,
+    itemId: string,
+    decision: 'overwrite_reassess' | 'keep_existing_skip'
+  ) => {
+    if (role !== 'hr_admin') {
+      showToast('冲突裁决仅限 HR 管理员操作')
+      return
+    }
+    setBusyItemId(itemId)
+    try {
+      await resolveBatchConflict(batchId, itemId, decision, {
+        roleMode: role,
+        viewEpoch,
+      })
+      showToast(
+        decision === 'overwrite_reassess' ? '已选择覆盖并重新评估' : '已保留既有候选人记录'
+      )
+      onBatchUpdated()
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '冲突裁决失败')
+    } finally {
+      setBusyItemId(null)
+    }
+  }
+
+  const handleRetryItem = async (batchId: string, itemId: string) => {
+    if (role !== 'hr_admin') {
+      showToast('仅 HR 管理员可重试失败简历')
+      return
+    }
+    setBusyItemId(itemId)
+    try {
+      await retryBatchItem(batchId, itemId, { roleMode: role, viewEpoch })
+      showToast('已重新提交该简历进入解析队列')
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '重试请求失败')
+    } finally {
+      setBusyItemId(null)
+    }
+  }
+
+  return (
+    <>
+      <div
+        className="fixed inset-0 z-40 backdrop-blur-[1px]"
+        style={{ backgroundColor: 'var(--overlay-scrim)' }}
+        onClick={() => toggleIsland(false)}
+        aria-hidden="true"
+      />
+      <aside
+        role="dialog"
+        aria-modal="true"
+        aria-label="实时筛选队列与冲突裁决中心"
+        className="drawer-motion fixed inset-y-0 right-0 z-50 flex w-[460px] max-w-[92vw] flex-col border-l border-border-control bg-surface shadow-drawer"
+      >
+        <header className="flex items-center justify-between border-b border-border-subtle bg-elevated px-5 py-3.5">
+          <div>
+            <h2 className="text-sm font-bold text-ink-primary">实时筛选任务队列</h2>
+            <p className="text-[11px] text-ink-muted">
+              支持微阶段进度追踪、文件冲突裁决与失败单条重试
+            </p>
+          </div>
+          <Button
+            variant="ghost"
+            size="icon"
+            onClick={() => toggleIsland(false)}
+            aria-label="关闭任务队列抽屉"
+          >
+            <X className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
+          </Button>
+        </header>
+
+        <div className="flex-1 space-y-4 overflow-y-auto overscroll-contain p-4">
+          {activeBatchIds.length === 0 ? (
+            <div className="rounded-card border border-dashed border-border-control bg-canvas p-8 text-center">
+              <p className="text-xs font-semibold text-ink-primary">当前暂无活跃上传批次</p>
+              <p className="mt-1 text-xs text-ink-muted">
+                在 HR 管理员模式下批量拖拽或上传简历后，此处将实时显示脱敏与模型打分微阶段。
+              </p>
+            </div>
+          ) : (
+            activeBatchIds.map((batchId, idx) => {
+              const query = batchQueries[idx]
+              const items = query?.data?.items ?? []
+              return (
+                <section
+                  key={batchId}
+                  className="rounded-card border border-border-subtle bg-canvas p-3.5"
+                >
+                  <div className="mb-2.5 flex items-center justify-between gap-2 border-b border-border-subtle pb-2">
+                    <span className="font-mono text-xs font-bold text-ink-primary">
+                      批次 {batchId}
+                    </span>
+                    <div className="flex items-center gap-1">
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => void query?.refetch()}
+                        aria-label="刷新批次状态"
+                      >
+                        <RefreshCw className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => removeBatchId(batchId)}
+                        aria-label="移除该批次记录"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
+                      </Button>
+                    </div>
+                  </div>
+
+                  {query?.isLoading ? (
+                    <div className="flex items-center gap-2 py-3 text-xs text-ink-secondary">
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                      <span>正在同步队列状态...</span>
+                    </div>
+                  ) : query?.isError ? (
+                    <div className="rounded-control border border-danger-border bg-danger-bg p-2.5 text-xs text-danger-fg">
+                      {(query.error as Error)?.message || '读取批次状态失败'}
+                    </div>
+                  ) : (
+                    <div className="space-y-2.5">
+                      {items.map((item) => (
+                        <div
+                          key={item.itemId}
+                          className="rounded-control border border-border-subtle bg-surface p-2.5 text-xs"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="truncate font-mono font-semibold text-ink-primary">
+                              {role === 'hr_admin' && item.originalFilename
+                                ? `${item.displayCode} · ${item.originalFilename}`
+                                : item.displayCode}
+                            </span>
+                            {item.stage === 'completed' ? (
+                              <Badge variant="success">
+                                <CheckCircle2 className="h-3 w-3" strokeWidth={1.75} aria-hidden="true" />
+                                <span>完成</span>
+                              </Badge>
+                            ) : item.stage === 'person_conflict' ||
+                              item.stage === 'prompt_injection_locked' ? (
+                              <Badge variant="warning">
+                                <AlertTriangle className="h-3 w-3" strokeWidth={1.75} aria-hidden="true" />
+                                <span>
+                                  {item.stage === 'person_conflict' ? '冲突' : '隔离'}
+                                </span>
+                              </Badge>
+                            ) : item.stage === 'timeout_failed' ? (
+                              <Badge variant="danger">
+                                <XCircle className="h-3 w-3" strokeWidth={1.75} aria-hidden="true" />
+                                <span>失败</span>
+                              </Badge>
+                            ) : (
+                              <Badge variant="calibrated">
+                                <Loader2 className="h-3 w-3 animate-spin" strokeWidth={1.75} aria-hidden="true" />
+                                <span className="tabular-nums-strict">{item.progress}%</span>
+                              </Badge>
+                            )}
+                          </div>
+
+                          <div className="mt-1.5 text-[11px] text-ink-secondary">
+                            {STAGE_LABEL[item.stage]}
+                          </div>
+
+                          {!isTerminalStage(item.stage) && (
+                            <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-border-subtle">
+                              <div
+                                className="h-full rounded-full bg-accent transition-all duration-200"
+                                style={{
+                                  width: `${Math.min(100, Math.max(4, item.progress))}%`,
+                                }}
+                              />
+                            </div>
+                          )}
+
+                          {item.errorMessage && (
+                            <p className="mt-1.5 text-[11px] text-danger-fg">
+                              {item.errorMessage}
+                            </p>
+                          )}
+
+                          {item.stage === 'person_conflict' && role === 'hr_admin' && (
+                            <div className="mt-2 flex flex-wrap gap-1.5">
+                              <Button
+                                variant="primary"
+                                size="sm"
+                                loading={busyItemId === item.itemId}
+                                onClick={() =>
+                                  void handleResolveConflict(
+                                    batchId,
+                                    item.itemId,
+                                    'overwrite_reassess'
+                                  )
+                                }
+                              >
+                                覆盖并重评
+                              </Button>
+                              <Button
+                                variant="default"
+                                size="sm"
+                                loading={busyItemId === item.itemId}
+                                onClick={() =>
+                                  void handleResolveConflict(
+                                    batchId,
+                                    item.itemId,
+                                    'keep_existing_skip'
+                                  )
+                                }
+                              >
+                                保留原记录跳过
+                              </Button>
+                            </div>
+                          )}
+
+                          {item.stage === 'timeout_failed' && role === 'hr_admin' && (
+                            <div className="mt-2">
+                              <Button
+                                variant="default"
+                                size="sm"
+                                loading={busyItemId === item.itemId}
+                                onClick={() => void handleRetryItem(batchId, item.itemId)}
+                              >
+                                重试该文件
+                              </Button>
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </section>
+              )
+            })
+          )}
+        </div>
+      </aside>
+    </>
+  )
+}

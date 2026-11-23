@@ -1,0 +1,40 @@
+name: hirejudge
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    container_name: hirejudge-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: hirejudge
+      POSTGRES_USER: hirejudge
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-hirejudge_dev_pwd}
+    ports:
+      - "5433:5432"
+    volumes:
+      - hirejudge_pgdata:/var/lib/postgresql/data
+      - ./backend/db/schema.sql:/docker-entrypoint-initdb.d/01_schema.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U hirejudge -d hirejudge"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    container_name: hirejudge-redis
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "6379:6379"
+    volumes:
+      - hirejudge_redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  hirejudge_pgdata:
+  hirejudge_redisdata:

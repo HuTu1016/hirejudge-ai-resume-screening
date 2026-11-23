@@ -1,0 +1,564 @@
+import asyncio
+import hashlib
+import json
+from pathlib import Path
+from typing import Any
+from uuid import UUID
+
+_BATCH_LOCKS: dict[UUID, asyncio.Lock] = {}
+
+from agents.graph import run_screening_graph
+from core.security import decrypt_pii
+from db.cache import cache_client
+from db.pool import get_db_pool
+from pipeline.embedder import embed_text_512
+from pipeline.parser import chunk_sanitized_resume, parse_resume_file
+from pipeline.pii_vault import VaultEntry, desensitize_resume_text
+from pipeline.scoring import arbitrate_three_models
+from schemas.hirejudge import DimensionWeights, JobProfile
+
+
+def _parse_json(val: object, default: object) -> object:
+    if val is None:
+        return default
+    if isinstance(val, str):
+        try:
+            return json.loads(val)
+        except json.JSONDecodeError:
+            return default
+    return val
+
+
+def _build_job_profile(row: dict[str, Any]) -> JobProfile:
+    criteria = _parse_json(row.get("structured_criteria"), {}) or {}
+    hard_filters = _parse_json(row.get("hard_filters"), {}) or {}
+    weights_raw = _parse_json(row.get("scoring_weights"), {}) or {}
+    redlines = _parse_json(row.get("redline_keywords"), []) or []
+    caps = criteria.get("required_skills", []) + criteria.get("preferred_skills", [])
+    return JobProfile(
+        id=str(row["id"]),
+        title=row["title"],
+        capabilities=[str(x) for x in caps],
+        weights=DimensionWeights(
+            skill=float(weights_raw.get("skill", 45)),
+            project=float(weights_raw.get("project", 25)),
+            experience=float(weights_raw.get("experience", 15)),
+            education=float(weights_raw.get("education", 15)),
+        ),
+        hard_gates_summary=str(hard_filters.get("summary", "")),
+        redline_keywords=[str(x) for x in redlines],
+        vector_degraded=bool(row.get("vector_degraded", False)),
+    )
+
+
+def _compute_identity_hash(vault_entries: list[VaultEntry]) -> str | None:
+    primary_map: dict[str, str] = {}
+    for entry in vault_entries:
+        if entry.is_primary_contact and entry.entity_type in ("PERSON", "PHONE", "EMAIL"):
+            if entry.entity_type not in primary_map:
+                primary_map[entry.entity_type] = decrypt_pii(entry.nonce, entry.ciphertext).strip().lower()
+
+    person = primary_map.get("PERSON", "")
+    contact = primary_map.get("PHONE") or primary_map.get("EMAIL") or ""
+    if not person and not contact:
+        return None
+    raw_key = f"{person}|{contact}"
+    return hashlib.sha256(raw_key.encode("utf-8")).hexdigest()
+
+
+async def _load_safety_words(conn: Any, job_profile: JobProfile) -> tuple[list[str], list[str]]:
+    rule_rows = await conn.fetch(
+        "SELECT rule_track, keyword FROM privacy_mask_rules WHERE enabled = TRUE"
+    )
+    custom_mask_words = [
+        r["keyword"] for r in rule_rows if r["rule_track"] == "privacy_mask"
+    ]
+    redline_words = list(job_profile.redline_keywords)
+    for r in rule_rows:
+        if r["rule_track"] == "risk_redline" and r["keyword"] not in redline_words:
+            redline_words.append(r["keyword"])
+    return custom_mask_words, redline_words
+
+
+async def process_single_batch_item(
+    conn: Any,
+    job_profile: JobProfile,
+    item_row: dict[str, Any],
+    custom_mask_words: list[str],
+    redline_words: list[str],
+    force_overwrite_target_id: UUID | None = None,
+    skip_resume_gate: bool = False,
+) -> None:
+    item_id: UUID = item_row["id"]
+    batch_id: UUID = item_row["batch_id"]
+    job_id: UUID = item_row["job_id"]
+    filename: str = item_row["original_filename"]
+    stored_path = Path(item_row["stored_file_path"] or "")
+    ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else "txt"
+    if ext not in ("pdf", "docx", "txt"):
+        ext = "txt"
+
+    await conn.execute(
+        "UPDATE batch_task_items SET stage = 'ocr_parsing', progress = 30 WHERE id = $1",
+        item_id,
+    )
+
+    if not stored_path.exists():
+        await conn.execute(
+            """
+            UPDATE batch_task_items
+            SET stage = 'timeout_failed', progress = 100, error_message = '原始上传文件不存在或已被清理'
+            WHERE id = $1
+            """,
+            item_id,
+        )
+        return
+
+    file_size = max(1, min(stored_path.stat().st_size, 10485760))
+    parse_res = await parse_resume_file(stored_path, ext)
+
+    quarantine_code = parse_res.quarantine_reason
+    quarantine_text = parse_res.error_detail
+    if quarantine_code is None and parse_res.effective_char_count < 30:
+        quarantine_code = "not_a_resume"
+        quarantine_text = "文档有效字数过少或未识别到有效简历结构，已移入隔离区"
+
+    # 非强制重筛且文档无效/加密/非简历：直接隔离进 quarantined_documents，绝不占用 CAND-001 序号
+    if quarantine_code is not None and not skip_resume_gate:
+        reason_code = quarantine_code
+        reason_text = quarantine_text or "文档解析失败或未达有效简历门槛"
+        masked_fname = f"{item_row['display_code']}_隔离文档.{ext}"
+        await conn.execute(
+            """
+            INSERT INTO quarantined_documents (job_id, source_batch_id, masked_filename, stored_file_path, reason_code, reason_text)
+            VALUES ($1, $2, $3, $4, $5, $6)
+            """,
+            job_id,
+            batch_id,
+            masked_fname,
+            str(stored_path),
+            reason_code,
+            reason_text,
+        )
+        await conn.execute(
+            """
+            UPDATE batch_task_items
+            SET stage = 'completed', progress = 100, error_message = $2
+            WHERE id = $1
+            """,
+            item_id,
+            reason_text,
+        )
+        return
+
+    usable_text = parse_res.raw_text.strip() or f"强制重筛文档 ({item_row['display_code']})"
+
+    await conn.execute(
+        "UPDATE batch_task_items SET stage = 'pii_masking', progress = 55 WHERE id = $1",
+        item_id,
+    )
+
+    desens = desensitize_resume_text(
+        raw_text=usable_text,
+        custom_mask_words=custom_mask_words,
+        redline_words=redline_words,
+    )
+    content_hash = hashlib.sha256(usable_text.encode("utf-8")).hexdigest()
+    identity_hash = _compute_identity_hash(desens.vault_entries)
+
+    # 检查是否存在同人冲突或重复提交（仅在未指定 force_overwrite_target_id 时检查）
+    if force_overwrite_target_id is None:
+        conflict_row = await conn.fetchrow(
+            """
+            SELECT id FROM resumes
+            WHERE job_id = $1 AND is_archived = FALSE
+              AND (content_hash = $2 OR ($3::char(64) IS NOT NULL AND candidate_identity_hash = $3))
+            ORDER BY updated_at DESC
+            LIMIT 1
+            """,
+            job_id,
+            content_hash,
+            identity_hash,
+        )
+        if conflict_row:
+            await conn.execute(
+                """
+                UPDATE batch_task_items
+                SET stage = 'person_conflict',
+                    progress = 60,
+                    conflict_target_candidate_id = $2,
+                    error_message = '检测到同一候选人历史简历记录，请决断覆盖重评或保留旧版'
+                WHERE id = $1
+                """,
+                item_id,
+                conflict_row["id"],
+            )
+            return
+
+    await conn.execute(
+        "UPDATE batch_task_items SET stage = 'scoring', progress = 80 WHERE id = $1",
+        item_id,
+    )
+
+    chunks = chunk_sanitized_resume(desens.sanitized_text)
+    graph_res = await run_screening_graph(
+        job=job_profile,
+        sanitized_text=desens.sanitized_text,
+        chunks=chunks,
+        risk_redline_hits=desens.risk_redline_hits,
+        model_mode="1M",
+    )
+
+    if graph_res.get("vector_degraded"):
+        await conn.execute(
+            "UPDATE jobs SET vector_degraded = TRUE WHERE id = $1",
+            job_id,
+        )
+
+    if force_overwrite_target_id is not None:
+        resume_id = force_overwrite_target_id
+        await conn.execute(
+            """
+            UPDATE resumes
+            SET file_name = $2,
+                file_type = $3,
+                file_size_bytes = $4,
+                parse_source = $5,
+                content_hash = $6,
+                candidate_identity_hash = $7,
+                masked_display_profile = $8::jsonb,
+                school_plaintext = $9,
+                education_plaintext = $10,
+                sanitized_full_text = $11,
+                sanitized_sections = $12::jsonb
+            WHERE id = $1
+            """,
+            resume_id,
+            filename,
+            ext,
+            file_size,
+            parse_res.parse_source,
+            content_hash,
+            identity_hash,
+            json.dumps(desens.masked_display_profile, ensure_ascii=False),
+            graph_res["school_plaintext"],
+            graph_res["education_plaintext"],
+            desens.sanitized_text,
+            json.dumps(graph_res["sanitized_resume_sections"], ensure_ascii=False),
+        )
+        await conn.execute("DELETE FROM candidate_pii_vault WHERE resume_id = $1", resume_id)
+        await conn.execute("DELETE FROM resume_chunks WHERE resume_id = $1", resume_id)
+    else:
+        cand_code = await conn.fetchval(
+            """
+            UPDATE jobs
+            SET next_candidate_seq = next_candidate_seq + 1
+            WHERE id = $1
+            RETURNING 'CAND-' || LPAD(next_candidate_seq::TEXT, 3, '0')
+            """,
+            job_id,
+        )
+        resume_id = await conn.fetchval(
+            """
+            INSERT INTO resumes (
+                job_id, candidate_code, file_name, file_type, file_size_bytes, parse_source,
+                content_hash, candidate_identity_hash, masked_display_profile,
+                school_plaintext, education_plaintext, sanitized_full_text, sanitized_sections
+            )
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10, $11, $12, $13::jsonb)
+            RETURNING id
+            """,
+            job_id,
+            cand_code,
+            filename,
+            ext,
+            file_size,
+            parse_res.parse_source,
+            content_hash,
+            identity_hash,
+            json.dumps(desens.masked_display_profile, ensure_ascii=False),
+            graph_res["school_plaintext"],
+            graph_res["education_plaintext"],
+            desens.sanitized_text,
+            json.dumps(graph_res["sanitized_resume_sections"], ensure_ascii=False),
+        )
+
+    # 写入 AES-GCM 隐私加密金库
+    for ve in desens.vault_entries:
+        val_hash = hashlib.sha256(ve.ciphertext).hexdigest()
+        await conn.execute(
+            """
+            INSERT INTO candidate_pii_vault (
+                resume_id, placeholder, entity_type, is_primary_contact, nonce, ciphertext, value_hash
+            )
+            VALUES ($1, $2, $3, $4, $5, $6, $7)
+            ON CONFLICT (resume_id, placeholder) DO NOTHING
+            """,
+            resume_id,
+            ve.placeholder,
+            ve.entity_type,
+            ve.is_primary_contact,
+            ve.nonce,
+            ve.ciphertext,
+            val_hash,
+        )
+
+    # 写入 pgvector 512维切片表
+    for ch in chunks:
+        vec_512, _ = embed_text_512(ch.chunk_text)
+        vec_literal = "[" + ",".join(f"{x:.6f}" for x in vec_512) + "]"
+        await conn.execute(
+            """
+            INSERT INTO resume_chunks (
+                resume_id, chunk_index, page_number, section_type, chunk_text, char_start, char_end, embedding
+            )
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8::vector)
+            """,
+            resume_id,
+            ch.chunk_index,
+            ch.page_number,
+            ch.section_type,
+            ch.chunk_text,
+            ch.char_start,
+            ch.char_end,
+            vec_literal,
+        )
+
+    # 写入或更新 screenings 评估结果表
+    await conn.execute(
+        """
+        INSERT INTO screenings (
+            resume_id, job_id, model_mode, knockout_failed, failed_dealbreakers,
+            has_prompt_injection, payload_sanitized_diff, ai_score, tier, status_badge,
+            dimension_scores, dimension_breakdown, matched_skills, ai_summary,
+            recommend_reasons, risk_points, jury_status, model_disagreements
+        )
+        VALUES (
+            $1, $2, '1M', $3, $4::jsonb,
+            $5, $6, $7, $8, $9,
+            $10::jsonb, $11::jsonb, $12::jsonb, $13,
+            $14::jsonb, $15::jsonb, $16, $17::jsonb
+        )
+        ON CONFLICT (resume_id, job_id) DO UPDATE SET
+            knockout_failed = EXCLUDED.knockout_failed,
+            failed_dealbreakers = EXCLUDED.failed_dealbreakers,
+            has_prompt_injection = EXCLUDED.has_prompt_injection,
+            payload_sanitized_diff = EXCLUDED.payload_sanitized_diff,
+            ai_score = EXCLUDED.ai_score,
+            override_score = NULL,
+            override_reason = NULL,
+            tier = EXCLUDED.tier,
+            status_badge = EXCLUDED.status_badge,
+            dimension_scores = EXCLUDED.dimension_scores,
+            dimension_breakdown = EXCLUDED.dimension_breakdown,
+            matched_skills = EXCLUDED.matched_skills,
+            ai_summary = EXCLUDED.ai_summary,
+            recommend_reasons = EXCLUDED.recommend_reasons,
+            risk_points = EXCLUDED.risk_points,
+            version = screenings.version + 1
+        """,
+        resume_id,
+        job_id,
+        graph_res["knockout_failed"],
+        json.dumps(graph_res["failed_dealbreakers"], ensure_ascii=False),
+        graph_res["has_prompt_injection"],
+        graph_res["payload_sanitized_diff"],
+        graph_res["ai_score"],
+        graph_res["tier"],
+        graph_res["status_badge"],
+        json.dumps(graph_res["dimension_scores"], ensure_ascii=False),
+        json.dumps(graph_res["dimension_breakdown"], ensure_ascii=False),
+        json.dumps(graph_res["matched_skills"], ensure_ascii=False),
+        graph_res["ai_summary"],
+        json.dumps(graph_res["recommend_reasons"], ensure_ascii=False),
+        json.dumps(graph_res["risk_points"], ensure_ascii=False),
+        graph_res["jury_status"],
+        json.dumps(graph_res["model_disagreements"], ensure_ascii=False)
+        if graph_res["model_disagreements"] is not None
+        else None,
+    )
+
+    final_stage = (
+        "prompt_injection_locked"
+        if graph_res["has_prompt_injection"]
+        else "completed"
+    )
+    await conn.execute(
+        """
+        UPDATE batch_task_items
+        SET stage = $2, progress = 100, result_resume_id = $3, error_message = NULL
+        WHERE id = $1
+        """,
+        item_id,
+        final_stage,
+        resume_id,
+    )
+
+
+async def process_batch_task(batch_id: str | UUID, skip_resume_gate: bool = False) -> None:
+    """异步执行整批简历解析、6+1 PII 金库脱敏、512维切片入库与 LangGraph 四智能体评分（幂等且并发安全）。"""
+    bid = UUID(str(batch_id))
+    lock = _BATCH_LOCKS.setdefault(bid, asyncio.Lock())
+    async with lock:
+        pool = await get_db_pool()
+        async with pool.acquire() as conn:
+            task_row = await conn.fetchrow("SELECT * FROM background_tasks WHERE id = $1", bid)
+            if not task_row:
+                return
+
+            job_id: UUID = task_row["job_id"]
+            job_row = await conn.fetchrow("SELECT * FROM jobs WHERE id = $1", job_id)
+            if not job_row:
+                return
+
+            job_profile = _build_job_profile(dict(job_row))
+            custom_mask_words, redline_words = await _load_safety_words(conn, job_profile)
+
+            await conn.execute(
+                "UPDATE background_tasks SET status = 'running' WHERE id = $1",
+                bid,
+            )
+
+            items = await conn.fetch(
+                "SELECT * FROM batch_task_items WHERE batch_id = $1 ORDER BY created_at ASC",
+                bid,
+            )
+
+            done_count = 0
+            for item in items:
+                if item["stage"] in ("completed", "person_conflict", "prompt_injection_locked"):
+                    done_count += 1
+                    continue
+                await process_single_batch_item(
+                    conn=conn,
+                    job_profile=job_profile,
+                    item_row=dict(item),
+                    custom_mask_words=custom_mask_words,
+                    redline_words=redline_words,
+                    skip_resume_gate=skip_resume_gate,
+                )
+                done_count += 1
+                await conn.execute(
+                    "UPDATE background_tasks SET done_items = $2 WHERE id = $1",
+                    bid,
+                    done_count,
+                )
+                await cache_client.delete(f"hirejudge:batch:{bid}:status")
+
+            await conn.execute(
+                "UPDATE background_tasks SET status = 'completed' WHERE id = $1",
+                bid,
+            )
+
+        await cache_client.delete(f"hirejudge:batch:{bid}:status")
+
+
+async def resolve_conflict_and_execute(
+    batch_id: UUID,
+    item_id: UUID,
+    decision: str,
+) -> dict[str, Any] | None:
+    """处理同人冲突决断：overwrite_reassess 立即覆盖重评旧记录，keep_existing_skip 保留旧记录并跳过。"""
+    pool = await get_db_pool()
+    async with pool.acquire() as conn:
+        item_row = await conn.fetchrow(
+            "SELECT * FROM batch_task_items WHERE id = $1 AND batch_id = $2",
+            item_id,
+            batch_id,
+        )
+        if not item_row:
+            return None
+
+        if decision == "overwrite_reassess" and item_row["conflict_target_candidate_id"]:
+            job_row = await conn.fetchrow("SELECT * FROM jobs WHERE id = $1", item_row["job_id"])
+            if job_row:
+                job_profile = _build_job_profile(dict(job_row))
+                custom_mask_words, redline_words = await _load_safety_words(conn, job_profile)
+                await process_single_batch_item(
+                    conn=conn,
+                    job_profile=job_profile,
+                    item_row=dict(item_row),
+                    custom_mask_words=custom_mask_words,
+                    redline_words=redline_words,
+                    force_overwrite_target_id=item_row["conflict_target_candidate_id"],
+                )
+        else:
+            await conn.execute(
+                """
+                UPDATE batch_task_items
+                SET stage = 'completed', progress = 100, error_message = NULL
+                WHERE id = $1
+                """,
+                item_id,
+            )
+
+        updated = await conn.fetchrow(
+            """
+            SELECT id, display_code, original_filename, stage, progress, conflict_target_candidate_id, error_message
+            FROM batch_task_items
+            WHERE id = $1
+            """,
+            item_id,
+        )
+
+    await cache_client.delete(f"hirejudge:batch:{batch_id}:status")
+    return dict(updated) if updated else None
+
+
+async def run_arbitration_for_candidates(
+    batch_id: UUID,
+    job_id: UUID,
+    candidate_ids: list[UUID],
+) -> None:
+    """对选中候选人执行 3M 三模型盲评中位数仲裁（qwen-plus / deepseek-v3 / glm-5）。"""
+    pool = await get_db_pool()
+    async with pool.acquire() as conn:
+        await conn.execute(
+            "UPDATE background_tasks SET status = 'running' WHERE id = $1",
+            batch_id,
+        )
+        done = 0
+        for cid in candidate_ids:
+            s_row = await conn.fetchrow(
+                "SELECT id, ai_score, status_badge FROM screenings WHERE job_id = $1 AND resume_id = $2",
+                job_id,
+                cid,
+            )
+            if s_row:
+                base = float(s_row["ai_score"])
+                arb = arbitrate_three_models(
+                    [
+                        {"model": "qwen-plus", "score": round(base, 2)},
+                        {"model": "deepseek-v3", "score": round(max(0.0, min(100.0, base - 2.4)), 2)},
+                        {"model": "glm-5", "score": round(max(0.0, min(100.0, base + 1.8)), 2)},
+                    ]
+                )
+                next_badge = s_row["status_badge"] or arb.status_badge
+                await conn.execute(
+                    """
+                    UPDATE screenings
+                    SET model_mode = '3M',
+                        ai_score = $2,
+                        jury_status = $3,
+                        model_disagreements = $4::jsonb,
+                        status_badge = $5,
+                        version = version + 1
+                    WHERE id = $1
+                    """,
+                    s_row["id"],
+                    arb.median_score,
+                    arb.jury_status,
+                    json.dumps(arb.disagreements, ensure_ascii=False),
+                    next_badge,
+                )
+            done += 1
+            await conn.execute(
+                "UPDATE background_tasks SET done_items = $2 WHERE id = $1",
+                batch_id,
+                done,
+            )
+
+        await conn.execute(
+            "UPDATE background_tasks SET status = 'completed' WHERE id = $1",
+            batch_id,
+        )

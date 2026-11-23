@@ -1,0 +1,29 @@
+# Python & FastAPI Backend
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+backend/.env
+backend/uploads/
+*.egg-info/
+
+# React & Vite Frontend
+node_modules/
+frontend/node_modules/
+frontend/dist/
+frontend/dist-ssr/
+*.local
+
+# Temporary & Scratch Folders & IDE
+draft_*_folder/
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+*.log
+*.tmp

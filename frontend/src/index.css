@@ -1,0 +1,216 @@
+@import './styles/tokens.css';
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  * {
+    box-sizing: border-box;
+  }
+
+  html,
+  body {
+    margin: 0;
+    padding: 0;
+    min-height: 100%;
+    font-family: var(--font-sans);
+    font-size: 14px;
+    line-height: 1.5;
+    color: var(--text-primary);
+    background-color: var(--bg-canvas);
+    overflow-x: hidden;
+    -webkit-font-smoothing: antialiased;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  ::selection {
+    background-color: var(--accent-primary-soft);
+    color: var(--calibrated-fg);
+  }
+
+  ::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  ::-webkit-scrollbar-thumb {
+    background: var(--border-subtle);
+    border-radius: 999px;
+  }
+
+  ::-webkit-scrollbar-thumb:hover {
+    background: var(--border-control);
+  }
+
+  button,
+  a,
+  input,
+  select,
+  textarea,
+  summary {
+    touch-action: manipulation;
+  }
+
+  select,
+  input,
+  textarea {
+    background-color: var(--bg-surface);
+    color: var(--text-primary);
+  }
+
+  button:focus-visible,
+  a:focus-visible,
+  input:focus-visible,
+  select:focus-visible,
+  textarea:focus-visible,
+  summary:focus-visible,
+  [tabindex]:focus-visible {
+    outline: 2px solid var(--border-focus);
+    outline-offset: 2px;
+    box-shadow: 0 0 0 2px var(--bg-surface);
+  }
+}
+
+@layer utilities {
+  .tabular-nums-strict {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums lining-nums;
+    font-feature-settings: 'tnum' 1, 'lnum' 1;
+  }
+
+  .wrap-anywhere {
+    overflow-wrap: anywhere;
+    word-break: break-word;
+  }
+
+  .main-scroll-safe {
+    scroll-padding-bottom: 92px;
+    scroll-padding-top: 16px;
+  }
+}
+
+/* ======================================================================
+   核心交互样式（Layered Card / Evidence Pulse / Drawer Motion）
+   ====================================================================== */
+@keyframes cardCascade {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.layered-card {
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-card);
+  box-shadow: var(--shadow-card);
+  animation: cardCascade 200ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+  transition: transform 150ms ease-out, border-color 150ms ease-out, box-shadow 150ms ease-out, background-color 150ms ease-out;
+}
+
+.layered-card:hover {
+  border-color: var(--border-control);
+  box-shadow: var(--shadow-floating);
+  transform: translateY(-1px);
+}
+
+.layered-card.is-selected {
+  background-color: var(--accent-primary-soft);
+  border-color: var(--accent-primary);
+}
+
+.evidence-rail {
+  width: 100%;
+  text-align: left;
+  border: 1px solid var(--evidence-idle-border);
+  background-color: var(--evidence-idle-bg);
+  border-radius: var(--radius-control);
+  transition: background-color 200ms linear, border-color 200ms linear;
+}
+
+.evidence-rail.is-active {
+  border-color: var(--evidence-active-border);
+  background-color: var(--evidence-active-bg);
+}
+
+@keyframes evidencePulse {
+  0% {
+    background-color: var(--evidence-active-bg);
+  }
+  35% {
+    background-color: var(--evidence-active-pulse);
+  }
+  70% {
+    background-color: var(--evidence-active-bg);
+  }
+  85% {
+    background-color: var(--evidence-active-pulse);
+  }
+  100% {
+    background-color: var(--evidence-active-bg);
+  }
+}
+
+.evidence-rail.is-pulsing {
+  animation: evidencePulse 1200ms cubic-bezier(0.22, 1, 0.36, 1) 1;
+}
+
+.evidence-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 7px;
+  font-size: 12px;
+  line-height: 1.25;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  border-radius: var(--radius-badge);
+  background-color: var(--calibrated-bg);
+  color: var(--calibrated-fg);
+  border: 1px solid var(--calibrated-border);
+  transition: background-color 140ms ease-out, color 140ms ease-out, border-color 140ms ease-out;
+}
+
+.evidence-badge:hover,
+.evidence-badge[aria-pressed='true'] {
+  background-color: var(--accent-primary);
+  color: var(--text-on-accent);
+  border-color: var(--accent-primary);
+}
+
+@keyframes drawerSlideIn {
+  from {
+    opacity: 0;
+    transform: translateX(24px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+.drawer-motion {
+  animation: drawerSlideIn 180ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .layered-card,
+  .evidence-rail.is-pulsing,
+  .drawer-motion {
+    animation: none !important;
+    transition: none !important;
+  }
+  .layered-card:hover {
+    transform: none;
+  }
+}

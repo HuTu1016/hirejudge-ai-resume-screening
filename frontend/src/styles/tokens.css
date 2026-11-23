@@ -1,0 +1,149 @@
+/* ======================================================================
+   DESIGN.md Tier 2 Semantic Variables（Light + Dark，组件零硬编码）
+   ====================================================================== */
+:root {
+  color-scheme: light;
+
+  --bg-canvas: #f8fafc;
+  --bg-surface: #ffffff;
+  --bg-surface-hover: #f8fafc;
+  --bg-surface-active: #f1f5f9;
+  --bg-elevated: #ffffff;
+  --bg-elevated-muted: #f1f5f9;
+  --border-subtle: #e2e8f0;
+  --border-control: #7b8b9e;
+  --border-control-hover: #475569;
+  --border-focus: #2563eb;
+  --overlay-scrim: rgba(15, 23, 42, 0.28);
+
+  --text-primary: #0f172a;
+  --text-secondary: #475569;
+  --text-muted: #64748b;
+  --text-disabled: #475569;
+  --text-on-accent: #ffffff;
+
+  --accent-primary: #2563eb;
+  --accent-primary-hover: #1d4ed8;
+  --accent-primary-active: #1e40af;
+  --accent-primary-soft: #eff6ff;
+
+  --calibrated-bg: #eff6ff;
+  --calibrated-fg: #1d4ed8;
+  --calibrated-border: #bfdbfe;
+
+  --blind-bg: #f1f5f9;
+  --blind-fg: #334155;
+  --blind-border: #cbd5e1;
+  --admin-bg: #fffbeb;
+  --admin-fg: #92400e;
+  --admin-border: #fde68a;
+
+  --success-bg: #dcfce7;
+  --success-bg-hover: #bbf7d0;
+  --success-fg: #166534;
+  --success-border: #bbf7d0;
+  --success-solid: #16a34a;
+
+  --warning-bg: #fef3c7;
+  --warning-bg-hover: #fde68a;
+  --warning-fg: #92400e;
+  --warning-border: #fde68a;
+  --warning-solid: #d97706;
+
+  --danger-bg: #fee2e2;
+  --danger-bg-hover: #fecaca;
+  --danger-fg: #991b1b;
+  --danger-border: #fecaca;
+  --danger-solid: #dc2626;
+  --danger-solid-hover: #b91c1c;
+
+  --evidence-idle-bg: #f8fafc;
+  --evidence-idle-border: #cbd5e1;
+  --evidence-active-bg: #eff6ff;
+  --evidence-active-pulse: #dbeafe;
+  --evidence-active-border: #2563eb;
+
+  --font-sans: "IBM Plex Sans", "Noto Sans SC", "PingFang SC", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+  --radius-card: 8px;
+  --radius-control: 6px;
+  --radius-badge: 4px;
+
+  --shadow-card: 0 1px 2px 0 rgba(15, 23, 42, 0.04);
+  --shadow-drawer: -12px 0 32px -4px rgba(15, 23, 42, 0.12);
+  --shadow-floating: 0 10px 24px -6px rgba(15, 23, 42, 0.08), 0 4px 10px -4px rgba(15, 23, 42, 0.04);
+  --shadow-dialog: 0 20px 38px -12px rgba(15, 23, 42, 0.14);
+
+  --drawer-max-width: 92vw;
+  --drawer-b-width: clamp(1080px, 80vw, 1380px);
+}
+
+.dark,
+[data-theme="dark"] {
+  color-scheme: dark;
+
+  --bg-canvas: #020617;
+  --bg-surface: #0f172a;
+  --bg-surface-hover: #1e293b;
+  --bg-surface-active: #334155;
+  --bg-elevated: #0f172a;
+  --bg-elevated-muted: #1e293b;
+  --border-subtle: #1e293b;
+  --border-control: #64748b;
+  --border-control-hover: #94a3b8;
+  --border-focus: #60a5fa;
+  --overlay-scrim: rgba(2, 6, 23, 0.72);
+
+  --text-primary: #f8fafc;
+  --text-secondary: #cbd5e1;
+  --text-muted: #94a3b8;
+  --text-disabled: #94a3b8;
+  --text-on-accent: #ffffff;
+
+  --accent-primary: #2563eb;
+  --accent-primary-hover: #3b82f6;
+  --accent-primary-active: #1d4ed8;
+  --accent-primary-soft: #172554;
+
+  --calibrated-bg: #172554;
+  --calibrated-fg: #93c5fd;
+  --calibrated-border: #1e40af;
+
+  --blind-bg: #1e293b;
+  --blind-fg: #cbd5e1;
+  --blind-border: #334155;
+  --admin-bg: #451a03;
+  --admin-fg: #fde68a;
+  --admin-border: #92400e;
+
+  --success-bg: #052e16;
+  --success-bg-hover: #14532d;
+  --success-fg: #86efac;
+  --success-border: #166534;
+  --success-solid: #22c55e;
+
+  --warning-bg: #451a03;
+  --warning-bg-hover: #78350f;
+  --warning-fg: #fde68a;
+  --warning-border: #92400e;
+  --warning-solid: #f59e0b;
+
+  --danger-bg: #450a0a;
+  --danger-bg-hover: #7f1d1d;
+  --danger-fg: #fca5a5;
+  --danger-border: #991b1b;
+  --danger-solid: #ef4444;
+  --danger-solid-hover: #dc2626;
+
+  --evidence-idle-bg: #1e293b;
+  --evidence-idle-border: #334155;
+  --evidence-active-bg: #1e3a8a;
+  --evidence-active-pulse: #1d4ed8;
+  --evidence-active-border: #60a5fa;
+
+  --shadow-card: 0 1px 3px 0 rgba(2, 6, 23, 0.45), 0 0 0 1px rgba(148, 163, 184, 0.08);
+  --shadow-drawer: -12px 0 32px -4px rgba(2, 6, 23, 0.65), -1px 0 0 0 rgba(148, 163, 184, 0.14);
+  --shadow-floating: 0 12px 28px -6px rgba(2, 6, 23, 0.55), 0 0 0 1px rgba(148, 163, 184, 0.12);
+  --shadow-dialog: 0 24px 48px -12px rgba(2, 6, 23, 0.72), 0 0 0 1px rgba(148, 163, 184, 0.16);
+}
