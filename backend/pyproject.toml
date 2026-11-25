@@ -20,6 +20,10 @@ dependencies = [
     "openai>=1.54.0",
     "langgraph>=0.2.45",
     "scipy>=1.14.0",
+    "pillow>=13.0.0",
+    "imageio>=2.38.2",
+    "imageio-ffmpeg>=0.8.1",
+    "google-genai>=3.6.1",
 ]
 
 [dependency-groups]

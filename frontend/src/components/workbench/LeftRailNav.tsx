@@ -62,12 +62,14 @@ export function LeftRailNav({ queueActiveCount, onFocusJobsSelector }: LeftRailN
       className="z-20 flex w-12 shrink-0 flex-col items-center justify-between border-r border-border-subtle bg-surface py-3 max-[420px]:w-10"
     >
       <div className="flex flex-col items-center gap-2">
-        <div
-          aria-hidden="true"
-          className="flex h-8 w-8 items-center justify-center rounded-control border border-border-subtle bg-accent-soft text-accent"
+        <a
+          href="/"
+          aria-label="返回智筛官网首页"
+          title="返回智筛 3D 官网首页"
+          className="flex h-8 w-8 items-center justify-center rounded-control border border-border-subtle bg-accent-soft text-accent transition-colors hover:border-border-control"
         >
-          <Layers className="h-4 w-4" />
-        </div>
+          <Layers className="h-4 w-4" aria-hidden="true" />
+        </a>
 
         <button
           type="button"
