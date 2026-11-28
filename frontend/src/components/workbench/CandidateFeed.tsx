@@ -8,6 +8,8 @@ import {
   Download,
   Eye,
   FileWarning,
+  LayoutGrid,
+  List,
   Lock,
   RefreshCw,
   Search,
@@ -142,10 +144,12 @@ export function CandidateFeed({
     role,
     viewEpoch,
     tierFilter,
+    feedViewMode,
     searchKeyword,
     selectedCandidateIds,
     activeCandidateId,
     setTierFilter,
+    setFeedViewMode,
     setSearchKeyword,
     toggleSelectCandidate,
     clearSelection,
@@ -192,10 +196,22 @@ export function CandidateFeed({
   const rowVirtualizer = useVirtualizer({
     count: shouldVirtualize ? filteredCandidates.length : 0,
     getScrollElement: () => scrollContainerRef.current,
-    estimateSize: () => 136,
+    estimateSize: () => (feedViewMode === 'list' ? 62 : 148),
     overscan: 8,
     getItemKey: (index) => filteredCandidates[index]?.id ?? index,
   })
+
+  const allFilteredSelected =
+    filteredCandidates.length > 0 &&
+    filteredCandidates.every((c) => selectedCandidateIds.includes(c.id))
+
+  const handleToggleSelectAll = () => {
+    if (allFilteredSelected) {
+      filteredCandidates.forEach((c) => toggleSelectCandidate(c.id, false))
+    } else {
+      filteredCandidates.forEach((c) => toggleSelectCandidate(c.id, true))
+    }
+  }
 
   const handleFilesSelected = async (fileList: FileList | File[]) => {
     if (role !== 'hr_admin') {
@@ -315,6 +331,136 @@ export function CandidateFeed({
     } finally {
       setRescreeningDocId(null)
     }
+  }
+
+  const renderCandidateListRow = (candidate: CandidateSummary, index: number) => {
+    const selected = selectedCandidateIds.includes(candidate.id)
+    const active = activeCandidateId === candidate.id
+    const score = effectiveScore(candidate)
+    const showOverrideHint =
+      candidate.overrideScore !== null &&
+      candidate.overrideScore !== undefined &&
+      candidate.overrideScore !== candidate.aiScore
+
+    return (
+      <div
+        key={candidate.id}
+        role="button"
+        tabIndex={0}
+        onClick={() => openDrawer(candidate.id)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault()
+            openDrawer(candidate.id)
+          }
+        }}
+        style={{ animationDelay: `${Math.min(index, 12) * 18}ms` }}
+        className={cn(
+          'group relative grid cursor-pointer grid-cols-[auto_minmax(170px,1.2fr)_minmax(150px,1fr)_minmax(200px,2fr)_88px] items-center gap-3 border-b border-border-subtle bg-surface px-3.5 py-2.5 text-left transition-colors last:border-b-0 hover:bg-surface-hover max-lg:grid-cols-[auto_1fr_auto]',
+          (selected || active) && 'bg-accent-soft/70'
+        )}
+      >
+        {/* 左侧 3px 语义指示条 */}
+        <span
+          className={cn(
+            'absolute inset-y-1 left-0 w-[3px] rounded-r-full',
+            TIER_ANCHOR_CLASS[candidate.tier]
+          )}
+          aria-hidden="true"
+        />
+
+        {/* 多选复选框 */}
+        <div
+          className="flex shrink-0 items-center pl-1"
+          onClick={(e) => e.stopPropagation()}
+          onKeyDown={(e) => e.stopPropagation()}
+        >
+          <input
+            type="checkbox"
+            checked={selected}
+            onChange={() => toggleSelectCandidate(candidate.id)}
+            aria-label={`选择候选人 ${candidate.maskedName}`}
+            className="h-4 w-4 cursor-pointer rounded border-border-control accent-accent"
+          />
+        </div>
+
+        {/* 候选人编号 + 院校 */}
+        <div className="min-w-0">
+          <div className="flex items-center gap-1.5">
+            <GateTrafficIcon candidate={candidate} />
+            <span className="tabular-nums-strict text-[13px] font-bold text-ink-primary">
+              {candidate.maskedName}
+            </span>
+            <span className="rounded-badge border border-border-subtle bg-elevated-muted px-1.5 py-0.5 font-mono text-[10px] font-medium text-ink-secondary">
+              {candidate.modelMode}
+            </span>
+          </div>
+          <TruncatedText
+            text={safeText(candidate.schoolPlaintext, '院校信息待补充')}
+            className="mt-0.5 block max-w-full text-[11px] text-ink-secondary"
+          />
+        </div>
+
+        {/* 推荐档位与风控徽标 */}
+        <div className="flex flex-wrap items-center gap-1.5 max-lg:hidden">
+          <Badge variant={TIER_BADGE_VARIANT[candidate.tier]}>{candidate.tier}</Badge>
+          {candidate.statusBadge && renderStatusBadge(candidate.statusBadge)}
+        </div>
+
+        {/* AI 摘要 + 命中能力关键词 */}
+        <div className="min-w-0 max-lg:hidden">
+          <p className="truncate text-xs text-ink-secondary" title={candidate.aiSummary}>
+            {safeText(candidate.aiSummary, '暂无 AI 初筛摘要，点击行查看原文证据。')}
+          </p>
+          {candidate.matchedSkills.length > 0 && (
+            <div className="mt-1 flex flex-wrap items-center gap-1">
+              {candidate.matchedSkills.slice(0, 4).map((skill) => (
+                <span
+                  key={skill}
+                  className="rounded-badge border border-border-subtle bg-canvas px-1.5 py-0 text-[10px] font-medium text-ink-secondary"
+                >
+                  {skill}
+                </span>
+              ))}
+              {candidate.matchedSkills.length > 4 && (
+                <span className="text-[10px] text-ink-muted">
+                  +{candidate.matchedSkills.length - 4}
+                </span>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* 右对齐综合得分 */}
+        <div className="flex flex-col items-end justify-center">
+          <div className="flex items-center gap-1.5">
+            <Badge variant={TIER_BADGE_VARIANT[candidate.tier]} className="lg:hidden">
+              {candidate.tier}
+            </Badge>
+            <span className="tabular-nums-strict text-[15px] font-bold leading-none text-ink-primary">
+              {fmtScore.format(score)}
+            </span>
+          </div>
+          {showOverrideHint && (
+            <span className="tabular-nums-strict mt-0.5 text-[10px] text-ink-muted">
+              原 {fmtScore.format(candidate.aiScore)}
+            </span>
+          )}
+          <div
+            className="mt-1.5 h-1 w-14 overflow-hidden rounded-full bg-border-subtle"
+            aria-hidden="true"
+          >
+            <div
+              className="h-full rounded-full transition-all duration-200"
+              style={{
+                width: `${Math.min(100, Math.max(0, score))}%`,
+                backgroundColor: TIER_BAR_COLOR[candidate.tier],
+              }}
+            />
+          </div>
+        </div>
+      </div>
+    )
   }
 
   const renderCandidateCard = (candidate: CandidateSummary, index: number) => {
@@ -696,7 +842,66 @@ export function CandidateFeed({
                 })}
           </section>
 
-          {/* 候选人主列表区域（骨架 / 报错 / 空状态 / 真实列表） */}
+          {/* 候选人视图切换与批量全选控制条 */}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5">
+              {filteredCandidates.length > 0 && (
+                <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-ink-secondary select-none">
+                  <input
+                    type="checkbox"
+                    checked={allFilteredSelected}
+                    onChange={handleToggleSelectAll}
+                    aria-label="全选当前筛选结果"
+                    className="h-3.5 w-3.5 cursor-pointer rounded border-border-control accent-accent"
+                  />
+                  <span>全选当前</span>
+                </label>
+              )}
+              <span className="tabular-nums-strict text-xs text-ink-muted">
+                共 {fmtInt.format(filteredCandidates.length)} 位候选人
+                {tierFilter !== 'all' ? `（已筛选：${tierFilter}）` : ''}
+              </span>
+            </div>
+
+            <div
+              role="group"
+              aria-label="候选人展示视图切换"
+              className="inline-flex items-center rounded-control border border-border-control bg-surface p-0.5"
+            >
+              <button
+                type="button"
+                data-testid="view-mode-card"
+                aria-pressed={feedViewMode === 'card'}
+                onClick={() => setFeedViewMode('card')}
+                className={cn(
+                  'inline-flex h-7 items-center gap-1.5 rounded-[5px] px-2.5 text-xs font-medium transition-colors',
+                  feedViewMode === 'card'
+                    ? 'bg-accent-soft text-accent shadow-xs'
+                    : 'text-ink-secondary hover:text-ink-primary'
+                )}
+              >
+                <LayoutGrid className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
+                <span>卡片</span>
+              </button>
+              <button
+                type="button"
+                data-testid="view-mode-list"
+                aria-pressed={feedViewMode === 'list'}
+                onClick={() => setFeedViewMode('list')}
+                className={cn(
+                  'inline-flex h-7 items-center gap-1.5 rounded-[5px] px-2.5 text-xs font-medium transition-colors',
+                  feedViewMode === 'list'
+                    ? 'bg-accent-soft text-accent shadow-xs'
+                    : 'text-ink-secondary hover:text-ink-primary'
+                )}
+              >
+                <List className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
+                <span>列表</span>
+              </button>
+            </div>
+          </div>
+
+          {/* 候选人主列表区域（骨架 / 报错 / 空状态 / 卡片网格或高密度列表） */}
           <section aria-label="候选人筛选列表" className="space-y-2.5">
             {isLoading ? (
               <div className="space-y-2.5">
@@ -768,35 +973,74 @@ export function CandidateFeed({
               </div>
             ) : shouldVirtualize ? (
               <div
-                style={{
-                  height: `${rowVirtualizer.getTotalSize()}px`,
-                  width: '100%',
-                  position: 'relative',
-                }}
+                className={cn(
+                  feedViewMode === 'list' &&
+                    'overflow-hidden rounded-card border border-border-subtle bg-surface'
+                )}
               >
-                {rowVirtualizer.getVirtualItems().map((virtualRow) => {
-                  const candidate = filteredCandidates[virtualRow.index]
-                  return (
-                    <div
-                      key={candidate.id}
-                      data-index={virtualRow.index}
-                      ref={rowVirtualizer.measureElement}
-                      style={{
-                        position: 'absolute',
-                        top: 0,
-                        left: 0,
-                        width: '100%',
-                        transform: `translateY(${virtualRow.start}px)`,
-                        paddingBottom: '10px',
-                      }}
-                    >
-                      {renderCandidateCard(candidate, virtualRow.index)}
-                    </div>
-                  )
-                })}
+                {feedViewMode === 'list' && (
+                  <div className="grid grid-cols-[auto_minmax(170px,1.2fr)_minmax(150px,1fr)_minmax(200px,2fr)_88px] items-center gap-3 border-b border-border-subtle bg-canvas px-3.5 py-2 text-[11px] font-semibold text-ink-muted max-lg:grid-cols-[auto_1fr_auto]">
+                    <span className="w-5" aria-hidden="true" />
+                    <span>候选人 / 院校</span>
+                    <span className="max-lg:hidden">推荐档位与风控</span>
+                    <span className="max-lg:hidden">AI 评估摘要与核心能力</span>
+                    <span className="text-right">综合得分</span>
+                  </div>
+                )}
+                <div
+                  style={{
+                    height: `${rowVirtualizer.getTotalSize()}px`,
+                    width: '100%',
+                    position: 'relative',
+                  }}
+                >
+                  {rowVirtualizer.getVirtualItems().map((virtualRow) => {
+                    const candidate = filteredCandidates[virtualRow.index]
+                    return (
+                      <div
+                        key={candidate.id}
+                        data-index={virtualRow.index}
+                        ref={rowVirtualizer.measureElement}
+                        style={{
+                          position: 'absolute',
+                          top: 0,
+                          left: 0,
+                          width: '100%',
+                          transform: `translateY(${virtualRow.start}px)`,
+                          paddingBottom: feedViewMode === 'list' ? '0px' : '10px',
+                        }}
+                      >
+                        {feedViewMode === 'list'
+                          ? renderCandidateListRow(candidate, virtualRow.index)
+                          : renderCandidateCard(candidate, virtualRow.index)}
+                      </div>
+                    )
+                  })}
+                </div>
+              </div>
+            ) : feedViewMode === 'list' ? (
+              <div
+                data-testid="candidate-list-view"
+                className="overflow-hidden rounded-card border border-border-subtle bg-surface shadow-card"
+              >
+                <div className="grid grid-cols-[auto_minmax(170px,1.2fr)_minmax(150px,1fr)_minmax(200px,2fr)_88px] items-center gap-3 border-b border-border-subtle bg-canvas px-3.5 py-2 text-[11px] font-semibold text-ink-muted max-lg:grid-cols-[auto_1fr_auto]">
+                  <span className="w-5" aria-hidden="true" />
+                  <span>候选人 / 院校</span>
+                  <span className="max-lg:hidden">推荐档位与风控</span>
+                  <span className="max-lg:hidden">AI 评估摘要与核心能力</span>
+                  <span className="text-right">综合得分</span>
+                </div>
+                <div>
+                  {filteredCandidates.map((candidate, index) =>
+                    renderCandidateListRow(candidate, index)
+                  )}
+                </div>
               </div>
             ) : (
-              <div className="space-y-2.5">
+              <div
+                data-testid="candidate-card-view"
+                className="grid grid-cols-1 gap-3 lg:grid-cols-2"
+              >
                 {filteredCandidates.map((candidate, index) =>
                   renderCandidateCard(candidate, index)
                 )}

@@ -55,6 +55,7 @@ export interface WorkbenchState {
   activeJobId: string | null
   activeBatchIds: string[]
   tierFilter: 'all' | RecommendationTier
+  feedViewMode: 'card' | 'list'
   searchKeyword: string
   selectedCandidateIds: string[]
   activeCandidateId: string | null
@@ -75,6 +76,7 @@ export interface WorkbenchState {
   addBatchId: (batchId: string) => void
   removeBatchId: (batchId: string) => void
   setTierFilter: (tier: 'all' | RecommendationTier) => void
+  setFeedViewMode: (mode: 'card' | 'list') => void
   setSearchKeyword: (kw: string) => void
   toggleSelectCandidate: (id: string, checked?: boolean) => void
   clearSelection: () => void
@@ -109,6 +111,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   activeJobId: readSessionJobId(),
   activeBatchIds: readSessionBatchIds(),
   tierFilter: 'all',
+  feedViewMode: 'card',
   searchKeyword: '',
   selectedCandidateIds: [],
   activeCandidateId: null,
@@ -162,6 +165,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   },
 
   setTierFilter: (tierFilter) => set({ tierFilter, selectedCandidateIds: [] }),
+  setFeedViewMode: (feedViewMode) => set({ feedViewMode }),
   setSearchKeyword: (searchKeyword) => set({ searchKeyword }),
 
   toggleSelectCandidate: (id, checked) =>
