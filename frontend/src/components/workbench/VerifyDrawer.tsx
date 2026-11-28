@@ -705,18 +705,34 @@ export function VerifyDrawer({
                       <summary className="cursor-pointer text-xs font-bold text-ink-primary">
                         展开三模型打分明细（{candidateDetail.modelDisagreements.length} 个子模型）
                       </summary>
-                      <div className="mt-2.5 grid grid-cols-3 gap-2">
-                        {candidateDetail.modelDisagreements.map((m) => (
-                          <div
-                            key={m.model}
-                            className="rounded-control border border-border-subtle bg-surface px-2.5 py-2"
-                          >
-                            <div className="truncate text-[11px] text-ink-muted">{m.model}</div>
-                            <div className="tabular-nums-strict mt-0.5 text-sm font-bold text-ink-primary">
-                              {fmtScore.format(m.score)}
+                      <div className="mt-2.5 grid grid-cols-1 gap-2 sm:grid-cols-3">
+                        {candidateDetail.modelDisagreements.map((m) => {
+                          const hasSlash = m.model.includes('/')
+                          const [provider, modelName] = hasSlash
+                            ? [m.model.split('/')[0], m.model.split('/').slice(1).join('/')]
+                            : ['', m.model]
+                          const providerTag =
+                            provider === 'teleai'
+                              ? '天翼AI'
+                              : provider === 'dashscope'
+                                ? '阿里云百炼'
+                                : provider || '云端模型'
+                          return (
+                            <div
+                              key={m.model}
+                              title={m.model}
+                              className="rounded-control border border-border-subtle bg-surface px-2.5 py-2"
+                            >
+                              <div className="text-[10px] font-medium text-ink-muted">{providerTag}</div>
+                              <div className="break-all font-mono text-[11px] font-medium text-ink-secondary">
+                                {modelName}
+                              </div>
+                              <div className="tabular-nums-strict mt-1 text-sm font-bold text-ink-primary">
+                                {fmtScore.format(m.score)}
+                              </div>
                             </div>
-                          </div>
-                        ))}
+                          )
+                        })}
                       </div>
                     </details>
                   )}

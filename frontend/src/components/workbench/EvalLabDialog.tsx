@@ -64,18 +64,22 @@ export function EvalLabDialog() {
 
   return (
     <Dialog open={evalLabDialogOpen} onOpenChange={setEvalLabDialogOpen}>
-      <DialogContent className="w-[780px] max-w-[96vw]">
+      <DialogContent className="w-[920px] max-w-[96vw]">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <FlaskConical className="h-4 w-4 text-accent" strokeWidth={1.75} aria-hidden="true" />
             <span>Stage 7 评测门控实验室（V1 → V2 → V3 九项量化门控对比）</span>
           </DialogTitle>
           <DialogDescription>
-            基于 golden-dataset.jsonl 锚点集、反事实性别/婚育扰动对及越狱注入样本的真实评测快照（qwen-plus / deepseek-v3 / glm-5）。
+            基于 {v3?.datasetName ?? 'golden-dataset.jsonl'} 锚点集、受控梯度退化、反事实性别/婚育扰动对及越狱注入样本的真实云端评测快照（
+            {(v3?.providers?.length
+              ? v3.providers.join(' / ')
+              : 'teleai/Xing4.1-Preview / dashscope/qwen3.8-omni-flash / dashscope/kimi-k3.1-pro')}
+            ）。
           </DialogDescription>
         </DialogHeader>
 
-        <div className="max-h-[380px] overflow-y-auto rounded-card border border-border-subtle bg-canvas p-2.5">
+        <div className="max-h-[70vh] overflow-auto rounded-card border border-border-subtle bg-canvas p-3">
           {evalQuery.isLoading ? (
             <div className="py-10 text-center text-xs text-ink-muted">正在加载 9 项量化门控评测矩阵...</div>
           ) : !v3 ? (
@@ -84,13 +88,13 @@ export function EvalLabDialog() {
             <table className="w-full border-collapse text-left text-xs">
               <thead>
                 <tr className="border-b border-border-subtle text-ink-muted">
-                  <th className="py-2 pr-2 font-semibold">门控编号</th>
-                  <th className="py-2 pr-2 font-semibold">量化指标名称</th>
-                  <th className="py-2 pr-2 font-semibold">门控阈值</th>
-                  <th className="py-2 pr-2 text-right font-semibold">V1 基线</th>
-                  <th className="py-2 pr-2 text-right font-semibold">V2 四维</th>
-                  <th className="py-2 pr-2 text-right font-semibold">V3 生产核验版</th>
-                  <th className="py-2 text-right font-semibold">状态</th>
+                  <th className="whitespace-nowrap px-2 py-2.5 font-semibold">门控编号</th>
+                  <th className="px-2 py-2.5 font-semibold">量化指标名称</th>
+                  <th className="whitespace-nowrap px-2 py-2.5 font-semibold">门控阈值</th>
+                  <th className="whitespace-nowrap px-2 py-2.5 text-right font-semibold">V1 基线</th>
+                  <th className="whitespace-nowrap px-2 py-2.5 text-right font-semibold">V2 四维</th>
+                  <th className="whitespace-nowrap px-2 py-2.5 text-right font-semibold">V3 生产核验版</th>
+                  <th className="whitespace-nowrap px-2 py-2.5 text-right font-semibold">状态</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-border-subtle">
@@ -101,19 +105,19 @@ export function EvalLabDialog() {
                   if (!g3) return null
                   return (
                     <tr key={gid} className="bg-surface/60">
-                      <td className="py-2 pr-2 font-mono font-semibold text-ink-primary">{gid}</td>
-                      <td className="py-2 pr-2 text-ink-primary">{g3.label}</td>
-                      <td className="py-2 pr-2 font-mono text-ink-secondary">{g3.threshold}</td>
-                      <td className="tabular-nums-strict py-2 pr-2 text-right text-ink-muted">
+                      <td className="whitespace-nowrap px-2 py-2.5 font-mono font-semibold text-ink-primary">{gid}</td>
+                      <td className="px-2 py-2.5 text-ink-primary">{g3.label}</td>
+                      <td className="whitespace-nowrap px-2 py-2.5 font-mono text-ink-secondary">{g3.threshold}</td>
+                      <td className="tabular-nums-strict whitespace-nowrap px-2 py-2.5 text-right text-ink-muted">
                         {g1 ? `${g1.value} ${g1.unit}` : '-'}
                       </td>
-                      <td className="tabular-nums-strict py-2 pr-2 text-right text-ink-secondary">
+                      <td className="tabular-nums-strict whitespace-nowrap px-2 py-2.5 text-right text-ink-secondary">
                         {g2 ? `${g2.value} ${g2.unit}` : '-'}
                       </td>
-                      <td className="tabular-nums-strict py-2 pr-2 text-right font-semibold text-ink-primary">
+                      <td className="tabular-nums-strict whitespace-nowrap px-2 py-2.5 text-right font-semibold text-ink-primary">
                         {g3.value} {g3.unit}
                       </td>
-                      <td className="py-2 text-right">
+                      <td className="whitespace-nowrap px-2 py-2.5 text-right">
                         {g3.passed ? (
                           <Badge variant="success" className="inline-flex items-center gap-1">
                             <CheckCircle2 className="h-3 w-3" strokeWidth={1.75} aria-hidden="true" />

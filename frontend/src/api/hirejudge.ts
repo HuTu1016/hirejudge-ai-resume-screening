@@ -15,6 +15,7 @@ import type {
   RoleMode,
   SafetyPreviewResult,
   SafetyRuleItem,
+  SystemHealthSnapshot,
   UnmaskedPiiPayload,
 } from '@/types/hirejudge'
 
@@ -100,6 +101,7 @@ export function triggerMultiModelArbitration(jobId: string, candidateIds: string
   return apiRequest<{ batchId: string }>(`/api/v1/jobs/${encodeURIComponent(jobId)}/arbitrate`, {
     method: 'POST',
     adminOnly: true,
+    timeoutMs: 60000,
     body: JSON.stringify({ candidateIds }),
     ...ctx,
   })
@@ -192,6 +194,7 @@ export function parseJobDescription(
   return apiRequest<ParsedJdDraft>('/api/v1/jobs/parse-jd', {
     method: 'POST',
     adminOnly: true,
+    timeoutMs: 60000,
     body: JSON.stringify(body),
     ...ctx,
   })
@@ -242,6 +245,26 @@ export function fetchEvalRuns(ctx: AuthContext) {
 
 export function triggerEvalSuite(ctx: AuthContext) {
   return apiRequest<EvalRunSnapshot[]>('/api/v1/eval/run', {
+    method: 'POST',
+    adminOnly: true,
+    timeoutMs: 120000,
+    ...ctx,
+  })
+}
+
+export function fetchSystemHealth(ctx: AuthContext) {
+  return apiRequest<SystemHealthSnapshot>('/api/v1/health', {
+    method: 'GET',
+    ...ctx,
+  })
+}
+
+export function resetQuotaCache(ctx: AuthContext) {
+  return apiRequest<{
+    status: string
+    clearedModels: string[]
+    availableFreeModels: string[]
+  }>('/api/v1/health/reset-quota-cache', {
     method: 'POST',
     adminOnly: true,
     ...ctx,

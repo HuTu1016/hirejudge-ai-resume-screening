@@ -17,6 +17,7 @@ node_modules/
 frontend/node_modules/
 frontend/dist/
 frontend/dist-ssr/
+*.tsbuildinfo
 *.local
 
 # Temporary & Scratch Folders & IDE
@@ -27,3 +28,6 @@ draft_*_folder/
 Thumbs.db
 *.log
 *.tmp
+/frontend/public/frames/
+/frontend/public/keyframes/
+/frontend/public/第二版视频.mp4

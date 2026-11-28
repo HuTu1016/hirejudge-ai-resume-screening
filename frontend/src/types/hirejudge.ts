@@ -171,3 +171,33 @@ export interface EvalRunSnapshot {
   overallPassed: boolean
   createdAt: string
 }
+
+export interface SystemHealthSnapshot {
+  status: string
+  postgres: {
+    connected: boolean
+    pgvector?: boolean
+    detail?: string
+  }
+  redis: {
+    connected: boolean
+    detail?: string
+  }
+  embedding?: {
+    model: string
+    dimensions: number
+    engine: string
+    vectorDegraded: boolean
+  }
+  llm: {
+    configured: boolean
+    mode: string
+    primaryModel: string
+    juryModels: string[]
+    freeModelPool: string[]
+    availableFreeModels: string[]
+    exhaustedFreeModels: string[]
+    activeModel: string | null
+    allFreeQuotaExhausted: boolean
+  }
+}

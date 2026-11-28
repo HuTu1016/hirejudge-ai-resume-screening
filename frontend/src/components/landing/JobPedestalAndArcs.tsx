@@ -1,62 +1,71 @@
 import { cn } from '@/lib/utils'
+import { CssConicDonut } from './FrostedResumeCard'
 
 /**
- * 3D 立体冰蓝色 S 型多面体晶块 SVG（复刻「高级算法工程师」底座屏中央的立体几何 S 图标）
+ * 100% 纯 HTML DIV + CSS 3D 立体冰蓝色 S 晶块（零 SVG，由真实 3D 玻璃棱柱与侧厚阴影拼接而成）
  */
-export function HoloCrystalSIcon({ className, tilted = false }: { className?: string; tilted?: boolean }) {
+export function HoloCrystalS3D({ className, tilted = false }: { className?: string; tilted?: boolean }) {
   return (
-    <svg
-      viewBox="0 0 120 120"
-      className={cn('h-28 w-28 drop-shadow-[0_12px_26px_rgba(56,189,248,0.65)]', className)}
-      style={tilted ? { transform: 'rotate(-16deg) skewX(-6deg)' } : undefined}
+    <div
       aria-hidden="true"
+      className={cn('relative flex h-28 w-28 items-center justify-center', className)}
+      style={{
+        transformStyle: 'preserve-3d',
+        transform: tilted ? 'rotateX(16deg) rotateY(-18deg) rotateZ(-14deg)' : 'rotateX(12deg) rotateY(-12deg)',
+      }}
     >
-      <defs>
-        <linearGradient id="crystalTop" x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0%" stopColor="#ffffff" />
-          <stop offset="50%" stopColor="#bae6fd" />
-          <stop offset="100%" stopColor="#38bdf8" />
-        </linearGradient>
-        <linearGradient id="crystalSide" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stopColor="#7dd3fc" />
-          <stop offset="100%" stopColor="#1d4ed8" />
-        </linearGradient>
-        <linearGradient id="crystalInner" x1="0" y1="0" x2="1" y2="0">
-          <stop offset="0%" stopColor="#0284c7" />
-          <stop offset="100%" stopColor="#e0f2fe" />
-        </linearGradient>
-      </defs>
-      <path
-        d="M64 14 L96 30 L96 48 L50 28 L38 35 L78 55 L64 66 L20 44 L20 26 Z"
-        fill="url(#crystalTop)"
-        stroke="rgba(255,255,255,0.88)"
-        strokeWidth="1.4"
+      {/* 上折立体冰蓝晶臂 */}
+      <div
+        className="absolute left-3 top-3 h-7 w-20 rounded-md border border-white/85"
+        style={{
+          transform: 'skewX(-28deg) rotate(-14deg) translateZ(10px)',
+          background: 'linear-gradient(135deg, #ffffff 0%, #bae6fd 45%, #38bdf8 100%)',
+          boxShadow: '0 6px 0 #0369a1, 0 12px 24px rgba(56,189,248,0.65)',
+        }}
       />
-      <path
-        d="M20 44 L64 66 L78 55 L78 65 L34 45 L20 54 Z"
-        fill="url(#crystalInner)"
-        opacity="0.92"
+      {/* 中段交叉斜折脊梁 */}
+      <div
+        className="absolute left-4 top-[42px] h-7 w-20 rounded-md border border-sky-100/80"
+        style={{
+          transform: 'skewX(28deg) rotate(18deg) translateZ(4px)',
+          background: 'linear-gradient(135deg, #e0f2fe 0%, #38bdf8 55%, #1d4ed8 100%)',
+          boxShadow: '0 5px 0 #1e3a8a, 0 10px 22px rgba(14,165,233,0.6)',
+        }}
       />
-      <path
-        d="M54 52 L98 74 L98 92 L54 108 L22 92 L22 74 L68 94 L80 86 L40 66 Z"
-        fill="url(#crystalSide)"
-        stroke="rgba(224,242,254,0.9)"
-        strokeWidth="1.4"
+      {/* 下折立体冰蓝晶臂 */}
+      <div
+        className="absolute bottom-4 right-3 h-7 w-20 rounded-md border border-sky-200/85"
+        style={{
+          transform: 'skewX(-28deg) rotate(-14deg) translateZ(12px)',
+          background: 'linear-gradient(135deg, #bae6fd 0%, #38bdf8 50%, #2563eb 100%)',
+          boxShadow: '0 6px 0 #1e40af, 0 14px 26px rgba(56,189,248,0.65)',
+        }}
       />
-      <path
-        d="M64 14 L20 26 L64 48 M40 66 L80 86 L54 108"
-        fill="none"
-        stroke="#ffffff"
-        strokeWidth="1.8"
-        strokeLinecap="round"
-      />
-    </svg>
+    </div>
   )
 }
 
 /**
- * 右侧核心 3D 全息岗位底座：「高级算法工程师」
- * 修复增强：大幅提升底座双层导光板的青白体积光强度，并在底座正前方还原参考图中的白色发光微箭头。
+ * 纯 CSS 3D 立体冰蓝水晶立柱（单个柱子由正面 + 右侧面厚度构成，零 SVG）
+ */
+function Css3DPillar({ heightPx, widthPx = 11, bright = false }: { heightPx: number; widthPx?: number; bright?: boolean }) {
+  return (
+    <div
+      className="relative rounded-t-[2px] border border-white/75"
+      style={{
+        width: `${widthPx}px`,
+        height: `${heightPx}px`,
+        background: bright
+          ? 'linear-gradient(180deg, #ffffff 0%, #bae6fd 45%, #38bdf8 100%)'
+          : 'linear-gradient(180deg, #bae6fd 0%, #38bdf8 55%, #1d4ed8 100%)',
+        boxShadow: '3px 0 0 rgba(3,105,161,0.85), 0 0 12px rgba(56,189,248,0.55)',
+      }}
+    />
+  )
+}
+
+/**
+ * 右侧核心 3D 全息岗位底座：「高级算法工程师」（100% 纯 DIV + CSS 3D，零 SVG）
  */
 export function MainJobPedestal({
   title = '高级算法工程师',
@@ -79,7 +88,7 @@ export function MainJobPedestal({
           background:
             'linear-gradient(155deg, rgba(255,255,255,0.22) 0%, rgba(56,189,248,0.16) 48%, rgba(15,23,42,0.78) 100%)',
           boxShadow:
-            '0 20px 50px rgba(0,0,0,0.8), inset 0 1px 2px rgba(255,255,255,0.65), inset 0 -16px 32px rgba(56,189,248,0.38)',
+            '0 20px 50px rgba(0,0,0,0.82), inset 0 1px 2px rgba(255,255,255,0.65), inset 0 -16px 32px rgba(56,189,248,0.38)',
         }}
       >
         <div
@@ -92,7 +101,7 @@ export function MainJobPedestal({
         />
 
         <div className="relative z-10 flex flex-1 items-center justify-center">
-          <HoloCrystalSIcon tilted={tiltedIcon} />
+          <HoloCrystalS3D tilted={tiltedIcon} />
         </div>
 
         <h3 className="relative z-10 text-center text-2xl font-extrabold tracking-wider text-white drop-shadow-[0_2px_16px_rgba(255,255,255,0.75)]">
@@ -107,25 +116,22 @@ export function MainJobPedestal({
 
       {/* 2. 中层全息高能发光能量托盘与双层阶梯底座 */}
       <div className="relative z-10 -mt-1.5 flex w-[244px] flex-col items-center">
-        {/* 上层透明导光折射台面 */}
         <div
           className="h-5 w-[198px] rounded-lg border border-white/80"
           style={{
             background:
-              'linear-gradient(180deg, rgba(224,242,254,0.85) 0%, rgba(56,189,248,0.4) 100%)',
+              'linear-gradient(180deg, rgba(224,242,254,0.85) 0%, rgba(56,189,248,0.42) 100%)',
             boxShadow: '0 0 28px rgba(56,189,248,0.9)',
           }}
         />
-        {/* 中心高能青白灯芯层（复刻 act3_end 底座中间刺眼的青白光块） */}
         <div
           className="-mt-1 h-7 w-[182px] rounded-b-xl border-x border-b border-white/90"
           style={{
             background:
-              'linear-gradient(180deg, rgba(186,230,253,0.95) 0%, #ffffff 55%, rgba(56,189,248,0.9) 100%)',
+              'linear-gradient(180deg, rgba(186,230,253,0.95) 0%, #ffffff 55%, rgba(56,189,248,0.92) 100%)',
             boxShadow: '0 8px 36px 6px rgba(56,189,248,0.95)',
           }}
         />
-        {/* 底层宽厚暗黑金属底座 */}
         <div
           className="-mt-1.5 flex h-10 w-[248px] items-center justify-center rounded-2xl border border-white/25"
           style={{
@@ -135,7 +141,6 @@ export function MainJobPedestal({
         >
           <div className="h-2 w-32 rounded-full bg-white shadow-[0_0_18px_4px_#38bdf8]" />
         </div>
-        {/* 底座正前方地面白色发光微箭头（复刻 act3_end_65pct 底座前方的 ↗ 发光光标） */}
         <div
           aria-hidden="true"
           className="mt-1.5 flex items-center justify-center text-xs font-bold text-sky-100 drop-shadow-[0_0_8px_#38bdf8]"
@@ -148,7 +153,7 @@ export function MainJobPedestal({
 }
 
 /**
- * 次级 3D 全息岗位节点：「数据科学家」与「架构师」
+ * 次级 3D 全息岗位节点：「数据科学家」与「架构师」（100% 纯 DIV + CSS 3D，零 SVG）
  */
 export function SecondaryJobPedestal({
   title,
@@ -162,43 +167,35 @@ export function SecondaryJobPedestal({
   return (
     <div className={cn('flex select-none flex-col items-center', className)}>
       {kind === 'scientist' ? (
-        <svg viewBox="0 0 80 70" className="h-14 w-16 drop-shadow-[0_6px_16px_rgba(56,189,248,0.6)]">
-          <path
-            d="M42 8 L68 20 L68 32 L42 22 L24 30 L56 44 L42 54 L12 38 L12 22 Z"
-            fill="#e0f2fe"
-            stroke="#fff"
-            strokeWidth="1"
+        /* 数据科学家：纯 CSS 3D 折叠双晶块 */
+        <div className="relative mb-1 flex h-12 w-16 items-center justify-center">
+          <div
+            className="absolute top-1 h-4 w-11 rounded border border-white/85"
+            style={{
+              transform: 'skewX(-25deg) rotate(-10deg)',
+              background: 'linear-gradient(135deg, #ffffff 0%, #7dd3fc 100%)',
+              boxShadow: '0 4px 0 #0284c7, 0 0 14px rgba(56,189,248,0.6)',
+            }}
           />
-          <path
-            d="M12 38 L42 54 L66 42 L66 52 L42 64 L12 48 Z"
-            fill="#0284c7"
-            stroke="#7dd3fc"
-            strokeWidth="1"
+          <div
+            className="absolute bottom-1 h-4 w-11 rounded border border-sky-200/80"
+            style={{
+              transform: 'skewX(-25deg) rotate(-10deg)',
+              background: 'linear-gradient(135deg, #bae6fd 0%, #0284c7 100%)',
+              boxShadow: '0 4px 0 #1e3a8a, 0 0 14px rgba(56,189,248,0.6)',
+            }}
           />
-        </svg>
+        </div>
       ) : (
-        <svg viewBox="0 0 80 76" className="h-14 w-16 drop-shadow-[0_6px_16px_rgba(56,189,248,0.6)]">
-          {[
-            { x: 14, y: 26, h: 38, fill: '#7dd3fc' },
-            { x: 28, y: 12, h: 52, fill: '#e0f2fe' },
-            { x: 42, y: 22, h: 42, fill: '#38bdf8' },
-            { x: 56, y: 30, h: 34, fill: '#93c5fd' },
-          ].map((col, idx) => (
-            <rect
-              key={idx}
-              x={col.x}
-              y={col.y}
-              width="10"
-              height={col.h}
-              rx="1.5"
-              fill={col.fill}
-              stroke="rgba(255,255,255,0.8)"
-              strokeWidth="0.9"
-            />
-          ))}
-        </svg>
+        /* 架构师：4 根纯 CSS 3D 冰蓝水晶立柱簇 */
+        <div className="mb-1 flex h-14 items-end gap-1.5">
+          <Css3DPillar heightPx={34} widthPx={9} />
+          <Css3DPillar heightPx={48} widthPx={10} bright />
+          <Css3DPillar heightPx={38} widthPx={9} />
+          <Css3DPillar heightPx={28} widthPx={8} />
+        </div>
       )}
-      <span className="-mt-1 text-sm font-bold tracking-wide text-white drop-shadow-[0_2px_8px_rgba(0,0,0,0.95)]">
+      <span className="text-sm font-bold tracking-wide text-white drop-shadow-[0_2px_8px_rgba(0,0,0,0.95)]">
         {title}
       </span>
       <div className="mt-1 h-2.5 w-20 rounded-full border border-sky-200/75 bg-sky-300/40 shadow-[0_0_16px_#38bdf8]" />
@@ -208,12 +205,13 @@ export function SecondaryJobPedestal({
 }
 
 /**
- * 左下前景全息能量发射台
+ * 左下前景全息能量发射台（100% 纯 DIV + CSS 3D 立柱簇与椭圆光环，零 SVG）
  */
 export function LeftForegroundEmitterPedestal({ className }: { className?: string }) {
   return (
     <div aria-hidden="true" className={cn('relative flex select-none flex-col items-center', className)}>
-      <div className="relative flex h-20 w-28 items-center justify-center">
+      <div className="relative flex h-20 w-28 items-end justify-center pb-2">
+        {/* 倾斜椭圆光环 */}
         <div
           className="absolute inset-x-1 top-6 h-10 rounded-full border-[3px] border-sky-200/80"
           style={{
@@ -221,12 +219,13 @@ export function LeftForegroundEmitterPedestal({ className }: { className?: strin
             boxShadow: '0 0 18px rgba(56,189,248,0.75)',
           }}
         />
-        <svg viewBox="0 0 80 64" className="relative z-10 h-16 w-20">
-          <rect x="20" y="24" width="9" height="32" rx="1" fill="#7dd3fc" opacity="0.9" />
-          <rect x="31" y="14" width="10" height="42" rx="1" fill="#ffffff" />
-          <rect x="43" y="20" width="9" height="36" rx="1" fill="#38bdf8" opacity="0.95" />
-          <rect x="54" y="28" width="8" height="28" rx="1" fill="#93c5fd" opacity="0.8" />
-        </svg>
+        {/* 4 根纯 CSS 3D 发光水晶柱 */}
+        <div className="relative z-10 flex items-end gap-1.5">
+          <Css3DPillar heightPx={32} widthPx={9} />
+          <Css3DPillar heightPx={44} widthPx={10} bright />
+          <Css3DPillar heightPx={36} widthPx={9} />
+          <Css3DPillar heightPx={26} widthPx={8} />
+        </div>
       </div>
       <div
         className="-mt-2 h-6 w-36 rounded-xl border border-white/85"
@@ -240,9 +239,49 @@ export function LeftForegroundEmitterPedestal({ className }: { className?: strin
   )
 }
 
+/** 纯 CSS 拱形发光弧线单元（由 border-top + border-radius: 50% + clip-path 精确裁出上半拱弧，零 SVG） */
+function CssEnergyArc({
+  left,
+  top,
+  width,
+  height,
+  rotateDeg,
+  color = '#38bdf8',
+  thickness = 3,
+  dashed = false,
+}: {
+  left: number
+  top: number
+  width: number
+  height: number
+  rotateDeg: number
+  color?: string
+  thickness?: number
+  dashed?: boolean
+}) {
+  return (
+    <div
+      className="pointer-events-none absolute rounded-[50%]"
+      style={{
+        left: `${left}px`,
+        top: `${top}px`,
+        width: `${width}px`,
+        height: `${height}px`,
+        transform: `rotate(${rotateDeg}deg)`,
+        borderTop: `${thickness}px ${dashed ? 'dashed' : 'solid'} ${color}`,
+        borderLeft: `${thickness * 0.6}px solid transparent`,
+        borderRight: `${thickness * 0.6}px solid transparent`,
+        borderBottom: '0px solid transparent',
+        clipPath: 'inset(0 0 48% 0)',
+        filter: `drop-shadow(0 0 10px ${color}) drop-shadow(0 0 22px ${color}99)`,
+      }}
+    />
+  )
+}
+
 /**
- * 第 4–5 幕全景星图跨节点发光脉冲弧线 + 「岗位匹配度 95%」悬浮双环徽章 + 地面发光导光轨
- * 坐标已与下移后的第 4–5 幕星图各节点（避免顶部导航栏遮挡）严格重新对齐。
+ * 第 4–5 幕全景星图跨节点纯 CSS 发光拱形飞线 + 地面导光轨 + 「岗位匹配度 95%」纯 CSS 圆环徽章
+ * 100% 零 SVG、零 IMG，所有飞线与星点均为独立 HTML DIV / SPAN！
  */
 export function ConstellationArcsOverlay({
   matchRate = 95,
@@ -255,147 +294,94 @@ export function ConstellationArcsOverlay({
 }) {
   if (opacity <= 0.01) return null
 
+  // 沿各条飞线分布的星光脉冲粒子（独立 SPAN）
+  const arcParticles = [
+    { x: 255, y: 472, s: 6 },
+    { x: 335, y: 422, s: 5 },
+    { x: 420, y: 408, s: 6 },
+    { x: 408, y: 585, s: 7 },
+    { x: 468, y: 508, s: 5 },
+    { x: 642, y: 392, s: 6 },
+    { x: 718, y: 288, s: 6 },
+    { x: 825, y: 252, s: 7 },
+    { x: 952, y: 276, s: 6 },
+    { x: 1028, y: 326, s: 5 },
+    { x: 838, y: 422, s: 6 },
+    { x: 1138, y: 472, s: 5 },
+  ]
+
   return (
     <div
       aria-hidden="true"
       className={cn('pointer-events-none absolute inset-0 select-none overflow-hidden', className)}
       style={{ opacity }}
     >
-      <svg
-        viewBox="0 0 1440 900"
-        preserveAspectRatio="xMidYMid slice"
-        className="h-full w-full"
-      >
-        <defs>
-          <linearGradient id="arcCyanGrad" x1="0" y1="1" x2="1" y2="0">
-            <stop offset="0%" stopColor="#ffffff" stopOpacity="0.95" />
-            <stop offset="45%" stopColor="#38bdf8" stopOpacity="0.95" />
-            <stop offset="85%" stopColor="#7dd3fc" stopOpacity="0.92" />
-            <stop offset="100%" stopColor="#e0f2fe" stopOpacity="0.95" />
-          </linearGradient>
-
-          <linearGradient id="arcPurpleGrad" x1="0" y1="0" x2="1" y2="0">
-            <stop offset="0%" stopColor="#38bdf8" stopOpacity="0.9" />
-            <stop offset="48%" stopColor="#e879f9" stopOpacity="0.98" />
-            <stop offset="100%" stopColor="#38bdf8" stopOpacity="0.92" />
-          </linearGradient>
-
-          <filter id="arcGlow" x="-20%" y="-20%" width="140%" height="140%">
-            <feGaussianBlur stdDeviation="4.5" result="blur" />
-            <feMerge>
-              <feMergeNode in="blur" />
-              <feMergeNode in="SourceGraphic" />
-            </feMerge>
-          </filter>
-        </defs>
-
-        {/* 1. 地面发光导光轨 */}
-        <g stroke="#38bdf8" strokeOpacity="0.7" strokeWidth="2.2" filter="url(#arcGlow)">
-          <line x1="40" y1="815" x2="325" y2="755" />
-          <line x1="385" y1="748" x2="875" y2="700" />
-          <line x1="980" y1="715" x2="1420" y2="780" />
-        </g>
-
-        {/* 2. 弧线簇 A：从左侧「张华-88分」(x:200, y:545) 与左上卡片 (x:260, y:310) 飞向中央 92 分评分球 (x:555, y:455) */}
-        <g filter="url(#arcGlow)" fill="none">
-          <path
-            d="M 200 545 C 285 415, 425 390, 555 455"
-            stroke="url(#arcCyanGrad)"
-            strokeWidth="3.2"
-          />
-          <path
-            d="M 205 553 C 300 435, 430 410, 555 465"
-            stroke="#bae6fd"
-            strokeOpacity="0.6"
-            strokeWidth="1.4"
-            strokeDasharray="6 4"
-          />
-          <path
-            d="M 260 315 C 355 290, 455 340, 545 440"
-            stroke="url(#arcCyanGrad)"
-            strokeWidth="2.4"
-          />
-        </g>
-
-        {/* 3. 弧线簇 B（核心主干能量束）：从左下全息发射台 (x:345, y:705) -> 92分评分球 (x:560, y:455) -> 95%圆环 (x:715, y:395) -> 高级算法工程师底座 (x:915, y:495) */}
-        <g filter="url(#arcGlow)" fill="none">
-          <path
-            d="M 345 705 C 405 565, 480 480, 560 455"
-            stroke="url(#arcCyanGrad)"
-            strokeWidth="4.2"
-          />
-          <path
-            d="M 358 708 C 420 578, 490 492, 565 462"
-            stroke="#ffffff"
-            strokeOpacity="0.85"
-            strokeWidth="1.6"
-          />
-          <path
-            d="M 565 452 C 665 365, 800 375, 915 495"
-            stroke="url(#arcCyanGrad)"
-            strokeWidth="3.8"
-          />
-          <path
-            d="M 565 462 C 675 390, 795 400, 910 508"
-            stroke="#e0f2fe"
-            strokeOpacity="0.7"
-            strokeWidth="1.5"
-            strokeDasharray="8 5"
-          />
-        </g>
-
-        {/* 4. 弧线簇 C（高位跨岗位紫粉大拱线）：从 92 分球经过上方「数据科学家」(x:825, y:265) 飞向右侧「架构师」(x:1065, y:370) 与「王丽-85分」(x:1145, y:585) */}
-        <g filter="url(#arcGlow)" fill="none">
-          <path
-            d="M 575 435 C 680 240, 920 215, 1065 375"
-            stroke="url(#arcPurpleGrad)"
-            strokeWidth="3.2"
-          />
-          <path
-            d="M 580 442 C 690 256, 915 232, 1060 382"
-            stroke="#f5d0fe"
-            strokeOpacity="0.7"
-            strokeWidth="1.3"
-            strokeDasharray="5 5"
-          />
-          <path
-            d="M 1065 380 C 1135 435, 1165 510, 1150 585"
-            stroke="url(#arcCyanGrad)"
-            strokeWidth="2.8"
-          />
-        </g>
-
-        {/* 5. 沿弧线分布的星光脉冲粒子 */}
-        {[
-          [255, 475, 3],
-          [325, 425, 2.5],
-          [415, 410, 3.2],
-          [415, 590, 3.5],
-          [470, 515, 2.8],
-          [640, 395, 3.2],
-          [715, 290, 3],
-          [825, 255, 3.5],
-          [955, 280, 3],
-          [1025, 330, 2.6],
-          [835, 425, 3.2],
-          [1138, 475, 2.8],
-        ].map(([cx, cy, r], i) => (
-          <circle
-            key={i}
-            cx={cx}
-            cy={cy}
-            r={r}
-            fill="#ffffff"
-            stroke="#38bdf8"
-            strokeWidth="1.2"
-            filter="url(#arcGlow)"
-          />
-        ))}
-      </svg>
-
-      {/* 6. 主弧线中央悬浮的「岗位匹配度 95%」发光双环徽章 */}
+      {/* 1. 纯 CSS 地面透视发光导光轨（独立 DIV） */}
       <div
-        className="absolute left-[48.5%] top-[42%] flex -translate-x-1/2 -translate-y-1/2 items-center"
+        className="absolute h-[2px] w-[310px] origin-left bg-gradient-to-r from-sky-400/20 via-sky-300 to-sky-200"
+        style={{
+          left: '40px',
+          top: '808px',
+          transform: 'rotate(-11deg)',
+          boxShadow: '0 0 12px #38bdf8',
+        }}
+      />
+      <div
+        className="absolute h-[2px] w-[500px] origin-left bg-gradient-to-r from-sky-200 via-sky-400 to-sky-200"
+        style={{
+          left: '382px',
+          top: '746px',
+          transform: 'rotate(-5.5deg)',
+          boxShadow: '0 0 14px #38bdf8',
+        }}
+      />
+      <div
+        className="absolute h-[2px] w-[440px] origin-left bg-gradient-to-r from-sky-200 via-sky-400 to-sky-400/20"
+        style={{
+          left: '975px',
+          top: '712px',
+          transform: 'rotate(8.5deg)',
+          boxShadow: '0 0 12px #38bdf8',
+        }}
+      />
+
+      {/* 2. 纯 CSS 拱形能量飞线簇（零 SVG） */}
+      {/* 弧线 A：张华-88分 -> 中央 92 分评分球 */}
+      <CssEnergyArc left={195} top={395} width={375} height={260} rotateDeg={-12} color="#38bdf8" thickness={3.5} />
+      <CssEnergyArc left={205} top={408} width={365} height={250} rotateDeg={-11} color="#bae6fd" thickness={1.5} dashed />
+
+      {/* 弧线 B：左下全息发射台 -> 92 分球 */}
+      <CssEnergyArc left={290} top={455} width={320} height={360} rotateDeg={-48} color="#7dd3fc" thickness={4} />
+
+      {/* 弧线 C（主干弧线）：92 分球 -> 95% 匹配环 -> 高级算法工程师 */}
+      <CssEnergyArc left={555} top={375} width={380} height={240} rotateDeg={8} color="#38bdf8" thickness={4} />
+      <CssEnergyArc left={560} top={388} width={375} height={235} rotateDeg={9} color="#e0f2fe" thickness={1.5} dashed />
+
+      {/* 弧线 D（高位紫粉跨岗位大拱线）：92 分球 -> 数据科学家 -> 架构师 */}
+      <CssEnergyArc left={565} top={230} width={520} height={380} rotateDeg={-5} color="#e879f9" thickness={3.2} />
+      <CssEnergyArc left={575} top={244} width={505} height={365} rotateDeg={-5} color="#7dd3fc" thickness={1.5} dashed />
+
+      {/* 弧线 E：架构师 -> 右侧王丽-85分 */}
+      <CssEnergyArc left={1020} top={365} width={190} height={220} rotateDeg={52} color="#38bdf8" thickness={3} />
+
+      {/* 3. 沿弧线分布的星光脉冲微粒（独立 SPAN） */}
+      {arcParticles.map((pt, i) => (
+        <span
+          key={i}
+          className="absolute rounded-full bg-white"
+          style={{
+            left: `${pt.x}px`,
+            top: `${pt.y}px`,
+            width: `${pt.s}px`,
+            height: `${pt.s}px`,
+            boxShadow: '0 0 10px 2px #38bdf8, 0 0 18px 4px rgba(186,230,253,0.75)',
+          }}
+        />
+      ))}
+
+      {/* 4. 主弧线中央悬浮的「岗位匹配度 95%」纯 CSS 发光双环徽章（向右上微移，与左侧通过筛选绿牌保持清晰呼吸间距） */}
+      <div
+        className="absolute left-[51.5%] top-[39.5%] flex -translate-x-1/2 -translate-y-1/2 items-center"
         style={{ transform: 'translate(-50%, -50%) translateZ(40px)' }}
       >
         <div
@@ -408,28 +394,21 @@ export function ConstellationArcsOverlay({
         </div>
 
         <div
-          className="relative flex h-20 w-20 items-center justify-center rounded-full border-2 border-teal-200/85 bg-slate-950/85 backdrop-blur-xl"
+          className="relative flex h-[84px] w-[84px] items-center justify-center rounded-full border-2 border-teal-200/85 bg-slate-950/90 backdrop-blur-xl"
           style={{
             boxShadow:
-              '0 0 30px rgba(45,212,191,0.65), inset 0 0 16px rgba(56,189,248,0.5)',
+              '0 0 32px rgba(45,212,191,0.7), inset 0 0 18px rgba(56,189,248,0.55)',
           }}
         >
-          <svg viewBox="0 0 76 76" className="absolute inset-0 h-full w-full -rotate-90">
-            <circle cx="38" cy="38" r="31" stroke="rgba(255,255,255,0.16)" strokeWidth="5" fill="none" />
-            <circle
-              cx="38"
-              cy="38"
-              r="31"
-              stroke="#5eead4"
-              strokeWidth="5.5"
-              strokeDasharray="182 195"
-              strokeLinecap="round"
-              fill="none"
-            />
-          </svg>
-          <span className="font-mono text-xl font-extrabold tracking-tight text-white drop-shadow-[0_0_8px_rgba(94,234,212,0.95)]">
-            {matchRate}%
-          </span>
+          <CssConicDonut
+            percent={matchRate}
+            sizePx={72}
+            thicknessPx={6.5}
+            color="#5eead4"
+            trackColor="rgba(255,255,255,0.14)"
+            label={`${matchRate}%`}
+            className="[&_span]:text-base [&_span]:font-extrabold"
+          />
         </div>
       </div>
     </div>

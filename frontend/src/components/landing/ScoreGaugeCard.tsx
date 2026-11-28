@@ -1,18 +1,19 @@
 import { cn } from '@/lib/utils'
 import type { CandidateCardModel } from './landing-data'
+import { CssConicDonut } from './FrostedResumeCard'
 
 interface ScoreGaugeCardProps {
   candidate: CandidateCardModel
   /** 第 3 幕评分攀升进度 0 -> 1（0 时显示 81 分，1 时锁定 92 分并展开顶部「通过筛选」翠绿发光牌） */
   gaugeProgress: number
-  /** 是否发射右上粉紫白能量指针光束（在 >= 0.65 时激活，复刻 act3_end_65pct_f0155.png） */
+  /** 是否发射右上粉紫白能量指针光束 */
   showLaserPointer?: boolean
   className?: string
 }
 
 /**
- * 3D 悬浮星环综合评分球 + 顶部「通过筛选」翠绿霓虹牌 + 下部四维进度条与柱状/圆环图表卡
- * 修复说明：底部 6 根柱状图采用明确像素高度与发光渐变，确保在任意缩放比例下 100% 清晰渲染。
+ * 3D 悬浮星环综合评分球 + 顶部「通过筛选」翠绿霓虹牌 + 下部四维进度条与纯 DIV 柱状/CSS圆环图表卡
+ * 100% 纯 HTML DIV + CSS（零 img、零 svg）
  */
 export function ScoreGaugeCard({
   candidate,
@@ -32,7 +33,7 @@ export function ScoreGaugeCard({
     { label: '项目经历', score: candidate.dimensions.project, color: 'from-emerald-400 to-sky-300' },
   ]
 
-  // 6 根柱状图的明确像素高度（满分 54px）
+  // 6 根柱状图明确像素高度（确保在任意缩放比例下 100% 清晰可见）
   const columnHeights = [46, 26, 52, 24, 42, 50]
 
   return (
@@ -47,7 +48,7 @@ export function ScoreGaugeCard({
             className="relative flex h-[52px] w-[198px] items-center justify-center rounded-2xl border-2 border-emerald-300/95 px-6 backdrop-blur-xl transition-all duration-500"
             style={{
               background:
-                'linear-gradient(180deg, rgba(16,185,129,0.38) 0%, rgba(6,78,59,0.65) 100%)',
+                'linear-gradient(180deg, rgba(16,185,129,0.38) 0%, rgba(6,78,59,0.68) 100%)',
               boxShadow:
                 '0 0 32px rgba(52,211,153,0.65), inset 0 0 18px rgba(110,231,183,0.5)',
             }}
@@ -71,13 +72,12 @@ export function ScoreGaugeCard({
 
       {/* 2. 中部 3D 玻璃球体 + 倾斜银白金属立体星环 */}
       <div className="relative z-20 flex h-44 w-44 items-center justify-center" style={{ transformStyle: 'preserve-3d' }}>
-        {/* 外围倾斜 3D 银白立体椭圆轨道环 */}
         <div
           aria-hidden="true"
           className="pointer-events-none absolute -inset-4 rounded-full"
           style={{
             transform: 'rotateX(58deg) rotateY(-12deg) rotateZ(-8deg)',
-            border: '12px solid rgba(226,232,240,0.75)',
+            border: '12px solid rgba(226,232,240,0.78)',
             boxShadow:
               '0 10px 24px rgba(0,0,0,0.65), inset 0 2px 6px rgba(255,255,255,0.95), 0 0 20px rgba(148,163,184,0.45)',
           }}
@@ -90,14 +90,13 @@ export function ScoreGaugeCard({
           }}
         />
 
-        {/* 核心球形磨砂玻璃罩 */}
         <div
           className="relative flex h-40 w-40 flex-col items-center justify-center overflow-hidden rounded-full border border-white/45 backdrop-blur-xl"
           style={{
             background:
-              'radial-gradient(circle at 35% 25%, rgba(255,255,255,0.32) 0%, rgba(56,189,248,0.2) 42%, rgba(15,23,42,0.78) 85%)',
+              'radial-gradient(circle at 35% 25%, rgba(255,255,255,0.34) 0%, rgba(56,189,248,0.22) 42%, rgba(15,23,42,0.78) 85%)',
             boxShadow:
-              '0 16px 40px rgba(0,0,0,0.7), inset 0 4px 16px rgba(255,255,255,0.5), inset 0 -8px 20px rgba(56,189,248,0.32)',
+              '0 16px 40px rgba(0,0,0,0.7), inset 0 4px 16px rgba(255,255,255,0.5), inset 0 -8px 20px rgba(56,189,248,0.34)',
           }}
         >
           <div
@@ -118,7 +117,7 @@ export function ScoreGaugeCard({
           </div>
         </div>
 
-        {/* 右上粉紫亮白能量射线指针（复刻 act3_end_65pct_f0155.png） */}
+        {/* 右上粉紫亮白能量射线指针 */}
         {showLaserPointer && clamped >= 0.65 && (
           <div
             aria-hidden="true"
@@ -136,16 +135,15 @@ export function ScoreGaugeCard({
         )}
       </div>
 
-      {/* 3. 下部圆角玻璃数据面板（四维评分条 + 6 根高对比柱状图 + 双色圆环图） */}
+      {/* 3. 下部圆角玻璃数据面板（四维评分条 + 6 根高对比柱状图 + 纯 CSS conic-gradient 圆环图） */}
       <div
         className="relative z-10 -mt-7 w-full rounded-[24px] border border-white/35 px-5 pb-5 pt-10 backdrop-blur-2xl"
         style={{
           background:
-            'linear-gradient(170deg, rgba(38,46,60,0.85) 0%, rgba(18,24,34,0.92) 100%)',
+            'linear-gradient(170deg, rgba(38,46,60,0.86) 0%, rgba(18,24,34,0.93) 100%)',
           boxShadow: '0 24px 55px rgba(0,0,0,0.85), inset 0 1px 1px rgba(255,255,255,0.4)',
         }}
       >
-        {/* 三条四维水平进度条 */}
         <div className="space-y-2.5">
           {bars.map((b) => (
             <div key={b.label} className="space-y-1">
@@ -165,8 +163,8 @@ export function ScoreGaugeCard({
           ))}
         </div>
 
-        {/* 底部左右并排：左侧 6 根青蓝/紫蓝渐变柱状图（明确像素高度！） + 右侧青蓝双色圆环图 */}
         <div className="mt-4 flex items-end justify-between border-t border-white/10 pt-4">
+          {/* 左侧 6 根明确像素高度的纯 DIV 发光柱状图 */}
           <div className="flex h-[54px] items-end gap-2.5">
             {columnHeights.map((hPx, i) => (
               <div
@@ -178,28 +176,20 @@ export function ScoreGaugeCard({
                     i % 2 === 0
                       ? 'linear-gradient(180deg, #7dd3fc 0%, #38bdf8 55%, #0284c7 100%)'
                       : 'linear-gradient(180deg, #93c5fd 0%, #60a5fa 55%, #4f46e5 100%)',
-                  boxShadow: '0 0 10px rgba(56,189,248,0.35)',
+                  boxShadow: '0 0 10px rgba(56,189,248,0.4)',
                 }}
               />
             ))}
           </div>
 
-          {/* 右侧青蓝圆环饼图 */}
-          <div className="relative h-14 w-14 shrink-0">
-            <svg viewBox="0 0 56 56" className="h-full w-full -rotate-90">
-              <circle cx="28" cy="28" r="20" stroke="#60a5fa" strokeOpacity="0.4" strokeWidth="8.5" fill="none" />
-              <circle
-                cx="28"
-                cy="28"
-                r="20"
-                stroke="#38bdf8"
-                strokeWidth="8.5"
-                strokeDasharray="84 126"
-                strokeLinecap="round"
-                fill="none"
-              />
-            </svg>
-          </div>
+          {/* 右侧纯 CSS conic-gradient 双色圆环饼图（零 SVG） */}
+          <CssConicDonut
+            percent={68}
+            sizePx={54}
+            thicknessPx={8}
+            color="#38bdf8"
+            trackColor="rgba(96,165,250,0.4)"
+          />
         </div>
       </div>
     </div>

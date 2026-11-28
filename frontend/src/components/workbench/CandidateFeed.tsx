@@ -46,6 +46,7 @@ import {
 } from '@/utils/formatters'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
+import { ModelPoolStatusBadge } from '@/components/workbench/ModelPoolStatusBadge'
 import { Skeleton } from '@/components/ui/skeleton'
 import { TruncatedText } from '@/components/ui/tooltip'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
@@ -558,6 +559,9 @@ export function CandidateFeed({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {/* 跨平台免费模型热备与向量状态胶囊 */}
+          <ModelPoolStatusBadge />
+
           {/* 搜索框 (Ctrl+K) */}
           <div className="relative flex items-center">
             <Search
