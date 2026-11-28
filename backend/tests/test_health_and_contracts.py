@@ -1,6 +1,6 @@
 import pytest
 from httpx import ASGITransport, AsyncClient
-from core.security import decrypt_pii, encrypt_pii
+from core.security import create_admin_access_token, decrypt_pii, encrypt_pii
 from main import app
 from schemas.hirejudge import JobWeightsInput, ScoreOverrideRequest
 
@@ -45,10 +45,24 @@ async def test_health_and_blind_role_403_and_safety_whitelist_422():
         body = r_health.json()
         assert "postgres" in body and "redis" in body
 
-        # 2. 盲筛视角请求管理员沙盒接口必须返回 HTTP 403（AD-1）
-        r_forbidden = await client.post(
+        # 2. 未携带 JWT 盲筛请求管理员沙盒接口必须返回 HTTP 401（公网防越权）
+        r_unauth = await client.post(
             "/api/v1/safety-rules/preview",
             headers={"X-Role-Mode": "interviewer_blind", "X-View-Epoch": "1"},
+            json={"sampleText": "测试文本", "redlineWords": [], "customMaskWords": []},
+        )
+        assert r_unauth.status_code == 401
+        assert r_unauth.json()["code"] == "AUTH_REQUIRED"
+
+        token, _, _ = create_admin_access_token("hr_admin")
+        # 2b. 携带 JWT 但处于盲筛视角必须返回 HTTP 403（AD-1）
+        r_forbidden = await client.post(
+            "/api/v1/safety-rules/preview",
+            headers={
+                "Authorization": f"Bearer {token}",
+                "X-Role-Mode": "interviewer_blind",
+                "X-View-Epoch": "1",
+            },
             json={"sampleText": "测试文本", "redlineWords": [], "customMaskWords": []},
         )
         assert r_forbidden.status_code == 403
@@ -56,6 +70,7 @@ async def test_health_and_blind_role_403_and_safety_whitelist_422():
 
         # 3. 管理员输入高校/技术栈白名单冲突词必须返回 HTTP 422（FR-8）
         admin_headers = {
+            "Authorization": f"Bearer {token}",
             "X-Role-Mode": "hr_admin",
             "X-Admin-Scope": "true",
             "X-View-Epoch": "2",

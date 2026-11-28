@@ -9,10 +9,10 @@ from core.security import RequestContext, get_request_context, require_hr_admin
 from db.cache import cache_client
 from db.pool import get_db_pool
 from pipeline.batch_runner import (
-    process_batch_task,
     resolve_conflict_and_execute,
     run_arbitration_for_candidates,
 )
+from pipeline.task_queue import enqueue_batch_task
 from schemas.hirejudge import (
     BatchQueueItem,
     BatchStatusResponse,
@@ -61,7 +61,12 @@ async def upload_resume_batch(
         raw = await uf.read()
         if len(raw) == 0 or len(raw) > _MAX_BYTES:
             raise HireJudgeError(422, f"文件大小非法或超过 10MB：{fname}", "INVALID_FILE_SIZE")
-        dest = upload_root / f"{uuid4().hex}_{Path(fname).name}"
+        safe_leaf = "".join(ch for ch in Path(fname).name if ch.isalnum() or ch in ("-", "_", ".", " "))[:80].strip()
+        if not safe_leaf or not safe_leaf.lower().endswith(f".{ext}"):
+            safe_leaf = f"resume_{idx}.{ext}"
+        dest = (upload_root / f"{uuid4().hex}_{safe_leaf}").resolve()
+        if upload_root.resolve() not in dest.parents:
+            raise HireJudgeError(400, "非法上传文件名路径", "INVALID_FILE_PATH")
         dest.write_bytes(raw)
         prepared.append((f"BATCH-{idx:02d}", fname, dest))
 
@@ -110,7 +115,7 @@ async def upload_resume_batch(
         resp.model_dump(by_alias=True),
         ttl_seconds=1800,
     )
-    asyncio.create_task(process_batch_task(batch_id))
+    await enqueue_batch_task(batch_id)
     return resp
 
 
@@ -214,7 +219,7 @@ async def retry_batch_item(
         raise HireJudgeError(404, "队列条目不存在", "BATCH_ITEM_NOT_FOUND")
 
     await cache_client.delete(f"hirejudge:batch:{bid}:status")
-    asyncio.create_task(process_batch_task(bid))
+    await enqueue_batch_task(bid)
     return BatchQueueItem(
         item_id=str(row["id"]),
         display_code=row["display_code"],
@@ -283,7 +288,7 @@ async def force_rescreen_quarantined(
                 ctx.role_mode,
                 ctx.view_epoch,
             )
-    asyncio.create_task(process_batch_task(batch_id, skip_resume_gate=True))
+    await enqueue_batch_task(batch_id, skip_resume_gate=True)
     return {"batchId": str(batch_id)}
 
 

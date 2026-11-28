@@ -3,15 +3,23 @@ import openpyxl
 import pytest
 from httpx import ASGITransport, AsyncClient
 
+from core.security import create_admin_access_token
 from db.pool import get_db_pool
 from main import app
 from pipeline.batch_runner import process_batch_task
 
-ADMIN_HEADERS = {
-    "X-Role-Mode": "hr_admin",
-    "X-View-Epoch": "1",
-    "X-Admin-Scope": "true",
-}
+
+def _make_admin_headers() -> dict[str, str]:
+    token, _, _ = create_admin_access_token("hr_admin")
+    return {
+        "Authorization": f"Bearer {token}",
+        "X-Role-Mode": "hr_admin",
+        "X-View-Epoch": "1",
+        "X-Admin-Scope": "true",
+    }
+
+
+ADMIN_HEADERS = _make_admin_headers()
 BLIND_HEADERS = {
     "X-Role-Mode": "interviewer_blind",
     "X-View-Epoch": "2",
@@ -22,10 +30,15 @@ BLIND_HEADERS = {
 async def test_edge_01_admin_header_missing_admin_scope_rejected_403():
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
-        # 仅携带 X-Role-Mode: hr_admin 但未携带 X-Admin-Scope: true
+        token, _, _ = create_admin_access_token("hr_admin")
+        # 携带合法 JWT 与 X-Role-Mode: hr_admin 但未携带 X-Admin-Scope: true
         resp = await client.post(
             "/api/v1/jobs/parse-jd",
-            headers={"X-Role-Mode": "hr_admin", "X-View-Epoch": "1"},
+            headers={
+                "Authorization": f"Bearer {token}",
+                "X-Role-Mode": "hr_admin",
+                "X-View-Epoch": "1",
+            },
             json={"title": "测试岗位", "description": "精通 Python 与 FastAPI 开发"},
         )
         assert resp.status_code == 403

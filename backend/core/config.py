@@ -45,6 +45,16 @@ class Settings(BaseSettings):
     redis_url: str = "redis://127.0.0.1:6379/0"
     pii_vault_aes_key: str = "hirejudge_local_32byte_aes_key!!"
 
+    # 生产级 HR 管理员 JWT 认证与公网安全配置（严禁仅凭伪造 Header 越权）
+    jwt_secret_key: str = "hirejudge_hs256_jwt_signing_secret_2026_change_me"
+    jwt_expire_minutes: int = 480
+    admin_username: str = "hr_admin"
+    admin_password: str = "HireJudge@2026"
+    login_rate_limit_max_attempts: int = 5
+    login_rate_limit_window_seconds: int = 300
+    cors_allow_origins: str = "http://127.0.0.1:5173,http://localhost:5173"
+    enable_api_docs: bool = True
+
     # 第一优先：天翼 AI 开放平台（星辰大模型）
     teleai_api_key: str = ""
     teleai_base_url: str = "https://api-maas.teleai.com.cn/v1"
@@ -81,6 +91,10 @@ class Settings(BaseSettings):
     @property
     def asyncpg_dsn(self) -> str:
         return self.database_url.replace("postgresql+asyncpg://", "postgresql://", 1)
+
+    @property
+    def cors_origin_list(self) -> list[str]:
+        return [o.strip().rstrip("/") for o in self.cors_allow_origins.split(",") if o.strip()]
 
     @property
     def teleai_model_list(self) -> list[str]:

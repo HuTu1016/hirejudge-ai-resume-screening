@@ -1,4 +1,5 @@
 import type { RoleMode } from '@/types/hirejudge'
+import { getMemoryAdminToken } from '@/api/auth-token'
 
 export class ApiError extends Error {
   readonly status: number
@@ -43,11 +44,13 @@ export async function apiRequest<T>(url: string, options: RequestOptions): Promi
   const timer = window.setTimeout(() => controller.abort('REQUEST_TIMEOUT'), timeoutMs)
 
   try {
+    const bearer = getMemoryAdminToken()
     const res = await fetch(url, {
       ...rest,
       signal: controller.signal,
       headers: {
         ...(rest.body instanceof FormData ? {} : { 'Content-Type': 'application/json' }),
+        ...(bearer ? { Authorization: `Bearer ${bearer}` } : {}),
         'X-View-Epoch': String(viewEpoch),
         'X-Role-Mode': roleMode,
         ...(adminOnly ? { 'X-Admin-Scope': 'true' } : {}),

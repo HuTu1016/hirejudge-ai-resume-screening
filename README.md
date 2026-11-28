@@ -25,6 +25,10 @@
 6. **跨厂商异构三模型并发中位数仲裁 (3M Jury) 与不可篡改审计 ([backend/agents/matching_agent.py](./backend/agents/matching_agent.py), [backend/db/schema.sql](./backend/db/schema.sql))**：
    - 并发调度 `teleai/Xing4.1-Preview`、`dashscope/qwen3.8-omni-flash`、`dashscope/kimi-k3.1-pro` 三家不同厂商模型盲评，取中位数抗单一模型漂移，极差 `> 12` 分自动触发分歧预警。
    - 解锁实名 PII、人工改分、解敏导出均写入 PostgreSQL 触发器保护的只追加不可篡改审计日志表 (`pii_audit_logs`)。
+7. **公网生产级安全认证与持久化断点恢复队列 ([backend/core/security.py](./backend/core/security.py), [backend/api/auth.py](./backend/api/auth.py), [backend/pipeline/task_queue.py](./backend/pipeline/task_queue.py))**：
+   - **真实 HS256 JWT 认证与防越权**：HR 管理员视角需经 `POST /api/v1/auth/login` 密码校验获取纯内存 JWT（严禁落盘 `localStorage`，切回盲筛立即写入 Redis 黑名单吊销），伪造 `X-Role-Mode: hr_admin` 请求头一律返回 `HTTP 401`。
+   - **公网防爆破与安全响应头**：登录接口内置 IP + 账号滑动窗口限流（连续失败 5 次触发 `HTTP 429`）；全局下发 `X-Content-Type-Options / X-Frame-Options / Referrer-Policy / Permissions-Policy`；公网生产模式通过 `ENABLE_API_DOCS=false` 自动关闭 `/docs`。
+   - **Redis + PostgreSQL 持久化可恢复批处理 Worker**：简历批处理任务落盘至 Redis List + PostgreSQL 状态机，服务重启时自动扫描中断在途批次断点恢复，杜绝进程内异步任务丢失。
 
 ---
 
@@ -83,34 +87,36 @@
 
 ---
 
-## 四、快速启动与验证指南
+## 四、快速启动、公网生产部署与验证指南
 
-### 1. 启动 PostgreSQL 16 (`pgvector`) 与 Redis 7 容器
-```bash
-docker compose up -d
-```
+### 方式 A：本地开发与答辩一键启停（Windows PowerShell）
+```powershell
+# 一键拉起 Docker (PG16 pgvector + Redis 7)、FastAPI 后端与 React 18 前端
+powershell -ExecutionPolicy Bypass -File .\start.ps1
 
-### 2. 配置并启动 FastAPI 后端 (`127.0.0.1:8000`)
-```bash
-cd backend
-cp .env.example .env   # 填入 TELEAI_API_KEY 与 DASHSCOPE_API_KEY
-uv sync
-uv run uvicorn main:app --host 127.0.0.1 --port 8000
-```
-
-### 3. 启动 React 18 前端 (`127.0.0.1:5173`)
-```bash
-cd frontend
-npm install
-npm run dev -- --host 127.0.0.1 --port 5173
+# 一键停止本地前后端进程（加 -StopDb 可一并停止数据库容器）
+.\stop.ps1
 ```
 - 官网首页：`http://127.0.0.1:5173/`
 - 智能筛选工作台：`http://127.0.0.1:5173/workbench`
+- 后端健康监控：`http://127.0.0.1:8000/api/v1/health`
+- HR 管理员登录账号/口令配置见 `backend/.env`（`ADMIN_USERNAME` / `ADMIN_PASSWORD`）。
 
-### 4. 运行全量自动化测试与跨厂商 `promptfoo` 评测
+### 方式 B：公网生产级 Docker Compose 一键部署（Nginx 反代 + 内网隔离数据库）
+1. 复制并修改 `backend/.env`：**务必将 `ADMIN_PASSWORD`、`JWT_SECRET_KEY`、`PII_VAULT_AES_KEY` 替换为强随机值**，并将 `CORS_ALLOW_ORIGINS` 设为你的公网域名（如 `https://hirejudge.example.com`），保持 `ENABLE_API_DOCS=false`。
+2. 一键构建并启动全栈容器（PostgreSQL 与 Redis 仅在内部网络通信，仅暴露 Nginx 入口）：
 ```bash
-# 后端全量 32 项回归与九项量化门控测试
+docker compose -f docker-compose.prod.yml up -d --build
+```
+3. 在宿主机前置 Caddy / Cloudflare Tunnel / Nginx TLS 证书反向代理至本容器 `80` 端口即可启用公网 HTTPS。
+
+### 灌入真实全链路演示数据与运行全量验收测试
+```bash
+# 使用真实云端大模型 + 本地 BGE-512 向量全链路灌入正式岗位与真实企业简历
 cd backend
+uv run python scripts/seed_real_resumes.py
+
+# 后端全量 34 项回归测试（含公网 JWT 防伪造、防爆破限流、断点恢复队列与九项量化门控）
 uv run pytest -v
 
 # 跨厂商异构三模型 promptfoo 评测

@@ -379,9 +379,9 @@ export function ConstellationArcsOverlay({
         />
       ))}
 
-      {/* 4. 主弧线中央悬浮的「岗位匹配度 95%」纯 CSS 发光双环徽章（向右上微移，与左侧通过筛选绿牌保持清晰呼吸间距） */}
+      {/* 4. 主弧线中央悬浮的「岗位匹配度 95%」纯 CSS 发光双环徽章（居中于评分球与岗位底座之间，与左侧通过筛选零重叠） */}
       <div
-        className="absolute left-[51.5%] top-[39.5%] flex -translate-x-1/2 -translate-y-1/2 items-center"
+        className="absolute left-[56.5%] top-[39%] flex -translate-x-1/2 -translate-y-1/2 items-center"
         style={{ transform: 'translate(-50%, -50%) translateZ(40px)' }}
       >
         <div

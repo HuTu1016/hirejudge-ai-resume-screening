@@ -46,6 +46,7 @@ import {
 } from '@/utils/formatters'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
+import { AdminLoginPopoverBody } from '@/components/workbench/AdminLoginPopoverBody'
 import { ModelPoolStatusBadge } from '@/components/workbench/ModelPoolStatusBadge'
 import { Skeleton } from '@/components/ui/skeleton'
 import { TruncatedText } from '@/components/ui/tooltip'
@@ -150,7 +151,6 @@ export function CandidateFeed({
     clearSelection,
     openDrawer,
     setJdDrawerMobileOpen,
-    confirmEnterAdmin,
     addBatchId,
     toggleIsland,
     showToast,
@@ -605,43 +605,10 @@ export function CandidateFeed({
                 </Button>
               </PopoverTrigger>
               <PopoverContent align="end" className="w-80">
-                <div className="space-y-2.5">
-                  <div className="flex items-start gap-2">
-                    <ShieldAlert
-                      className="mt-0.5 h-4 w-4 shrink-0 text-warning-fg"
-                      strokeWidth={1.75}
-                      aria-hidden="true"
-                    />
-                    <div className="space-y-1">
-                      <p className="text-[13px] font-bold text-ink-primary">
-                        切换至 HR 管理员工作台
-                      </p>
-                      <p className="text-xs leading-relaxed text-ink-secondary">
-                        将解锁候选人实名 PII、分数人工校准、权重重算与批量简历投递；所有访问与修改行为均计入审计日志。
-                      </p>
-                    </div>
-                  </div>
-                  <div className="flex justify-end gap-2 pt-1">
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      onClick={() => setRolePopoverOpen(false)}
-                    >
-                      保持盲筛
-                    </Button>
-                    <Button
-                      variant="primary"
-                      size="sm"
-                      onClick={() => {
-                        confirmEnterAdmin()
-                        setRolePopoverOpen(false)
-                        showToast('已切换至 HR 管理员模式，切回盲筛时将即时清理内存敏感态')
-                      }}
-                    >
-                      确认解锁管理员权限
-                    </Button>
-                  </div>
-                </div>
+                <AdminLoginPopoverBody
+                  onCancel={() => setRolePopoverOpen(false)}
+                  onSuccess={() => setRolePopoverOpen(false)}
+                />
               </PopoverContent>
             </Popover>
           )}

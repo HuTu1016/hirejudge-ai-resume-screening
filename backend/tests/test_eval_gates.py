@@ -1,10 +1,13 @@
 import pytest
 from httpx import ASGITransport, AsyncClient
 
+from core.security import create_admin_access_token
 from main import app
 from pipeline.eval_runner import execute_golden_gate_suite
 
+_token, _, _ = create_admin_access_token("hr_admin")
 ADMIN_HEADERS = {
+    "Authorization": f"Bearer {_token}",
     "X-Role-Mode": "hr_admin",
     "X-View-Epoch": "1",
     "X-Admin-Scope": "true",

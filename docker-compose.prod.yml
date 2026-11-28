@@ -1,0 +1,93 @@
+# =============================================================================
+# 智筛 (HireJudge) 公网生产级 Docker Compose 编排
+# 特点：
+#   1. PostgreSQL 与 Redis 仅在 Docker 内网通信，不向公网暴露数据库端口；
+#   2. 仅暴露 Nginx 入口端口（默认 80，可经 TLS 网关/Cloudflare/Caddy 绑定 HTTPS 域名）；
+#   3. 强制从 backend/.env 注入真实密钥，公网部署默认关闭 Swagger /docs 裸奔接口。
+# 使用方式：
+#   1. 完善 backend/.env（务必修改 ADMIN_PASSWORD、JWT_SECRET_KEY、PII_VAULT_AES_KEY、CORS_ALLOW_ORIGINS）
+#   2. docker compose -f docker-compose.prod.yml up -d --build
+# =============================================================================
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    container_name: hirejudge-prod-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-hirejudge}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-hirejudge_prod_change_me}
+      POSTGRES_DB: ${POSTGRES_DB:-hirejudge}
+    volumes:
+      - pgdata_prod:/var/lib/postgresql/data
+      - ./backend/db/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-hirejudge} -d ${POSTGRES_DB:-hirejudge}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks:
+      - hirejudge_internal
+
+  redis:
+    image: redis:7-alpine
+    container_name: hirejudge-prod-redis
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redisdata_prod:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks:
+      - hirejudge_internal
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: hirejudge-prod-backend
+    restart: unless-stopped
+    env_file:
+      - ./backend/.env
+    environment:
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-hirejudge}:${POSTGRES_PASSWORD:-hirejudge_prod_change_me}@postgres:5432/${POSTGRES_DB:-hirejudge}
+      REDIS_URL: redis://redis:6379/0
+      ENABLE_API_DOCS: ${ENABLE_API_DOCS:-false}
+    volumes:
+      - uploads_prod:/app/uploads
+      - hf_cache_prod:/home/hirejudge/.cache
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - hirejudge_internal
+
+  web:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: hirejudge-prod-web
+    restart: unless-stopped
+    ports:
+      - "${PUBLIC_HTTP_PORT:-80}:80"
+    volumes:
+      - ./deploy/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+    depends_on:
+      backend:
+        condition: service_healthy
+    networks:
+      - hirejudge_internal
+
+volumes:
+  pgdata_prod:
+  redisdata_prod:
+  uploads_prod:
+  hf_cache_prod:
+
+networks:
+  hirejudge_internal:
+    driver: bridge

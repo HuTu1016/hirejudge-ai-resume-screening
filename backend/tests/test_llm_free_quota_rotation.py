@@ -5,9 +5,12 @@ from httpx import ASGITransport, AsyncClient
 from agents import llm_client
 from core.config import ModelSlot, get_settings
 from core.exceptions import AllFreeModelsExhaustedError
+from core.security import create_admin_access_token
 from main import app
 
+_admin_token, _, _ = create_admin_access_token("hr_admin")
 ADMIN_HEADERS = {
+    "Authorization": f"Bearer {_admin_token}",
     "X-Role-Mode": "hr_admin",
     "X-View-Epoch": "1",
     "X-Admin-Scope": "true",
@@ -194,7 +197,7 @@ async def test_raise_402_only_when_teleai_and_all_dashscope_exhausted(
         assert "额度不够" in body["detail"]
         assert len(call_log) == 4
 
-        reset_resp = await client.post("/api/v1/health/reset-quota-cache")
+        reset_resp = await client.post("/api/v1/health/reset-quota-cache", headers=ADMIN_HEADERS)
         assert reset_resp.status_code == 200
         assert reset_resp.json()["availableFreeModels"] == [
             "teleai/Xing4.1-Preview",

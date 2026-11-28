@@ -173,6 +173,14 @@ export function ModelPoolStatusBadge() {
                 {health?.redis?.connected ? 'Redis 正常' : 'Redis 异常'}
               </span>
             </div>
+            {health?.queue && (
+              <div className="flex items-center justify-between text-ink-secondary">
+                <span>持久化任务队列 / 认证底座</span>
+                <span className="font-mono text-ink-primary">
+                  {health.queue.workersAlive} Workers · JWT HS256
+                </span>
+              </div>
+            )}
           </div>
 
           {role === 'hr_admin' && (

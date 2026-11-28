@@ -1,4 +1,5 @@
 import { apiRequest } from '@/api/client'
+import { getMemoryAdminToken } from '@/api/auth-token'
 import type {
   BatchQueueItem,
   CandidateDetail,
@@ -252,6 +253,37 @@ export function triggerEvalSuite(ctx: AuthContext) {
   })
 }
 
+export interface AdminLoginResult {
+  accessToken: string
+  tokenType: string
+  expiresIn: number
+  username: string
+  role: 'hr_admin'
+}
+
+export function loginHrAdmin(body: { username: string; password: string }) {
+  return apiRequest<AdminLoginResult>('/api/v1/auth/login', {
+    method: 'POST',
+    roleMode: 'interviewer_blind',
+    viewEpoch: 1,
+    body: JSON.stringify(body),
+  })
+}
+
+export async function logoutHrAdmin(token: string | null): Promise<void> {
+  if (!token) return
+  try {
+    await fetch('/api/v1/auth/logout', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+      },
+    })
+  } catch {
+    // 忽略登出网络抖动，客户端内存令牌已即时清零
+  }
+}
+
 export function fetchSystemHealth(ctx: AuthContext) {
   return apiRequest<SystemHealthSnapshot>('/api/v1/health', {
     method: 'GET',
@@ -277,11 +309,13 @@ export async function downloadExportExcel(
   includeUnmaskedPii: boolean,
   ctx: AuthContext
 ): Promise<Blob> {
+  const bearer = getMemoryAdminToken()
   const res = await fetch(`/api/v1/jobs/${encodeURIComponent(jobId)}/export`, {
     method: 'POST',
     signal: ctx.signal,
     headers: {
       'Content-Type': 'application/json',
+      ...(bearer ? { Authorization: `Bearer ${bearer}` } : {}),
       'X-View-Epoch': String(ctx.viewEpoch),
       'X-Role-Mode': ctx.roleMode,
       ...(includeUnmaskedPii ? { 'X-Admin-Scope': 'true' } : {}),

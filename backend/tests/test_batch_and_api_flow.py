@@ -1,14 +1,22 @@
 import pytest
 from httpx import ASGITransport, AsyncClient
 
+from core.security import create_admin_access_token
 from main import app
 from pipeline.batch_runner import process_batch_task
 
-ADMIN_HEADERS = {
-    "X-Role-Mode": "hr_admin",
-    "X-View-Epoch": "1",
-    "X-Admin-Scope": "true",
-}
+
+def _make_admin_headers() -> dict[str, str]:
+    token, _, _ = create_admin_access_token("hr_admin")
+    return {
+        "Authorization": f"Bearer {token}",
+        "X-Role-Mode": "hr_admin",
+        "X-View-Epoch": "1",
+        "X-Admin-Scope": "true",
+    }
+
+
+ADMIN_HEADERS = _make_admin_headers()
 BLIND_HEADERS = {
     "X-Role-Mode": "interviewer_blind",
     "X-View-Epoch": "2",

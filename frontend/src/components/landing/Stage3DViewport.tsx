@@ -77,27 +77,27 @@ export function Stage3DViewport({
   const p4 = smooth(rangeProgress(progress, 0.65, 0.86))
   const p5 = smooth(rangeProgress(progress, 0.88, 1.0))
 
-  // 主简历卡 3D 坐标与姿态
+  // 主简历卡 3D 坐标与姿态（第 4-5 幕左移至 265px，彻底与右侧评分球及「通过筛选」徽标拉开安全净距）
   const mainCardX =
     progress < 0.4
       ? lerp(495, 515, p1)
       : progress < 0.65
         ? lerp(515, 255, p3)
-        : lerp(255, 340, p4)
+        : lerp(255, 265, p4)
 
   const mainCardY =
     progress < 0.4
       ? lerp(165, 152, p1)
       : progress < 0.65
         ? lerp(152, 156, p3)
-        : lerp(156, 285, p4)
+        : lerp(156, 290, p4)
 
   const mainCardScale =
     progress < 0.4
       ? lerp(0.94, 1.0, p1)
       : progress < 0.65
         ? lerp(1.0, 0.92, p3)
-        : lerp(0.92, 0.6, p4) * lerp(1, 0.97, p5)
+        : lerp(0.92, 0.56, p4) * lerp(1, 0.97, p5)
 
   const mainCardRotateY =
     progress < 0.4
@@ -110,17 +110,17 @@ export function Stage3DViewport({
   const fgCardOpacity = Math.max(0, 1 - rangeProgress(progress, 0.24, 0.36))
   const fgCardX = lerp(335, 245, rangeProgress(progress, 0, 0.36))
 
-  // 第 3-5 幕 92 分评分球坐标与缩放
+  // 第 3-5 幕 92 分评分球坐标与缩放（第 4-5 幕右移至 515px，与主简历卡右上角「脱敏」按钮零重叠）
   const gaugeOpacity = smooth(rangeProgress(progress, 0.41, 0.49))
-  const gaugeX = lerp(565, 455, p4)
-  const gaugeY = lerp(150, 295, p4)
-  const gaugeScale = lerp(0.98, 0.62, p4) * lerp(1, 0.97, p5)
+  const gaugeX = lerp(565, 515, p4)
+  const gaugeY = lerp(150, 290, p4)
+  const gaugeScale = lerp(0.98, 0.6, p4) * lerp(1, 0.97, p5)
   const gaugeFillProgress = rangeProgress(progress, 0.43, 0.6)
 
   // 右侧「高级算法工程师」全息岗位底座
   const act1RightEdgePreviewOpacity = Math.max(0, 1 - rangeProgress(progress, 0.02, 0.14))
   const pedestalOpacity = p3Pedestal
-  const pedestalX = lerp(1240, 1020, p3Pedestal) + (795 - 1020) * p4
+  const pedestalX = lerp(1240, 1020, p3Pedestal) + (855 - 1020) * p4
   const pedestalY = lerp(360, 340, p4)
   const pedestalScale = lerp(0.94, 0.88, p4) * lerp(1, 0.97, p5)
 

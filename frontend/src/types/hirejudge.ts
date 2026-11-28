@@ -183,6 +183,16 @@ export interface SystemHealthSnapshot {
     connected: boolean
     detail?: string
   }
+  auth?: {
+    mode: string
+    headerSpoofingBlocked: boolean
+  }
+  queue?: {
+    engine: string
+    workersAlive: number
+    pendingDepth: number
+    recoveredOnStartup: number
+  }
   embedding?: {
     model: string
     dimensions: number

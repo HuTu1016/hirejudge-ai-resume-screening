@@ -71,6 +71,55 @@ class CacheClient:
         except Exception:
             return
 
+    async def set_flag(self, key: str, ttl_seconds: int) -> None:
+        if not self._available or self._redis is None:
+            return
+        try:
+            await self._redis.set(key, "1", ex=max(1, ttl_seconds))
+        except Exception:
+            return
+
+    async def exists(self, key: str) -> bool:
+        if not self._available or self._redis is None:
+            return False
+        try:
+            return bool(await self._redis.exists(key))
+        except Exception:
+            return False
+
+    async def rpush_json(self, key: str, value: Any) -> bool:
+        if not self._available or self._redis is None:
+            return False
+        try:
+            await self._redis.rpush(key, json.dumps(value, ensure_ascii=False))
+            return True
+        except Exception:
+            return False
+
+    async def blpop_json(self, key: str, timeout: int = 1) -> Any | None:
+        if not self._available or self._redis is None:
+            return None
+        try:
+            res = await self._redis.blpop(key, timeout=timeout)
+            if not res:
+                return None
+            _, raw = res
+            return json.loads(raw)
+        except Exception:
+            return None
+
+    async def llen(self, key: str) -> int:
+        if not self._available or self._redis is None:
+            return 0
+        try:
+            return int(await self._redis.llen(key))
+        except Exception:
+            return 0
+
+    @property
+    def is_available(self) -> bool:
+        return self._available and self._redis is not None
+
     async def health(self) -> dict[str, object]:
         if self._redis is None:
             await self.init()

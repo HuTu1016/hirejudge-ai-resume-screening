@@ -12,7 +12,7 @@ import {
   Unlock,
 } from 'lucide-react'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
-import { Button } from '@/components/ui/button'
+import { AdminLoginPopoverBody } from '@/components/workbench/AdminLoginPopoverBody'
 import { useWorkbenchStore } from '@/stores/workbench-store'
 import { cn } from '@/lib/utils'
 
@@ -26,14 +26,12 @@ export function LeftRailNav({ queueActiveCount, onFocusJobsSelector }: LeftRailN
   const queryClient = useQueryClient()
   const {
     role,
-    hasConfirmedAdminInSession,
     darkMode,
     islandOpen,
     setDarkMode,
     toggleIsland,
     setSafetyDialogOpen,
     setEvalLabDialogOpen,
-    confirmEnterAdmin,
     switchToBlindMode,
   } = useWorkbenchStore()
 
@@ -42,13 +40,7 @@ export function LeftRailNav({ queueActiveCount, onFocusJobsSelector }: LeftRailN
 
   function handleRoleClick(e: MouseEvent<HTMLButtonElement>) {
     if (!isHr) {
-      if (!hasConfirmedAdminInSession) {
-        setPopoverOpen(true)
-      } else {
-        e.preventDefault()
-        setPopoverOpen(false)
-        confirmEnterAdmin()
-      }
+      setPopoverOpen(true)
     } else {
       e.preventDefault()
       setPopoverOpen(false)
@@ -148,7 +140,7 @@ export function LeftRailNav({ queueActiveCount, onFocusJobsSelector }: LeftRailN
         <Popover
           open={popoverOpen}
           onOpenChange={(next) => {
-            if (next && (isHr || hasConfirmedAdminInSession)) {
+            if (next && isHr) {
               return
             }
             setPopoverOpen(next)
@@ -157,7 +149,7 @@ export function LeftRailNav({ queueActiveCount, onFocusJobsSelector }: LeftRailN
           <PopoverTrigger asChild>
             <button
               type="button"
-              aria-label={isHr ? '切回部门面试官盲筛模式' : '切入 HR 管理员模式'}
+              aria-label={isHr ? '退出管理员并切回面试官盲筛模式' : '登录 HR 管理员模式'}
               onClick={handleRoleClick}
               className={cn(
                 'flex h-9 w-9 items-center justify-center rounded-control border transition-colors',
@@ -169,26 +161,11 @@ export function LeftRailNav({ queueActiveCount, onFocusJobsSelector }: LeftRailN
               {isHr ? <Unlock className="h-4 w-4" aria-hidden="true" /> : <Lock className="h-4 w-4" aria-hidden="true" />}
             </button>
           </PopoverTrigger>
-          <PopoverContent side="right" align="end">
-            <div className="mb-1.5 text-sm font-bold text-ink-primary">切入 HR 管理员视角确认</div>
-            <p className="mb-3 text-[13px] leading-relaxed text-ink-secondary">
-              切入后可修改岗位规则、人工覆写评分及按需解密联系方式。请确保当前无无关人员旁观。
-            </p>
-            <div className="flex justify-end gap-2">
-              <Button size="sm" onClick={() => setPopoverOpen(false)}>
-                取消
-              </Button>
-              <Button
-                variant="primary"
-                size="sm"
-                onClick={() => {
-                  setPopoverOpen(false)
-                  confirmEnterAdmin()
-                }}
-              >
-                确认切入管理员视角
-              </Button>
-            </div>
+          <PopoverContent side="right" align="end" className="w-80">
+            <AdminLoginPopoverBody
+              onCancel={() => setPopoverOpen(false)}
+              onSuccess={() => setPopoverOpen(false)}
+            />
           </PopoverContent>
         </Popover>
       </div>

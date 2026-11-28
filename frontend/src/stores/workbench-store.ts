@@ -1,5 +1,7 @@
 import { create } from 'zustand'
 import type { QueryClient } from '@tanstack/react-query'
+import { getMemoryAdminToken, setMemoryAdminToken } from '@/api/auth-token'
+import { logoutHrAdmin } from '@/api/hirejudge'
 import type { RecommendationTier, RoleMode } from '@/types/hirejudge'
 
 const SESSION_JOB_KEY = 'hirejudge:active_job_id'
@@ -48,6 +50,7 @@ export interface WorkbenchState {
   role: RoleMode
   viewEpoch: number
   hasConfirmedAdminInSession: boolean
+  adminUsername: string | null
   darkMode: boolean
   activeJobId: string | null
   activeBatchIds: string[]
@@ -87,7 +90,7 @@ export interface WorkbenchState {
   setOverrideDirty: (dirty: boolean) => void
   showToast: (msg: string) => void
   registerObjectUrl: (url: string) => void
-  confirmEnterAdmin: () => void
+  confirmEnterAdmin: (accessToken: string, username: string) => void
   switchToBlindMode: (queryClient: QueryClient) => void
 }
 
@@ -95,12 +98,13 @@ let toastTimer: number | null = null
 
 /**
  * 全局工作台状态树：
- * 严禁挂载 persist 中间件；角色/PII/草稿仅保留在纯内存，切回盲筛时执行 <200ms 四层销毁协议
+ * 严禁挂载 persist 中间件；角色/JWT/PII/草稿仅保留在纯内存，切回盲筛时执行 <200ms 四层销毁并吊销服务端 Token
  */
 export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   role: 'interviewer_blind',
   viewEpoch: 1,
   hasConfirmedAdminInSession: false,
+  adminUsername: null,
   darkMode: false,
   activeJobId: readSessionJobId(),
   activeBatchIds: readSessionBatchIds(),
@@ -215,17 +219,26 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   registerObjectUrl: (url) =>
     set((s) => ({ activeObjectUrls: [...s.activeObjectUrls, url] })),
 
-  confirmEnterAdmin: () => {
+  confirmEnterAdmin: (accessToken, username) => {
+    setMemoryAdminToken(accessToken)
     set((s) => ({
       role: 'hr_admin',
       hasConfirmedAdminInSession: true,
+      adminUsername: username,
       viewEpoch: s.viewEpoch + 1,
     }))
-    get().showToast('已切入 HR 管理员视角（全权限终审态）')
+    get().showToast(`已通过 JWT 认证进入 HR 管理员视角（${username}）`)
   },
 
   switchToBlindMode: (queryClient) => {
     const prev = get()
+    // 0. 立即清除纯内存 JWT 并异步通知服务端吊销黑名单（防注销后复用）
+    const prevToken = getMemoryAdminToken()
+    setMemoryAdminToken(null)
+    if (prevToken) {
+      void logoutHrAdmin(prevToken)
+    }
+
     // 1. 原子中止所有管理员在途请求 & 递增 viewEpoch
     prev.adminAbortController.abort('SWITCH_TO_BLIND')
     const nextAbort = new AbortController()
@@ -244,6 +257,8 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     // 4. 瞬间回归盲筛状态树并重水合当前壳体
     set({
       role: 'interviewer_blind',
+      hasConfirmedAdminInSession: false,
+      adminUsername: null,
       viewEpoch: nextEpoch,
       adminAbortController: nextAbort,
       selectedCandidateIds: [],
@@ -259,6 +274,6 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     if (prev.activeCandidateId) {
       queryClient.invalidateQueries({ queryKey: ['candidateDetail', prev.activeCandidateId] })
     }
-    get().showToast('已切换为部门面试官盲筛视角，并销毁明文与未保存草稿')
+    get().showToast('已退出管理员登录态并切换回盲筛视角，明文与令牌已即刻销毁')
   },
 }))
