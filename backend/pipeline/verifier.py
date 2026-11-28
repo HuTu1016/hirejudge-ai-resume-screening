@@ -69,16 +69,28 @@ def _expand_synonyms(skill: str) -> set[str]:
     return {norm}
 
 
+_NEGATION_PREFIX_RE = re.compile(
+    r"(?:^|[\s，,。；;：:（(])(?:没有|暂无|尚无|未曾|未接触|未通过|未掌握|未涉及|不懂|不会|缺乏|不具备|无(?![线损障碍缝限源忧偿形]))[^。；;\n]{0,18}$"
+)
+
+
+def _is_negated_occurrence(text: str, start_idx: int) -> bool:
+    """判断本次命中是否处于同一分句的直接否定语境下（如“无 Java 开发经验”“未通过法律职业资格考试”）。"""
+    prefix = text[max(0, start_idx - 26) : start_idx]
+    return bool(_NEGATION_PREFIX_RE.search(prefix))
+
+
 def _matches_single_variant(variant: str, text: str) -> bool:
-    # 若包含中文字符，采用大小写不敏感子串匹配
+    # 若包含中文字符，采用大小写不敏感子串匹配并排除直接否定语境
     if re.search(r"[\u4e00-\u9fa5]", variant):
-        return variant.lower() in text.lower()
-    # 对纯 ASCII 技术词（如 C, C++, C#, Java, JavaScript, Go），强制前后均不能紧邻标识符或 +/#
+        pattern = re.compile(re.escape(variant), re.IGNORECASE)
+        return any(not _is_negated_occurrence(text, m.start()) for m in pattern.finditer(text))
+    # 对纯 ASCII 技术词（如 C, C++, C#, Java, JavaScript, Go），强制前后均不能紧邻标识符或 +/#，并排除直接否定语境
     pattern = re.compile(
         r"(?<![A-Za-z0-9_+#.-])" + re.escape(variant) + r"(?![A-Za-z0-9_+#.-])",
         re.IGNORECASE,
     )
-    return bool(pattern.search(text))
+    return any(not _is_negated_occurrence(text, m.start()) for m in pattern.finditer(text))
 
 
 def skill_matches(skill: str, text: str) -> bool:

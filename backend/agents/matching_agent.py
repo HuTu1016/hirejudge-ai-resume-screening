@@ -161,6 +161,11 @@ _MATCHING_SYSTEM_PROMPT = """你是智筛(HireJudge)的全行业通用 MatchingA
 - project：核心项目、代表业绩（如销售额/回款/转化率/审计项目/产品上线成果/代表案件/作品集等）；
 - experience：工作经历、行业背景、任职年限与职责演进深度；
 - education：院校、学历层次与专业背景对目标岗位的契合度。
+【客观评分标尺（请严格拉开梯度，既不放水也不误杀潜力人才）】：
+- 85–100 分（强匹配标杆）：核心能力、职责深度、关键资质与量化业绩全面高度契合，可直接胜任；
+- 60–79 分（中等匹配/建议复核）：属于同一行业或紧邻相关职能，具备真实实操经验与基础能力（如专员进阶经理、CRC转CRA、单体转分布式、常规采购转供应链经理），仅欠缺 1–2 项高阶技能/大型项目或管理年限略欠，具备面试复核价值；
+- 30–59 分（弱匹配）：仅沾边极少量工具或实习浅层参与，缺乏独立胜任核心模块的能力；
+- 0–25 分（严重错配/注水造假）：完全跨行无相关经验，或仅堆砌关键词标签却无真实企业项目与业绩数据支撑。
 
 请仅输出严格符合以下结构的合法 JSON（不要输出任何 Markdown 解释文字）：
 {
@@ -294,8 +299,11 @@ async def evaluate_four_dimensions(
         f"【脱敏简历原文】：\n{fair_resume_text[:3000]}"
     )
 
-    # 基于 (岗位画像 + 纯能力脱敏文本) 的反事实公平幂等缓存，避免同内容非确定性抖动与重复消耗免费额度
-    fair_cache_key = hashlib.sha256(user_prompt.encode("utf-8")).hexdigest()
+    # 基于 (系统评估标尺 + 岗位画像 + 纯能力脱敏文本) 的反事实公平幂等缓存，
+    # 既避免同内容非确定性抖动，也在评分标尺 Prompt 升级时自动隔离旧缓存
+    fair_cache_key = hashlib.sha256(
+        (_MATCHING_SYSTEM_PROMPT + "\n---\n" + user_prompt).encode("utf-8")
+    ).hexdigest()
     llm_tuple: tuple[str, dict[str, Any]] | None = None
     if is_llm_configured():
         llm_tuple = _FAIR_EVAL_MEM_CACHE.get(fair_cache_key)

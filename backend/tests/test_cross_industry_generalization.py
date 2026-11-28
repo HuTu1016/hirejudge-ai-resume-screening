@@ -9,13 +9,24 @@ from schemas.hirejudge import DimensionWeights, JobProfile
 
 
 def test_non_tech_resume_major_extraction_never_fabricates_cs_major():
-    """验证财会、法学、国贸、应用心理学及未写明专业的非技术简历，绝不会再被错标为“计算机相关专业”。"""
+    """验证财会、法学、国贸、应用心理学、文秘、临床药学及未写明专业的非技术简历，绝不会错标专业或漏抽院校。"""
     cases = [
         ("2015.09 - 2018.06 上海财经大学 会计学 硕士\n工作经历：集团财务经理", "上海财经大学", "会计学", "硕士"),
         ("2016.09 - 2020.06 中国政法大学 法学 本科\n工作经历：企业法务专员", "中国政法大学", "法学", "本科"),
         ("2014.09 - 2018.06 对外经济贸易大学 国际经济与贸易 本科", "对外经济贸易大学", "国际经济与贸易", "本科"),
         ("2016.09 - 2019.06 北京师范大学 应用心理学 硕士", "北京师范大学", "应用心理学", "硕士"),
         ("2018.09 - 2022.06 某综合性大学 本科\n负责政企大客户销售", "某综合性大学", "未注明专业", "本科"),
+        # 实战回归：教育背景为文秘，工作经历含否定句“无 ERP 供应链管理经历”，绝不可跨区误判专业为供应链管理
+        (
+            "教育背景：\n2019.09 - 2022.06 某职业技术学院 文秘 大专\n工作经历：\n2022.07 - 2025.04 在线客服专员，无 ERP 供应链管理经历。",
+            "某职业技术学院",
+            "文秘",
+            "大专",
+        ),
+        # 实战回归：长词优先匹配（临床药学不被截为药学，电气自动化技术不被截为自动化）与短名“某学院”不漏抽
+        ("教育背景：\n2016.09 - 2020.06 中国药科大学 临床药学 本科", "中国药科大学", "临床药学", "本科"),
+        ("教育背景：\n2016.09 - 2019.06 某工业职业学院 电气自动化技术 大专", "某工业职业学院", "电气自动化技术", "大专"),
+        ("教育背景：\n2018.09 - 2022.06 某学院 行政管理 本科", "某学院", "行政管理", "本科"),
     ]
     for raw, exp_school, exp_major, exp_deg in cases:
         chunks = chunk_sanitized_resume(raw)
@@ -24,6 +35,17 @@ def test_non_tech_resume_major_extraction_never_fabricates_cs_major():
         assert meta["major"] == exp_major
         assert meta["degree"] == exp_deg
         assert "计算机相关专业" not in meta["education_plaintext"]
+
+
+def test_skill_matches_ignores_negated_context():
+    """验证“无 Java 经验”“未通过法律职业资格考试”等直接否定语境不会被误标为已命中技能。"""
+    from pipeline.verifier import skill_matches
+
+    assert skill_matches("Java", "工作经历：平面设计师，无 Java 后端开发经验。") is False
+    assert skill_matches("法律职业资格", "行政专员，未通过法律职业资格考试。") is False
+    assert skill_matches("ERP", "在线客服专员，无供应商开发、商务谈判或 ERP 供应链管理经历。") is False
+    assert skill_matches("Java", "熟练掌握 Java、Spring Boot，无前端经验。") is True
+    assert skill_matches("Python", "负责无线通信测试与 Python 自动化脚本编写。") is True
 
 
 @pytest.mark.asyncio
