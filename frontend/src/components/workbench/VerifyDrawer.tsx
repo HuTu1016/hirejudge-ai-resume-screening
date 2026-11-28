@@ -623,8 +623,8 @@ export function VerifyDrawer({
                   <div className="mt-3 grid grid-cols-2 gap-2.5 sm:grid-cols-4">
                     {(
                       [
-                        ['技能匹配', candidateDetail.dimensionScores.skill],
-                        ['项目语义', candidateDetail.dimensionScores.project],
+                        ['专业能力', candidateDetail.dimensionScores.skill],
+                        ['项目与业绩', candidateDetail.dimensionScores.project],
                         ['工作经验', candidateDetail.dimensionScores.experience],
                         ['教育背景', candidateDetail.dimensionScores.education],
                       ] as const

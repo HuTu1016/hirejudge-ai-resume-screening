@@ -15,6 +15,92 @@ import {
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 
+interface JobTemplatePreset {
+  id: string
+  label: string
+  title: string
+  department: string
+  description: string
+  capabilities: string
+  hardGates: string
+  redlines: string
+  weights: DimensionWeights
+}
+
+const JOB_TEMPLATES: JobTemplatePreset[] = [
+  {
+    id: 'blank',
+    label: '空白自定义',
+    title: '',
+    department: '',
+    description: '',
+    capabilities: '',
+    hardGates: '',
+    redlines: '简历造假, 竞业限制未解除',
+    weights: { skill: 40, project: 30, experience: 20, education: 10 },
+  },
+  {
+    id: 'sales',
+    label: '销售与市场',
+    title: 'B2B 企业大客户销售经理',
+    department: '市场与销售中心',
+    description:
+      '负责政企与中大型客户开拓及年度续约增购，具备 3 年以上 B2B 大客户销售、招投标与商务谈判经验，有千万级年回款业绩者优先，大专及以上学历。',
+    capabilities: 'B2B销售, 大客户开拓, 商务谈判, 招投标, CRM管理, 渠道拓展',
+    hardGates: '大专及以上学历 · 具备 B2B 大客户拓展与独立签单业绩经验',
+    redlines: '简历造假, 商业舞弊, 竞业限制未解除',
+    weights: { skill: 30, project: 40, experience: 25, education: 5 },
+  },
+  {
+    id: 'finance',
+    label: '财务与法务',
+    title: '高级财务经理（CPA / 税务筹划）',
+    department: '财务与风控部',
+    description:
+      '负责集团合并财务报表编制、年度预算管控、高新/研发税务筹划及内控审计配合，持有 CPA 证书，本科及以上学历，财会/审计/金融相关专业，5 年以上财务管理经验。',
+    capabilities: 'CPA, 合并报表, 税务筹划, 预算管理, 内控审计, SAP/ERP',
+    hardGates: '本科及以上学历 · 持有 CPA 或中级以上会计资质 · 具备合并报表与税务实操经验',
+    redlines: '简历造假, 财务造假, 违法违纪',
+    weights: { skill: 45, project: 25, experience: 20, education: 10 },
+  },
+  {
+    id: 'product',
+    label: '产品与增长',
+    title: '资深增长产品经理（商业化方向）',
+    department: '产品与增长部',
+    description:
+      '主导核心 App 与 SaaS 商业化变现路径设计，精通 PRD 撰写、A/B 测试、漏斗转化分析与用户留存增长策略，具备跨研发/设计/运营协同推进经验，本科及以上学历。',
+    capabilities: '用户增长, 商业化变现, PRD, A/B测试, 数据分析, ROI优化',
+    hardGates: '本科及以上学历 · 3 年以上互联网或 SaaS 产品增长实操经验',
+    redlines: '简历造假, 竞业限制未解除',
+    weights: { skill: 35, project: 35, experience: 20, education: 10 },
+  },
+  {
+    id: 'hr',
+    label: 'HR 与行政',
+    title: '高级 HRBP / 组织发展专家',
+    department: '人力资源部',
+    description:
+      '深度对接核心业务部门，统筹关键岗位招聘交付、绩效考核落地、人才盘点、干部培养与劳动合规及员工关系处理，本科及以上学历，熟悉劳动法与组织诊断工具。',
+    capabilities: 'HRBP, 人才招聘, 绩效管理, 组织发展, 员工关系, 劳动法合规',
+    hardGates: '本科及以上学历 · 3 年以上 HRBP 或人力多模块实操经验',
+    redlines: '简历造假, 泄密违纪, 竞业限制未解除',
+    weights: { skill: 35, project: 25, experience: 30, education: 10 },
+  },
+  {
+    id: 'tech',
+    label: '技术研发',
+    title: '高级后端与系统架构工程师',
+    department: '技术研发部',
+    description:
+      '负责高并发服务端架构设计与核心业务系统研发，精通主流后端语言、关系型数据库、缓存与容器化部署，具备分布式系统性能优化与线上稳定性治理经验，本科及以上学历。',
+    capabilities: 'Python, FastAPI, PostgreSQL, Redis, Docker, 高并发架构',
+    hardGates: '本科及以上学历 · 具备服务端工程研发与系统落地经验',
+    redlines: '简历造假, 竞业限制未解除',
+    weights: { skill: 45, project: 25, experience: 15, education: 15 },
+  },
+]
+
 export function JobCreateDialog() {
   const queryClient = useQueryClient()
   const {
@@ -26,21 +112,34 @@ export function JobCreateDialog() {
     showToast,
   } = useWorkbenchStore()
 
+  const [activePreset, setActivePreset] = React.useState<string>('blank')
   const [title, setTitle] = React.useState('')
-  const [department, setDepartment] = React.useState('AI 平台研发部')
+  const [department, setDepartment] = React.useState('')
   const [description, setDescription] = React.useState('')
-  const [capsRaw, setCapsRaw] = React.useState('Python, FastAPI, PostgreSQL, LangGraph, Redis')
-  const [hardGates, setHardGates] = React.useState('本科及以上学历 · 具备 Python 后端开发经验')
+  const [capsRaw, setCapsRaw] = React.useState('')
+  const [hardGates, setHardGates] = React.useState('')
   const [redlinesRaw, setRedlinesRaw] = React.useState('简历造假, 竞业限制未解除')
   const [weights, setWeights] = React.useState<DimensionWeights>({
-    skill: 45,
-    project: 25,
-    experience: 15,
-    education: 15,
+    skill: 40,
+    project: 30,
+    experience: 20,
+    education: 10,
   })
   const [isParsing, setIsParsing] = React.useState(false)
   const [isCreating, setIsCreating] = React.useState(false)
   const [errorMsg, setErrorMsg] = React.useState<string | null>(null)
+
+  const applyPreset = (preset: JobTemplatePreset) => {
+    setActivePreset(preset.id)
+    setTitle(preset.title)
+    setDepartment(preset.department)
+    setDescription(preset.description)
+    setCapsRaw(preset.capabilities)
+    setHardGates(preset.hardGates)
+    setRedlinesRaw(preset.redlines)
+    setWeights(preset.weights)
+    setErrorMsg(null)
+  }
 
   const splitCsv = (raw: string) =>
     raw
@@ -57,7 +156,7 @@ export function JobCreateDialog() {
     setIsParsing(true)
     try {
       const draft = await parseJobDescription(
-        { title: title.trim() || '智能解析技术岗位', description: description.trim() },
+        { title: title.trim() || '未命名招聘岗位', description: description.trim() },
         { roleMode: role, viewEpoch }
       )
       if (!title.trim() && draft.title) {
@@ -73,7 +172,7 @@ export function JobCreateDialog() {
         setRedlinesRaw(draft.redlineKeywords.join(', '))
       }
       setWeights(draft.weights)
-      showToast('已由 JobAgent 智能提取岗位能力胶囊、四维权重与硬性门槛')
+      showToast('已由全行业 JobAgent 智能提取岗位能力胶囊、四维权重与硬性门槛')
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'JD 智能解析失败')
     } finally {
@@ -99,7 +198,7 @@ export function JobCreateDialog() {
       const created = await createJob(
         {
           title: title.trim(),
-          department: department.trim(),
+          department: department.trim() || '综合业务部',
           description: description.trim(),
           capabilities: splitCsv(capsRaw),
           weights,
@@ -121,18 +220,41 @@ export function JobCreateDialog() {
 
   return (
     <Dialog open={jobCreateDialogOpen} onOpenChange={setJobCreateDialogOpen}>
-      <DialogContent className="w-[640px] max-w-[94vw]">
+      <DialogContent className="w-[680px] max-w-[95vw]">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <Briefcase className="h-4 w-4 text-accent" strokeWidth={1.75} aria-hidden="true" />
-            <span>新建招聘岗位与 JD 智能解析</span>
+            <span>新建招聘岗位与全行业 JD 智能解析</span>
           </DialogTitle>
           <DialogDescription>
-            粘贴原始 JD 文本即可调用 JobAgent 自动提取核心能力胶囊、四维评估权重、一票否决硬门槛及风控红线词。
+            支持研发、销售、财务、法务、产品、运营、HR、供应链等全部公司职能；粘贴任意岗位 JD 即可由 JobAgent 自动拆解画像。
           </DialogDescription>
         </DialogHeader>
 
         <form onSubmit={handleSubmit} className="space-y-3">
+          {/* 全行业快捷职能模板 */}
+          <div>
+            <div className="mb-1.5 text-[11px] font-medium text-ink-muted">
+              快捷职能参考模板（可直接套用或选「空白自定义」粘贴任意行业 JD）
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {JOB_TEMPLATES.map((preset) => (
+                <button
+                  key={preset.id}
+                  type="button"
+                  onClick={() => applyPreset(preset)}
+                  className={
+                    activePreset === preset.id
+                      ? 'rounded-control border border-calibrated-border bg-accent-soft px-2.5 py-1 text-xs font-semibold text-accent transition-colors'
+                      : 'rounded-control border border-border-subtle bg-canvas px-2.5 py-1 text-xs font-medium text-ink-secondary transition-colors hover:border-border-control hover:text-ink-primary'
+                  }
+                >
+                  {preset.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
           {errorMsg && (
             <div className="flex items-start gap-2 rounded-control border border-danger-border bg-danger-bg p-2.5 text-xs text-danger-fg">
               <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" strokeWidth={1.75} aria-hidden="true" />
@@ -150,7 +272,7 @@ export function JobCreateDialog() {
                 type="text"
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
-                placeholder="例如：大模型智能体研发工程师"
+                placeholder="例如：B2B大客户销售 / 财务经理 / 产品经理 / 后端研发"
                 className="h-9 w-full rounded-control border border-border-control bg-surface px-3 text-xs text-ink-primary"
               />
             </div>
@@ -163,7 +285,7 @@ export function JobCreateDialog() {
                 type="text"
                 value={department}
                 onChange={(e) => setDepartment(e.target.value)}
-                placeholder="例如：AI 平台研发部"
+                placeholder="例如：市场销售部 / 财务风控部 / 产品部 / 研发部"
                 className="h-9 w-full rounded-control border border-border-control bg-surface px-3 text-xs text-ink-primary"
               />
             </div>
@@ -190,29 +312,32 @@ export function JobCreateDialog() {
               rows={3}
               value={description}
               onChange={(e) => setDescription(e.target.value)}
-              placeholder="粘贴岗位 JD 原文，例如：要求本科及以上学历，3年以上经验，精通 Python、FastAPI、LangGraph、PostgreSQL/pgvector 与 Redis..."
+              placeholder="粘贴任意行业岗位 JD 原文（如财务CPA/税务筹划、B2B大客户开拓、增长产品经理、HRBP、法务合规或技术研发等）..."
               className="w-full rounded-control border border-border-control bg-surface p-2.5 text-xs text-ink-primary"
             />
           </div>
 
           <div>
             <label htmlFor="job-caps-input" className="mb-1 block text-xs font-medium text-ink-secondary">
-              核心能力胶囊（逗号分隔）
+              核心能力与资质胶囊（逗号分隔）
             </label>
             <input
               id="job-caps-input"
               type="text"
               value={capsRaw}
               onChange={(e) => setCapsRaw(e.target.value)}
+              placeholder="由 AI 智能提取或手动输入该岗位核心能力/证书词"
               className="h-9 w-full rounded-control border border-border-control bg-surface px-3 text-xs text-ink-primary"
             />
-            <div className="mt-1.5 flex flex-wrap gap-1">
-              {splitCsv(capsRaw).map((cap) => (
-                <Badge key={cap} variant="neutral" translate="no">
-                  {cap}
-                </Badge>
-              ))}
-            </div>
+            {splitCsv(capsRaw).length > 0 && (
+              <div className="mt-1.5 flex flex-wrap gap-1">
+                {splitCsv(capsRaw).map((cap) => (
+                  <Badge key={cap} variant="neutral" translate="no">
+                    {cap}
+                  </Badge>
+                ))}
+              </div>
+            )}
           </div>
 
           <div className="grid gap-3 sm:grid-cols-2">
@@ -225,12 +350,13 @@ export function JobCreateDialog() {
                 type="text"
                 value={hardGates}
                 onChange={(e) => setHardGates(e.target.value)}
+                placeholder="例如：本科及以上学历 · 具备相关岗位实操经验"
                 className="h-9 w-full rounded-control border border-border-control bg-surface px-3 text-xs text-ink-primary"
               />
             </div>
             <div>
               <label htmlFor="job-redlines-input" className="mb-1 block text-xs font-medium text-ink-secondary">
-                风控预警红线词（逗号分隔）
+                风控预警红线词（仅填负向诚信/合规风险词）
               </label>
               <input
                 id="job-redlines-input"

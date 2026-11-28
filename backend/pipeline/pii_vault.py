@@ -4,11 +4,17 @@ from urllib.parse import urlparse
 
 from core.security import encrypt_pii
 
-# 高校与通用技术栈白名单护盾（禁止被误当作 PII 或自定义屏蔽词）
+# 高校、跨行业通用专业资质与核心能力词白名单护盾（禁止被误当作 PII 或自定义屏蔽词）
 PROTECTED_TECH_WHITELIST = {
+    # 研发与数据
     "go", "c", "c++", "c#", "java", "python", "rust", "react", "vue", "typescript",
     "javascript", "fastapi", "postgresql", "redis", "docker", "kubernetes", "k8s", "sql",
-    "langchain", "langgraph", "pytorch", "tensorflow", "nextjs", "springboot",
+    "langchain", "langgraph", "pytorch", "tensorflow", "nextjs", "springboot", "powerbi",
+    # 产品、设计、市场与商业增长
+    "prd", "figma", "axure", "sketch", "b2b", "b2c", "saas", "ka", "crm", "roi", "gmv",
+    "ltv", "cac", "sem", "seo", "kpi", "okr",
+    # 财务、审计、法务、人力与供应链
+    "cpa", "cfa", "acca", "pmp", "hrbp", "erp", "sap", "ipo", "gmp", "iso", "excel",
 }
 PROTECTED_UNIVERSITY_WHITELIST = {
     "清华大学", "北京大学", "浙江大学", "上海交通大学", "复旦大学", "南京大学",
@@ -17,6 +23,10 @@ PROTECTED_UNIVERSITY_WHITELIST = {
     "东南大学", "华南理工大学", "四川大学", "山东大学", "厦门大学", "中南大学",
     "吉林大学", "大连理工大学", "西北工业大学", "电子科技大学", "桂林学院",
     "桂林电子科技大学", "广西大学", "广西师范大学",
+    # 综合、财经、政法、传媒、外语与师范院校
+    "中国人民大学", "北京师范大学", "中央财经大学", "上海财经大学", "对外经济贸易大学",
+    "中南财经政法大学", "西南财经大学", "中国政法大学", "华东政法大学", "中国传媒大学",
+    "北京外国语大学", "上海外国语大学", "暨南大学", "深圳大学", "苏州大学", "南京邮电大学",
 }
 PROTECTED_TECH_DOC_DOMAINS = {
     "fastapi.tiangolo.com",

@@ -1,6 +1,6 @@
 # 智筛 (HireJudge) — 基于大模型多智能体的智能简历筛选与岗位匹配系统
 
-**智筛 (HireJudge)** 是一套面向企业招聘与盲筛评估场景的全栈 AI 智能体简历筛选系统，采用 **React 18 + TypeScript + Tailwind CSS + Zustand** 前端（纯 CSS 3D 零媒体官网 `/` + 高密度三栏盲筛工作台 `/workbench`）与 **FastAPI + LangGraph 四智能体 + 本地 ONNX BGE-512 语义向量 + PostgreSQL 16 (`pgvector`) + Redis 7** 后端架构构建。
+**智筛 (HireJudge)** 是一套面向企业**全行业、全职能招聘与盲筛评估场景**（覆盖技术研发、产品与增长、销售与市场、财务与审计、企业法务、HR 与组织发展、供应链及行政等）的全栈 AI 智能体简历筛选系统，采用 **React 18 + TypeScript + Tailwind CSS + Zustand** 前端（纯 CSS 3D 零媒体官网 `/` + 高密度三栏盲筛工作台 `/workbench`）与 **FastAPI + LangGraph 四智能体 + 本地 ONNX BGE-512 语义向量 + PostgreSQL 16 (`pgvector`) + Redis 7** 后端架构构建。
 
 ---
 
@@ -112,11 +112,11 @@ docker compose -f docker-compose.prod.yml up -d --build
 
 ### 灌入真实全链路演示数据与运行全量验收测试
 ```bash
-# 使用真实云端大模型 + 本地 BGE-512 向量全链路灌入正式岗位与真实企业简历
+# 使用真实云端大模型 + 本地 BGE-512 向量全链路灌入全行业正式岗位（研发/销售/财务/产品/HR）与真实企业简历
 cd backend
 uv run python scripts/seed_real_resumes.py
 
-# 后端全量 34 项回归测试（含公网 JWT 防伪造、防爆破限流、断点恢复队列与九项量化门控）
+# 后端全量 37 项回归测试（含全行业跨岗位防误杀、公网 JWT 防伪造、防爆破限流、断点恢复队列与九项量化门控）
 uv run pytest -v
 
 # 跨厂商异构三模型 promptfoo 评测

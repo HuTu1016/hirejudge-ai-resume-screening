@@ -1,3 +1,4 @@
+import asyncio
 import json
 import logging
 import re
@@ -16,7 +17,7 @@ _REDIS_EXHAUSTED_TTL_SECONDS = 86400
 # 进程级免费额度熔断表（key 为 slot_id 如 "teleai/Xing4.1-Preview" 或 "dashscope/qwen3.8-omni-flash"）
 _EXHAUSTED_MODELS: dict[str, str] = {}
 _LAST_ACTIVE_SLOT: str | None = None
-_CLIENT_CACHE: dict[tuple[str, str, float], AsyncOpenAI] = {}
+_CLIENT_CACHE: dict[tuple[int, str, str, float], AsyncOpenAI] = {}
 
 # 天翼 AI / 阿里云百炼 / OpenAI 兼容接口在免费额度耗尽或余额不足时的特征标识
 _QUOTA_CODE_MARKERS: tuple[str, ...] = (
@@ -76,7 +77,13 @@ def _extract_json_object(raw: str) -> dict[str, Any] | None:
         parsed = json.loads(text)
         return parsed if isinstance(parsed, dict) else None
     except json.JSONDecodeError:
-        return None
+        # 容忍大模型偶发在 JSON 对象或数组末尾多写尾逗号（如 ["A", "B",]）
+        repaired = re.sub(r",\s*([}\]])", r"\1", text)
+        try:
+            parsed = json.loads(repaired)
+            return parsed if isinstance(parsed, dict) else None
+        except json.JSONDecodeError:
+            return None
 
 
 def _extract_error_code_and_message(exc: Exception) -> tuple[str, str]:
@@ -176,9 +183,16 @@ async def get_free_quota_status() -> dict[str, Any]:
 
 def _get_openai_client(slot: ModelSlot) -> AsyncOpenAI:
     timeout = float(get_settings().llm_timeout_seconds)
-    cache_key = (slot.api_key, slot.base_url, timeout)
+    try:
+        loop_id = id(asyncio.get_running_loop())
+    except RuntimeError:
+        loop_id = 0
+    cache_key = (loop_id, slot.api_key, slot.base_url, timeout)
     client = _CLIENT_CACHE.get(cache_key)
     if client is None:
+        # 防止跨事件循环累积过旧客户端
+        if len(_CLIENT_CACHE) > 16:
+            _CLIENT_CACHE.clear()
         client = AsyncOpenAI(
             api_key=slot.api_key,
             base_url=slot.base_url,

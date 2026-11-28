@@ -18,11 +18,11 @@ QuarantineReason = Literal["encrypted_pdf", "parse_error"]
 _EFFECTIVE_CHAR_RE = re.compile(r"[A-Za-z0-9\u4e00-\u9fa5]")
 _SECTION_HEADING_RE = re.compile(
     r"^\s*(?:[一二三四五六七八九十\d]+[、.\s]*)?"
-    r"(个人简介|自我评价|个人总结|summary|profile|"
-    r"教育经历|教育背景|学历背景|education|"
-    r"工作经历|工作经验|工作履历|实习经历|experience|employment|"
-    r"项目经验|项目经历|核心项目|projects|"
-    r"专业技能|技能特长|技术栈|skills)\s*[:：]?\s*$",
+    r"(个人简介|自我评价|个人总结|职业概述|核心优势|summary|profile|"
+    r"教育经历|教育背景|学历背景|学术背景|education|"
+    r"工作经历|工作经验|工作履历|职业经历|任职经历|实习经历|社会实践|兼职经历|experience|employment|"
+    r"项目经验|项目经历|核心项目|核心业绩|业绩亮点|销售业绩|主要成就|代表案例|案件经历|作品集|projects|achievements|portfolio|"
+    r"专业技能|技能特长|技术栈|核心能力|专业能力|资格证书|资质证书|专业资质|证书与技能|荣誉奖项|语言能力|skills|certifications)\s*[:：]?\s*$",
     re.IGNORECASE | re.MULTILINE,
 )
 
@@ -320,15 +320,15 @@ async def parse_resume_file(
 
 def _classify_heading(raw_heading: str) -> SectionKind:
     h = raw_heading.lower()
-    if any(k in h for k in ("教育", "学历", "education")):
+    if any(k in h for k in ("教育", "学历", "学术", "education")):
         return "education"
-    if any(k in h for k in ("工作", "实习", "履历", "experience", "employment")):
+    if any(k in h for k in ("工作", "职业", "任职", "实习", "实践", "兼职", "履历", "experience", "employment")):
         return "experience"
-    if any(k in h for k in ("项目", "project")):
+    if any(k in h for k in ("项目", "业绩", "成就", "案例", "案件", "作品", "project", "achievement", "portfolio")):
         return "projects"
-    if any(k in h for k in ("技能", "技术", "skill")):
+    if any(k in h for k in ("技能", "技术", "能力", "证书", "资质", "荣誉", "语言", "skill", "certification")):
         return "skills"
-    if any(k in h for k in ("简介", "评价", "总结", "summary", "profile")):
+    if any(k in h for k in ("简介", "评价", "总结", "概述", "优势", "summary", "profile")):
         return "summary"
     return "other"
 

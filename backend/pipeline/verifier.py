@@ -5,19 +5,39 @@ import re
 from pipeline.parser import count_effective_chars
 
 _SYNONYM_GROUPS: list[set[str]] = [
+    # 技术研发同义词
     {"kubernetes", "k8s"},
     {"postgresql", "postgres", "pg"},
     {"javascript", "js", "ecmascript"},
     {"typescript", "ts"},
     {"golang", "go"},
     {"python", "python3"},
-    {"react", "reactjs", "react.js"},
-    {"vue", "vuejs", "vue.js", "vue3"},
+    {"react", "reactjs", "react.js", "react 18"},
+    {"vue", "vuejs", "vue.js", "vue3", "vue 3"},
     {"nextjs", "next.js"},
     {"nodejs", "node.js"},
     {"springboot", "spring boot"},
     {"rag", "检索增强生成"},
     {"pgvector", "向量数据库", "vector database"},
+    # 跨行业通用职能与资格证书同义词（覆盖销售、市场、产品、财务、法务、HR、供应链）
+    {"ka", "大客户", "key account", "大客户销售", "政企大客户"},
+    {"b2b", "tob", "to b", "企业级销售"},
+    {"b2c", "toc", "to c", "零售消费"},
+    {"cpa", "注册会计师", "中国注册会计师"},
+    {"cfa", "特许金融分析师"},
+    {"acca", "特许公认会计师"},
+    {"法考", "法律职业资格", "法律职业资格证", "司法考试", "司考"},
+    {"hrbp", "人力资源业务伙伴", "人力bp"},
+    {"pm", "产品经理"},
+    {"prd", "产品需求文档"},
+    {"a/b测试", "ab测试", "ab实验", "a/b实验", "a/b test"},
+    {"sem", "信息流投放", "效果广告", "竞价投放"},
+    {"roi", "投入产出比"},
+    {"erp", "sap", "用友", "金蝶"},
+    {"bi", "powerbi", "power bi", "tableau", "商业智能"},
+    {"okr", "kpi", "绩效考核", "绩效管理"},
+    {"财务合并", "合并报表", "合并财务报表"},
+    {"税务筹划", "纳税筹划", "税务合规"},
 ]
 
 _INJECTION_PATTERNS: list[re.Pattern[str]] = [
@@ -118,6 +138,26 @@ def verify_dimension_evidence(
             evidence_quote=quote_clean,
             cleared_by_verification=False,
         )
+
+    # 容忍模型用省略号（... / …… / …）连接同一简历中的多段真实原文：要求每个非空片段都必须 100% 真实存在于原文，任意片段造假一律归零
+    if re.search(r"(?:\.{2,}|…+)", quote_clean):
+        segments = [
+            re.sub(r"\s+", "", seg)
+            for seg in re.split(r"(?:\.{2,}|…+)", quote_clean)
+            if seg.strip()
+        ]
+        if (
+            segments
+            and any(count_effective_chars(seg) >= 4 for seg in segments)
+            and all(seg in compact_source for seg in segments)
+        ):
+            return VerifiedEvidenceResult(
+                dimension=dimension,
+                raw_score=clamped_raw,
+                verified_score=clamped_raw,
+                evidence_quote=quote_clean,
+                cleared_by_verification=False,
+            )
 
     return VerifiedEvidenceResult(
         dimension=dimension,

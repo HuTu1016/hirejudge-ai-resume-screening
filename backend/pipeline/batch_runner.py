@@ -576,7 +576,8 @@ async def run_arbitration_for_candidates(
         for cid in candidate_ids:
             s_row = await conn.fetchrow(
                 """
-                SELECT s.id, s.ai_score, s.status_badge, s.dimension_scores, r.sanitized_full_text
+                SELECT s.id, s.ai_score, s.tier, s.knockout_failed, s.has_prompt_injection,
+                       s.status_badge, s.dimension_scores, r.sanitized_full_text
                 FROM screenings s
                 JOIN resumes r ON r.id = s.resume_id
                 WHERE s.job_id = $1 AND s.resume_id = $2
@@ -706,19 +707,34 @@ async def run_arbitration_for_candidates(
 
                 arb = arbitrate_three_models(jury_outputs)
                 next_badge = s_row["status_badge"] or arb.status_badge
+                final_arb_score = arb.median_score
+                if bool(s_row["knockout_failed"]):
+                    final_arb_score = round(min(final_arb_score, 50.0), 2)
+                    next_tier = "不予推荐"
+                elif bool(s_row["has_prompt_injection"]):
+                    next_tier = "建议复核" if final_arb_score >= 60.0 else "不予推荐"
+                elif final_arb_score >= 80.0:
+                    next_tier = "强烈推荐"
+                elif final_arb_score >= 60.0:
+                    next_tier = "建议复核"
+                else:
+                    next_tier = "不予推荐"
+
                 await conn.execute(
                     """
                     UPDATE screenings
                     SET model_mode = '3M',
                         ai_score = $2,
-                        jury_status = $3,
-                        model_disagreements = $4::jsonb,
-                        status_badge = $5,
+                        tier = $3,
+                        jury_status = $4,
+                        model_disagreements = $5::jsonb,
+                        status_badge = $6,
                         version = version + 1
                     WHERE id = $1
                     """,
                     s_row["id"],
-                    arb.median_score,
+                    final_arb_score,
+                    next_tier,
                     arb.jury_status,
                     json.dumps(arb.disagreements, ensure_ascii=False),
                     next_badge,

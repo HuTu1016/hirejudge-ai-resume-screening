@@ -193,7 +193,7 @@ export function JdWeightSidebar({
           <div className="space-y-2.5">
             <WeightSlider
               id="w-skill"
-              label="技能匹配"
+              label="专业能力"
               value={weights.skill}
               disabled={!isHr}
               state={!isHr ? 'readonly' : weightsValid ? 'valid' : 'invalid'}
@@ -201,7 +201,7 @@ export function JdWeightSidebar({
             />
             <WeightSlider
               id="w-project"
-              label="项目语义"
+              label="项目与业绩"
               value={weights.project}
               disabled={!isHr}
               state={!isHr ? 'readonly' : weightsValid ? 'valid' : 'invalid'}

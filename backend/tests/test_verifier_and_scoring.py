@@ -54,6 +54,25 @@ def test_evidence_quote_verification_and_forged_zeroing():
     assert forged_res.verified_score == 0.0
     assert forged_res.cleared_by_verification is True
 
+    # 2b. 用省略号连接两段真实原文：全部片段均真实存在才放行；夹带半句伪造依然强制归零
+    ellipsis_ok = verify_dimension_evidence(
+        dimension="experience",
+        raw_score=86.0,
+        evidence_quote="2021.03-2024.06 某科技公司 后端工程师...QPS 提升 3 倍",
+        sanitized_text=sanitized_text,
+    )
+    assert ellipsis_ok.verified_score == 86.0
+    assert ellipsis_ok.cleared_by_verification is False
+
+    ellipsis_forged = verify_dimension_evidence(
+        dimension="experience",
+        raw_score=86.0,
+        evidence_quote="2021.03-2024.06 某科技公司 后端工程师...带领500人团队上市",
+        sanitized_text=sanitized_text,
+    )
+    assert ellipsis_forged.verified_score == 0.0
+    assert ellipsis_forged.cleared_by_verification is True
+
     # 3. 过短引用（<4有效字符）：强制归零
     short_res = verify_dimension_evidence(
         dimension="experience",

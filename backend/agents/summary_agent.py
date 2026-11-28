@@ -4,19 +4,21 @@ from agents.llm_client import call_llm_json, is_llm_configured
 from schemas.hirejudge import JobProfile
 
 
-_SUMMARY_SYSTEM_PROMPT = """你是智筛(HireJudge)的 SummaryAgent（资深技术招聘官助手）。
-请基于已经过代码级防伪核验的四维评分明细、原文引用锚点 [E1]..[En] 与风控信号，输出简洁、专业、可直接供 HR 复核的 JSON：
+_SUMMARY_SYSTEM_PROMPT = """你是智筛(HireJudge)的 SummaryAgent（全行业资深企业招聘官与人才评估助手，覆盖研发、产品、设计、运营、市场销售、财务审计、法务、人力资源、行政、供应链、医疗、教育等所有企业岗位）。
+请基于已经过代码级防伪核验的四维评分明细、原文引用锚点 [E1]..[En] 与风控信号，使用契合【目标岗位行业与职能】的专业语言，输出简洁、客观、可直接供 HR 与用人部门复核的 JSON：
 {
-  "ai_summary": "一句高信息密度总结（<=65字，包含院校学历、核心技术亮点与综合判断）",
+  "ai_summary": "一句高信息密度总结（<=65字，包含教育/资历背景、贴合该岗位的核心能力或业绩亮点及综合判断）",
   "dimension_comments": {
-    "skill": "结合具体命中技术与原文证据的一句话点评（末尾保留对应证据锚点如 [E1]）",
-    "project": "结合项目落地与业务复杂度的一句话点评（末尾保留对应证据锚点）",
-    "experience": "结合工作年限与职责演进的一句话点评（末尾保留对应证据锚点）",
-    "education": "结合院校专业与岗位基线的一句话点评（末尾保留对应证据锚点）"
+    "skill": "结合该岗位命中的核心能力/专业资质与原文证据的一句话点评（末尾保留对应证据锚点如 [E1]）",
+    "project": "结合代表项目、业务业绩或实操成果的一句话点评（末尾保留对应证据锚点）",
+    "experience": "结合工作年限、行业背景与职责演进的一句话点评（末尾保留对应证据锚点）",
+    "education": "结合院校专业与岗位学历基线的一句话点评（末尾保留对应证据锚点）"
   },
-  "interview_probes": ["针对简历薄弱点或项目指标的1条具体技术面试追问建议"]
+  "interview_probes": ["针对简历薄弱点或核心业绩/项目指标的1条贴合该职能的实操面试追问建议"]
 }
-严格要求：仅基于给定事实，严禁捏造未出现的公司、学历或数字；仅输出合法 JSON。"""
+严格要求：
+1. 必须随目标岗位自动切换专业视角（如技术岗问架构代码、销售岗问转化与大客户打单、财务岗问合并准则与税务内控、产品岗问指标增长与取舍、HR/法务问实务合规），严禁对非技术岗生硬套用“技术栈/研发”词汇；
+2. 仅基于给定事实，严禁捏造未出现的公司、学历或数字；仅输出合法 JSON。"""
 
 
 async def generate_explainable_summary(
@@ -26,10 +28,10 @@ async def generate_explainable_summary(
     risk_redline_hits: list[str],
 ) -> dict[str, Any]:
     """
-    SummaryAgent：将四维证据核验明细、命中技能与风控信号合成为：
-    1. 单句高密度 ai_summary（有真实 API Key 时由大模型深度提炼，无 Key 时确定性生成）；
+    SummaryAgent（全行业通用）：将四维证据核验明细、命中能力与风控信号合成为：
+    1. 单句高密度 ai_summary（有真实 API Key 时由大模型按岗位职能深度提炼，无 Key 时确定性生成）；
     2. 带 [E1]..[En] 证据锚点的 recommend_reasons（严格保留已核验的 evidence_index）；
-    3. 包含红线词、硬门槛、LLM 风险洞察、缺失技能及面试追问建议的 risk_points。
+    3. 包含红线词、硬门槛、LLM 风险洞察、缺失能力及贴合该岗位的面试追问建议的 risk_points。
     """
     matched_skills: list[str] = matching_result.get("matched_skills", [])
     missing_skills: list[str] = matching_result.get("missing_skills", [])
@@ -37,10 +39,10 @@ async def generate_explainable_summary(
     breakdown: list[dict[str, Any]] = matching_result.get("dimension_breakdown", [])
     exp_years = float(resume_meta.get("experience_years", 0.0))
     school = resume_meta.get("school_plaintext", "未注明院校")
-    degree = resume_meta.get("degree", "本科")
+    degree = resume_meta.get("degree", "未注明学历")
 
-    top_matched = " / ".join(matched_skills[:4]) if matched_skills else "通用开发基础"
-    exp_phrase = f"{exp_years:.1f} 年相关研发经验" if exp_years > 0 else "具备相关项目实践经历"
+    top_matched = " / ".join(matched_skills[:4]) if matched_skills else "岗位通用基础能力"
+    exp_phrase = f"{exp_years:.1f} 年相关岗位经验" if exp_years > 0 else "具备相关岗位实践经历"
     ai_summary = f"{school}{degree}背景，{exp_phrase}，核心命中 {top_matched}（综合评分 {matching_result['ai_score']} 分）。"
 
     llm_dim_comments: dict[str, str] = {}
@@ -53,10 +55,10 @@ async def generate_explainable_summary(
             for item in breakdown
         ]
         user_prompt = (
-            f"目标岗位：{job.title}（核心技能：{', '.join(job.capabilities)}）\n"
+            f"目标岗位：{job.title}（核心能力要求：{', '.join(job.capabilities)}）\n"
             f"候选人教育：{resume_meta.get('education_plaintext', school)} | 合并工龄：{exp_years:.1f} 年\n"
             f"最终综合分：{matching_result['ai_score']} 分（档位：{matching_result['tier']}）\n"
-            f"命中技能：{', '.join(matched_skills) or '无'} | 缺失技能：{', '.join(missing_skills) or '无'}\n"
+            f"命中能力：{', '.join(matched_skills) or '无'} | 缺失能力：{', '.join(missing_skills) or '无'}\n"
             f"已核验四维证据：\n" + "\n".join(evidence_lines)
         )
         llm_sum = await call_llm_json(
@@ -77,8 +79,8 @@ async def generate_explainable_summary(
                 llm_probes = [str(p).strip() for p in raw_probes if str(p).strip()][:2]
 
     dim_labels = {
-        "skill": "专业技能匹配度",
-        "project": "项目经历相关性",
+        "skill": "专业能力与资质匹配",
+        "project": "项目与业务业绩表现",
         "experience": "工作资历与职责深度",
         "education": "教育背景与专业契合度",
     }
@@ -99,13 +101,13 @@ async def generate_explainable_summary(
             suffix = "" if anchor in llm_comment else f" {anchor}"
             text = f"{label} ({score_val}分)：{llm_comment}{suffix}"
         elif dim_key == "skill":
-            text = f"{label} ({score_val}分)：命中岗位核心技术栈 {top_matched}，与脱敏原文证据 [E{ev_idx}] 高度吻合。"
+            text = f"{label} ({score_val}分)：命中岗位核心要求 {top_matched}，与脱敏原文证据 [E{ev_idx}] 高度吻合。"
         elif dim_key == "project":
-            text = f"{label} ({score_val}分)：具备与「{job.title}」直接相关的工程架构与业务落地沉淀 [E{ev_idx}]。"
+            text = f"{label} ({score_val}分)：具备与「{job.title}」直接相关的项目推进与业绩沉淀 [E{ev_idx}]。"
         elif dim_key == "experience":
             text = f"{label} ({score_val}分)：累计去重工龄约 {exp_years:.1f} 年，历任职责演进清晰 [E{ev_idx}]。"
         else:
-            text = f"{label} ({score_val}分)：{resume_meta.get('education_plaintext', school)}，满足岗位学术与专业基线 [E{ev_idx}]。"
+            text = f"{label} ({score_val}分)：{resume_meta.get('education_plaintext', school)}，满足岗位教育与专业基线 [E{ev_idx}]。"
 
         recommend_reasons.append(
             {
@@ -128,11 +130,11 @@ async def generate_explainable_summary(
             risk_points.append(f"模型风险洞察：{rf}")
     if missing_skills:
         miss_str = "、".join(missing_skills[:4])
-        risk_points.append(f"部分岗位要求技能在简历中未见显式证据支撑：{miss_str}，建议面试时追问实操深度。")
+        risk_points.append(f"部分岗位要求能力在简历中未见显式证据支撑：{miss_str}，建议面试时追问实操深度。")
     for probe in llm_probes:
         risk_points.append(f"面试追问建议：{probe}")
     if not risk_points:
-        risk_points.append("未命中任何风控红线或硬门槛淘汰项；建议面试时结合核心项目指标 [E1] 开展深度技术追问。")
+        risk_points.append("未命中任何风控红线或硬门槛淘汰项；建议面试时结合核心业绩与项目证据 [E1] 开展深度实务追问。")
 
     return {
         "ai_summary": ai_summary,
