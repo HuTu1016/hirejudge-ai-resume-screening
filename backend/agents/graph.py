@@ -45,7 +45,7 @@ async def _summary_node(state: ScreeningGraphState) -> dict[str, Any]:
         if kw and kw in state["sanitized_text"] and kw not in merged_redlines:
             merged_redlines.append(kw)
 
-    res = generate_explainable_summary(
+    res = await generate_explainable_summary(
         job=state["job"],
         resume_meta=state["resume_meta"],
         matching_result=state["matching_result"],

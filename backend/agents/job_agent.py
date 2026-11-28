@@ -35,6 +35,7 @@ _CANONICAL_SKILLS: list[str] = [
 
 _DEGREE_ORDER = ["博士", "硕士", "研究生", "本科", "大专"]
 _COMMON_REDLINES = ["简历造假", "竞业限制未解除", "竞业限制", "外包挂靠", "学历造假"]
+_POSITIVE_PREFIXES = ("精通", "熟悉", "熟练", "掌握", "了解", "具备", "拥有", "擅长", "本科", "硕士", "博士")
 
 
 async def parse_jd_to_job_draft(title: str, raw_jd: str) -> dict[str, Any]:
@@ -45,9 +46,16 @@ async def parse_jd_to_job_draft(title: str, raw_jd: str) -> dict[str, Any]:
 
     llm_data = await call_llm_json(
         system_prompt=(
-            "你是智筛(HireJudge)的 JobAgent。请从用户输入的岗位名称与 JD 原文中提取 JSON："
-            '{"capabilities": ["技能1", ...], "weights": {"skill": 45, "project": 25, "experience": 15, "education": 15}, '
-            '"hard_gates_summary": "一句硬性门槛摘要", "redline_keywords": ["红线词1"]}'
+            "你是智筛(HireJudge)的 JobAgent。请从用户输入的岗位名称与 JD 原文中严格提取 JSON：\n"
+            '{"capabilities": ["正向技术技能1", ...], '
+            '"weights": {"skill": 45, "project": 25, "experience": 15, "education": 15}, '
+            '"hard_gates_summary": "一句硬性学历/年限/必持技能门槛摘要", '
+            '"redline_keywords": ["仅限负向诚信或合规风控词"]}\n'
+            "字段铁律：\n"
+            "1. capabilities 仅填正向技术栈与核心能力词（控制在 6~10 项简洁关键词）；\n"
+            "2. redline_keywords 仅限【负向背景风控、诚信违纪、合规红线词】（如：简历造假、学历造假、竞业限制未解除、外包挂靠、违法违纪），"
+            "严禁将任何正向技术栈、任职要求或“精通XX/熟悉XX”填入 redline_keywords！若 JD 未提及特殊负向风控词，返回 [\"简历造假\", \"竞业限制未解除\"]；\n"
+            "3. weights 四项整数之和必须严格等于 100。"
         ),
         user_prompt=combined,
     )
@@ -87,7 +95,8 @@ async def parse_jd_to_job_draft(title: str, raw_jd: str) -> dict[str, Any]:
     if deg_found[:2] not in hard_gates_summary:
         hard_gates_summary = f"{deg_found} · {hard_gates_summary}"
 
-    # 红线词提取
+    # 红线词提取（严格剔除任何被误填的正向技能词或正向任职要求）
+    cap_lower_set = {c.lower() for c in detected_caps}
     redlines: list[str] = []
     for rl in _COMMON_REDLINES:
         if rl in combined and rl not in redlines:
@@ -95,8 +104,16 @@ async def parse_jd_to_job_draft(title: str, raw_jd: str) -> dict[str, Any]:
     if llm_data and isinstance(llm_data.get("redline_keywords"), list):
         for rl in llm_data["redline_keywords"]:
             r_clean = str(rl).strip()
-            if r_clean and r_clean not in redlines:
-                redlines.append(r_clean)
+            if not r_clean or r_clean in redlines:
+                continue
+            r_low = r_clean.lower()
+            if r_low in cap_lower_set or any(r_clean.startswith(p) for p in _POSITIVE_PREFIXES):
+                continue
+            if any(skill_matches(sk, r_clean) for sk in _CANONICAL_SKILLS):
+                continue
+            redlines.append(r_clean)
+    if not redlines:
+        redlines = ["简历造假", "竞业限制未解除"]
 
     weights = {"skill": 45, "project": 25, "experience": 15, "education": 15}
     if llm_data and isinstance(llm_data.get("weights"), dict):

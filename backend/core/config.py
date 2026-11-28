@@ -1,6 +1,37 @@
+from dataclasses import dataclass
 from functools import lru_cache
 from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+@dataclass(frozen=True)
+class ModelSlot:
+    """单个多厂商免费模型槽位（唯一键为 provider/model）。"""
+
+    provider: str  # "teleai" | "dashscope"
+    model: str
+    api_key: str
+    base_url: str
+    disable_thinking: bool = False
+
+    @property
+    def slot_id(self) -> str:
+        return f"{self.provider}/{self.model}"
+
+    @property
+    def thinking_extra_body(self) -> dict[str, object] | None:
+        if not self.disable_thinking:
+            return None
+        if self.provider == "teleai":
+            return {"thinking": {"type": "disabled"}}
+        if self.provider == "dashscope":
+            return {"enable_thinking": False}
+        return None
+
+
+def _is_valid_api_key(key: str) -> bool:
+    cleaned = (key or "").strip()
+    return bool(cleaned) and not cleaned.startswith("sk-your-") and not cleaned.startswith("sk-replace-")
 
 
 class Settings(BaseSettings):
@@ -14,11 +45,19 @@ class Settings(BaseSettings):
     redis_url: str = "redis://127.0.0.1:6379/0"
     pii_vault_aes_key: str = "hirejudge_local_32byte_aes_key!!"
 
+    # 第一优先：天翼 AI 开放平台（星辰大模型）
+    teleai_api_key: str = ""
+    teleai_base_url: str = "https://api-maas.teleai.com.cn/v1"
+    teleai_models: str = "Xing4.1-Preview"
+
+    # 第二优先：阿里云百炼免费模型轮换池（到期日优先）
     dashscope_api_key: str = ""
     dashscope_base_url: str = "https://dashscope.aliyuncs.com/compatible-mode/v1"
-    primary_model: str = "qwen-plus"
-    jury_models: str = "qwen-plus,deepseek-v3,glm-5.2"
-    dash_fallback_model: str = "moonshot-v1-8k"
+    free_model_pool: str = "qwen3.8-omni-flash,kimi-k3.1-pro,qwen4-max"
+    primary_model: str = "Xing4.1-Preview"
+    jury_models: str = "Xing4.1-Preview,qwen3.8-omni-flash,kimi-k3.1-pro,qwen4-max"
+    dash_fallback_model: str = "qwen4-max"
+    llm_timeout_seconds: float = 35.0
 
     embedding_model: str = "BAAI/bge-small-zh-v1.5"
     batch_concurrency: int = 3
@@ -41,12 +80,78 @@ class Settings(BaseSettings):
 
     @property
     def asyncpg_dsn(self) -> str:
-        # 兼容 postgresql+asyncpg:// 与 postgresql:// 两种写法
         return self.database_url.replace("postgresql+asyncpg://", "postgresql://", 1)
+
+    @property
+    def teleai_model_list(self) -> list[str]:
+        return [m.strip() for m in self.teleai_models.split(",") if m.strip()]
 
     @property
     def jury_model_list(self) -> list[str]:
         return [m.strip() for m in self.jury_models.split(",") if m.strip()]
+
+    @property
+    def dashscope_free_model_list(self) -> list[str]:
+        raw = [m.strip() for m in self.free_model_pool.split(",") if m.strip()]
+        seen: set[str] = set()
+        ordered: list[str] = []
+        for item in raw:
+            if item and item not in seen:
+                seen.add(item)
+                ordered.append(item)
+        return ordered
+
+    @property
+    def ordered_model_slots(self) -> list[ModelSlot]:
+        """
+        返回跨平台全局有序免费模型槽位：
+        1. 天翼 AI 开放平台（Xing4.1-Preview，自动关闭冗余思维链以节省免费额度并提速）；
+        2. 阿里云百炼免费模型池（按到期日优先顺序）。
+        """
+        slots: list[ModelSlot] = []
+        seen: set[str] = set()
+
+        if _is_valid_api_key(self.teleai_api_key):
+            for m in self.teleai_model_list:
+                sid = f"teleai/{m}"
+                if sid not in seen:
+                    seen.add(sid)
+                    slots.append(
+                        ModelSlot(
+                            provider="teleai",
+                            model=m,
+                            api_key=self.teleai_api_key.strip(),
+                            base_url=self.teleai_base_url.strip(),
+                            disable_thinking=True,
+                        )
+                    )
+
+        if _is_valid_api_key(self.dashscope_api_key):
+            for m in self.dashscope_free_model_list:
+                sid = f"dashscope/{m}"
+                if sid not in seen:
+                    seen.add(sid)
+                    slots.append(
+                        ModelSlot(
+                            provider="dashscope",
+                            model=m,
+                            api_key=self.dashscope_api_key.strip(),
+                            base_url=self.dashscope_base_url.strip(),
+                            disable_thinking=True,
+                        )
+                    )
+
+        return slots
+
+    @property
+    def free_model_list(self) -> list[str]:
+        """兼容属性：返回全局有序免费模型的 slot_id 列表（若未配任何 Key 则回退默认列表）。"""
+        slots = self.ordered_model_slots
+        if slots:
+            return [s.slot_id for s in slots]
+        return [f"teleai/{m}" for m in self.teleai_model_list] + [
+            f"dashscope/{m}" for m in self.dashscope_free_model_list
+        ]
 
 
 @lru_cache(maxsize=1)

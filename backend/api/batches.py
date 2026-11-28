@@ -2,8 +2,9 @@ import asyncio
 from pathlib import Path
 from uuid import UUID, uuid4
 from fastapi import APIRouter, Depends, File, Header, UploadFile
+from agents.llm_client import get_free_quota_status, is_llm_configured
 from core.config import get_settings
-from core.exceptions import HireJudgeError
+from core.exceptions import AllFreeModelsExhaustedError, HireJudgeError
 from core.security import RequestContext, get_request_context, require_hr_admin
 from db.cache import cache_client
 from db.pool import get_db_pool
@@ -40,6 +41,11 @@ async def upload_resume_batch(
 ) -> BatchStatusResponse:
     if not files or len(files) > _MAX_FILES:
         raise HireJudgeError(422, f"单批上传简历数必须在 1 ~ {_MAX_FILES} 份之间", "BATCH_LIMIT_EXCEEDED")
+
+    if is_llm_configured():
+        quota_snapshot = await get_free_quota_status()
+        if quota_snapshot["allFreeQuotaExhausted"]:
+            raise AllFreeModelsExhaustedError(quota_snapshot["freeModelPool"])
 
     jid = _parse_uuid(x_job_id, "X-Job-Id")
     pool = await get_db_pool()

@@ -1,10 +1,17 @@
 import hashlib
+import logging
 import math
+import os
 import re
+from typing import Any
+
+from core.config import get_settings
+
+logger = logging.getLogger(__name__)
 
 _WORD_TOKEN_RE = re.compile(r"[A-Za-z][A-Za-z0-9+#.-]*|[\u4e00-\u9fa5]")
 
-# 预置领域语义簇锚点，使同领域技术词汇在 512 维特征空间具备更强的余弦聚集性
+# 离线/异常降级兜底语义簇（仅在 BAAI/bge-small-zh-v1.5 本地 ONNX 模型无法加载时启用）
 _SEMANTIC_CLUSTERS: list[tuple[int, set[str]]] = [
     (0, {"python", "fastapi", "django", "flask", "asyncio", "pydantic", "uvicorn", "后端", "服务端"}),
     (1, {"postgresql", "postgres", "pgvector", "sql", "redis", "数据库", "向量", "检索", "缓存"}),
@@ -12,6 +19,30 @@ _SEMANTIC_CLUSTERS: list[tuple[int, set[str]]] = [
     (3, {"react", "typescript", "javascript", "vue", "tailwind", "vite", "前端", "组件", "界面"}),
     (4, {"docker", "kubernetes", "k8s", "linux", "ci", "cd", "容器", "部署", "运维", "集群"}),
 ]
+
+_FASTEMBED_MODEL: Any | None = None
+_FASTEMBED_FAILED: bool = False
+
+
+def _get_bge_model() -> Any | None:
+    """单例加载本地轻量 ONNX 语义向量模型 BAAI/bge-small-zh-v1.5 (512维)。"""
+    global _FASTEMBED_MODEL, _FASTEMBED_FAILED
+    if _FASTEMBED_MODEL is not None:
+        return _FASTEMBED_MODEL
+    if _FASTEMBED_FAILED:
+        return None
+    try:
+        os.environ.setdefault("HF_ENDPOINT", "https://hf-mirror.com")
+        from fastembed import TextEmbedding
+
+        model_name = get_settings().embedding_model.strip() or "BAAI/bge-small-zh-v1.5"
+        _FASTEMBED_MODEL = TextEmbedding(model_name=model_name)
+        logger.info("Loaded local ONNX semantic embedding model: %s", model_name)
+        return _FASTEMBED_MODEL
+    except Exception as exc:
+        _FASTEMBED_FAILED = True
+        logger.warning("无法加载本地语义向量模型 BAAI/bge-small-zh-v1.5，将降级为特征哈希: %s", exc)
+        return None
 
 
 def _hash_to_index_and_sign(token: str, salt: str = "") -> tuple[int, float]:
@@ -22,19 +53,8 @@ def _hash_to_index_and_sign(token: str, salt: str = "") -> tuple[int, float]:
     return idx, sign
 
 
-def embed_text_512(text: str) -> tuple[list[float], bool]:
-    """
-    生成 512 维 L2 归一化特征向量 (VECTOR(512))。
-    返回 (vector_512, vector_degraded)：
-    当本地未缓存 BAAI/bge-small-zh-v1.5 权重时，采用确定性多粒度特征哈希 + 领域语义簇投影，
-    并如实返回 vector_degraded=True。
-    """
+def _fallback_hash_embed_512(cleaned: str) -> list[float]:
     vec = [0.0] * 512
-    cleaned = (text or "").strip().lower()
-    if not cleaned:
-        vec[0] = 1.0
-        return vec, True
-
     tokens = _WORD_TOKEN_RE.findall(cleaned)
     for tok in tokens:
         idx1, s1 = _hash_to_index_and_sign(tok, "u1")
@@ -43,13 +63,11 @@ def embed_text_512(text: str) -> tuple[list[float], bool]:
         vec[idx1] += s1 * weight
         vec[idx2] += s2 * (weight * 0.5)
 
-    # 中文双字词与英文相邻 Bigram
     for i in range(len(tokens) - 1):
         bg = f"{tokens[i]}_{tokens[i + 1]}"
         idx, sign = _hash_to_index_and_sign(bg, "bg")
         vec[idx] += sign * 1.25
 
-    # 领域语义簇投影增强
     token_set = set(tokens)
     for cluster_id, keywords in _SEMANTIC_CLUSTERS:
         hits = sum(1 for kw in keywords if kw in cleaned or kw in token_set)
@@ -61,10 +79,72 @@ def embed_text_512(text: str) -> tuple[list[float], bool]:
     norm = math.sqrt(sum(v * v for v in vec))
     if norm < 1e-9:
         vec[0] = 1.0
+        return vec
+    return [round(v / norm, 6) for v in vec]
+
+
+def embed_text_512(text: str) -> tuple[list[float], bool]:
+    """
+    生成 512 维 L2 归一化语义向量 (VECTOR(512))。
+    返回 (vector_512, vector_degraded)：
+    - 优先使用本地 ONNX BAAI/bge-small-zh-v1.5 真实中文语义向量，返回 vector_degraded=False；
+    - 若模型不可用则优雅降级为确定性特征哈希，并如实返回 vector_degraded=True。
+    """
+    cleaned = (text or "").strip()
+    if not cleaned:
+        vec = [0.0] * 512
+        vec[0] = 1.0
         return vec, True
 
-    normalized = [round(v / norm, 6) for v in vec]
-    return normalized, True
+    model = _get_bge_model()
+    if model is not None:
+        try:
+            raw_vec = next(iter(model.embed([cleaned[:2000]])))
+            floats = [float(x) for x in raw_vec]
+            if len(floats) == 512:
+                norm = math.sqrt(sum(v * v for v in floats))
+                if norm > 1e-9:
+                    return [round(v / norm, 6) for v in floats], False
+        except Exception as exc:
+            logger.warning("BGE-512 向量推理失败，本次回退确定性哈希: %s", exc)
+
+    return _fallback_hash_embed_512(cleaned.lower()), True
+
+
+def get_embedding_status() -> dict[str, Any]:
+    """返回本地 512 维语义向量引擎当前真实加载状态（不会强行阻塞首次冷启动，除非已被加载）。"""
+    model_name = get_settings().embedding_model.strip() or "BAAI/bge-small-zh-v1.5"
+    if _FASTEMBED_MODEL is not None:
+        return {
+            "model": model_name,
+            "dimensions": 512,
+            "engine": "fastembed_onnx",
+            "vectorDegraded": False,
+        }
+    if _FASTEMBED_FAILED:
+        return {
+            "model": model_name,
+            "dimensions": 512,
+            "engine": "hash_fallback",
+            "vectorDegraded": True,
+        }
+    # 轻量检查 fastembed 包是否可用（懒加载会在首次推理时加载 ONNX 模型）
+    try:
+        import fastembed  # noqa: F401
+
+        return {
+            "model": model_name,
+            "dimensions": 512,
+            "engine": "fastembed_onnx_ready",
+            "vectorDegraded": False,
+        }
+    except Exception:
+        return {
+            "model": model_name,
+            "dimensions": 512,
+            "engine": "hash_fallback",
+            "vectorDegraded": True,
+        }
 
 
 def cosine_similarity(v1: list[float], v2: list[float]) -> float:

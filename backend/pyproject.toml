@@ -24,6 +24,7 @@ dependencies = [
     "imageio>=2.38.2",
     "imageio-ffmpeg>=0.8.1",
     "google-genai>=3.6.1",
+    "fastembed>=0.9.1",
 ]
 
 [dependency-groups]

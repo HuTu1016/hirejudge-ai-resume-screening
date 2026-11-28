@@ -8,8 +8,13 @@ from uuid import UUID
 _BATCH_LOCKS: dict[UUID, asyncio.Lock] = {}
 
 from agents.graph import run_screening_graph
-from agents.llm_client import call_llm_json, is_llm_configured
+from agents.llm_client import (
+    call_llm_json_with_model,
+    get_free_quota_status,
+    is_llm_configured,
+)
 from core.config import get_settings
+from core.exceptions import AllFreeModelsExhaustedError
 from core.security import decrypt_pii
 from db.cache import cache_client
 from db.pool import get_db_pool
@@ -203,13 +208,25 @@ async def process_single_batch_item(
     )
 
     chunks = chunk_sanitized_resume(desens.sanitized_text)
-    graph_res = await run_screening_graph(
-        job=job_profile,
-        sanitized_text=desens.sanitized_text,
-        chunks=chunks,
-        risk_redline_hits=desens.risk_redline_hits,
-        model_mode="1M",
-    )
+    try:
+        graph_res = await run_screening_graph(
+            job=job_profile,
+            sanitized_text=desens.sanitized_text,
+            chunks=chunks,
+            risk_redline_hits=desens.risk_redline_hits,
+            model_mode="1M",
+        )
+    except AllFreeModelsExhaustedError as exc:
+        await conn.execute(
+            """
+            UPDATE batch_task_items
+            SET stage = 'timeout_failed', progress = 100, error_message = $2
+            WHERE id = $1
+            """,
+            item_id,
+            exc.detail,
+        )
+        raise
 
     if graph_res.get("vector_degraded"):
         await conn.execute(
@@ -427,18 +444,35 @@ async def process_batch_task(batch_id: str | UUID, skip_resume_gate: bool = Fals
             )
 
             done_count = 0
-            for item in items:
+            quota_exhausted_err: AllFreeModelsExhaustedError | None = None
+            for idx, item in enumerate(items):
                 if item["stage"] in ("completed", "person_conflict", "prompt_injection_locked"):
                     done_count += 1
                     continue
-                await process_single_batch_item(
-                    conn=conn,
-                    job_profile=job_profile,
-                    item_row=dict(item),
-                    custom_mask_words=custom_mask_words,
-                    redline_words=redline_words,
-                    skip_resume_gate=skip_resume_gate,
-                )
+                try:
+                    await process_single_batch_item(
+                        conn=conn,
+                        job_profile=job_profile,
+                        item_row=dict(item),
+                        custom_mask_words=custom_mask_words,
+                        redline_words=redline_words,
+                        skip_resume_gate=skip_resume_gate,
+                    )
+                except AllFreeModelsExhaustedError as exc:
+                    quota_exhausted_err = exc
+                    # 剩余未执行项一并标记额度不足，避免队列一直卡在运行中
+                    for rem in items[idx + 1 :]:
+                        if rem["stage"] not in ("completed", "person_conflict", "prompt_injection_locked"):
+                            await conn.execute(
+                                """
+                                UPDATE batch_task_items
+                                SET stage = 'timeout_failed', progress = 100, error_message = $2
+                                WHERE id = $1
+                                """,
+                                rem["id"],
+                                exc.detail,
+                            )
+                    break
                 done_count += 1
                 await conn.execute(
                     "UPDATE background_tasks SET done_items = $2 WHERE id = $1",
@@ -447,10 +481,21 @@ async def process_batch_task(batch_id: str | UUID, skip_resume_gate: bool = Fals
                 )
                 await cache_client.delete(f"hirejudge:batch:{bid}:status")
 
-            await conn.execute(
-                "UPDATE background_tasks SET status = 'completed' WHERE id = $1",
-                bid,
-            )
+            if quota_exhausted_err is not None:
+                await conn.execute(
+                    """
+                    UPDATE background_tasks
+                    SET status = 'failed', error_message = $2
+                    WHERE id = $1
+                    """,
+                    bid,
+                    quota_exhausted_err.detail,
+                )
+            else:
+                await conn.execute(
+                    "UPDATE background_tasks SET status = 'completed' WHERE id = $1",
+                    bid,
+                )
 
         await cache_client.delete(f"hirejudge:batch:{bid}:status")
 
@@ -548,7 +593,17 @@ async def run_arbitration_for_candidates(
 
                 jury_outputs: list[dict[str, float | str]] = []
                 if live_llm and job_profile:
-                    models = settings.jury_model_list[:3]
+                    quota_snapshot = await get_free_quota_status()
+                    available_models: list[str] = list(quota_snapshot["availableFreeModels"])
+                    if not available_models:
+                        err = AllFreeModelsExhaustedError(quota_snapshot["freeModelPool"])
+                        await conn.execute(
+                            "UPDATE background_tasks SET status = 'failed', error_message = $2 WHERE id = $1",
+                            batch_id,
+                            err.detail,
+                        )
+                        raise err
+
                     prompt_sys = (
                         "你是智筛(HireJudge)盲评裁判。请根据脱敏简历与岗位要求输出 JSON："
                         '{"score": 0到100的综合评分}'
@@ -557,20 +612,85 @@ async def run_arbitration_for_candidates(
                         f"岗位：{job_profile.title} | 技能要求：{job_profile.capabilities}\n"
                         f"脱敏简历：\n{str(s_row['sanitized_full_text'])[:2500]}"
                     )
+                    models = available_models[:3]
                     responses = await asyncio.gather(
-                        *(call_llm_json(prompt_sys, prompt_user, model=m) for m in models),
+                        *(
+                            call_llm_json_with_model(
+                                prompt_sys,
+                                prompt_user,
+                                preferred_model=m,
+                                allow_rotation=False,
+                            )
+                            for m in models
+                        ),
                         return_exceptions=True,
                     )
-                    for m_name, resp in zip(models, responses):
-                        if isinstance(resp, dict) and "score" in resp:
-                            try:
-                                sc = round(max(0.0, min(100.0, float(resp["score"]))), 2)
-                                jury_outputs.append({"model": m_name, "score": sc})
-                            except (TypeError, ValueError):
-                                pass
+                    exhausted_exc: AllFreeModelsExhaustedError | None = None
+                    used_models: set[str] = set()
+                    for resp in responses:
+                        if isinstance(resp, AllFreeModelsExhaustedError):
+                            exhausted_exc = resp
+                            continue
+                        if isinstance(resp, tuple) and len(resp) == 2:
+                            actual_model, data = resp
+                            if isinstance(data, dict) and "score" in data:
+                                try:
+                                    sc = round(max(0.0, min(100.0, float(data["score"]))), 2)
+                                    jury_outputs.append({"model": actual_model, "score": sc})
+                                    used_models.add(actual_model)
+                                except (TypeError, ValueError):
+                                    pass
 
-                if not jury_outputs:
-                    # 未配置真实 API Key 或三模型网络均超时时，以三套真实四维侧重视角进行确定性盲评
+                    # 若部分模型刚好在本轮耗尽但池中仍有其他可用免费模型，则补位调用
+                    if len(jury_outputs) < 3:
+                        after_snapshot = await get_free_quota_status()
+                        backup_models = [
+                            m for m in after_snapshot["availableFreeModels"] if m not in used_models
+                        ]
+                        for bm in backup_models:
+                            if len(jury_outputs) >= 3:
+                                break
+                            try:
+                                b_res = await call_llm_json_with_model(
+                                    prompt_sys,
+                                    prompt_user,
+                                    preferred_model=bm,
+                                    exclude_models=used_models,
+                                    allow_rotation=False,
+                                )
+                            except AllFreeModelsExhaustedError as exc:
+                                exhausted_exc = exc
+                                break
+                            if b_res is not None:
+                                actual_model, data = b_res
+                                if isinstance(data, dict) and "score" in data:
+                                    try:
+                                        sc = round(max(0.0, min(100.0, float(data["score"]))), 2)
+                                        jury_outputs.append({"model": actual_model, "score": sc})
+                                        used_models.add(actual_model)
+                                    except (TypeError, ValueError):
+                                        pass
+
+                    # 配置了真实 API Key 时，若全部免费模型均已耗尽且无任何有效评分，必须明确报额度不够，禁止静默假打分
+                    if not jury_outputs:
+                        final_snapshot = await get_free_quota_status()
+                        if exhausted_exc is not None or final_snapshot["allFreeQuotaExhausted"]:
+                            err = exhausted_exc or AllFreeModelsExhaustedError(final_snapshot["freeModelPool"])
+                            await conn.execute(
+                                "UPDATE background_tasks SET status = 'failed', error_message = $2 WHERE id = $1",
+                                batch_id,
+                                err.detail,
+                            )
+                            raise err
+                        await conn.execute(
+                            "UPDATE background_tasks SET status = 'failed', error_message = $2 WHERE id = $1",
+                            batch_id,
+                            "阿里云大模型接口暂时超时或返回异常，请稍后重试",
+                        )
+                        continue
+
+                if not jury_outputs and not live_llm:
+                    # 仅在未配置真实 API Key（离线模式）下使用三套确定性侧重视角
                     score_balanced = round(float(s_row["ai_score"]), 2)
                     score_skill_focus = round(
                         d_skill * 0.60 + d_proj * 0.20 + d_exp * 0.10 + d_edu * 0.10, 2
