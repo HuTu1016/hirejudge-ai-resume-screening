@@ -164,10 +164,30 @@ class RequestContext:
 
 
 async def get_request_context(
-    authorization: str | None = Header(default=None, alias="Authorization"),
-    x_role_mode: str = Header(default="interviewer_blind", alias="X-Role-Mode"),
-    x_view_epoch: int = Header(default=1, alias="X-View-Epoch"),
-    x_admin_scope: str | None = Header(default=None, alias="X-Admin-Scope"),
+    authorization: str | None = Header(
+        default=None,
+        alias="Authorization",
+        description="可选，格式 Bearer {HS256_JWT}。仅当同时携带合法未吊销 JWT 且 X-Role-Mode: hr_admin 时才会授予管理员视角，否则自动降级为面试官盲筛视角。",
+        examples=["Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9..."],
+    ),
+    x_role_mode: str = Header(
+        default="interviewer_blind",
+        alias="X-Role-Mode",
+        description="当前界面视角：`interviewer_blind`（面试官盲筛，默认）或 `hr_admin`（HR 管理员，须配合有效 Bearer JWT 生效）。",
+        examples=["interviewer_blind"],
+    ),
+    x_view_epoch: int = Header(
+        default=1,
+        alias="X-View-Epoch",
+        description="前端视角切换代次号（正整数，每次切回盲筛递增，用于审计溯源与防止旧异步请求回流）。",
+        examples=[1],
+    ),
+    x_admin_scope: str | None = Header(
+        default=None,
+        alias="X-Admin-Scope",
+        description="管理员显式操作域声明：`true` 表示已确认处于管理员域（须与合法 JWT 和 `X-Role-Mode: hr_admin` 共同生效）。",
+        examples=["false"],
+    ),
 ) -> RequestContext:
     """
     解析请求上下文（适用于匿名/盲筛也可读取的接口）：
@@ -199,10 +219,30 @@ async def get_request_context(
 
 
 async def require_hr_admin(
-    authorization: str | None = Header(default=None, alias="Authorization"),
-    x_role_mode: str = Header(default="interviewer_blind", alias="X-Role-Mode"),
-    x_view_epoch: int = Header(default=1, alias="X-View-Epoch"),
-    x_admin_scope: str | None = Header(default=None, alias="X-Admin-Scope"),
+    authorization: str | None = Header(
+        default=None,
+        alias="Authorization",
+        description="必填，格式 Bearer {HS256_JWT}。通过 POST /api/v1/auth/login 获取，缺失/过期/已注销返回 HTTP 401。",
+        examples=["Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9..."],
+    ),
+    x_role_mode: str = Header(
+        default="interviewer_blind",
+        alias="X-Role-Mode",
+        description="管理员写操作必填 `hr_admin`（若保持默认 `interviewer_blind` 将被拦截并返回 HTTP 403 `FORBIDDEN_BLIND_ROLE`）。",
+        examples=["hr_admin"],
+    ),
+    x_view_epoch: int = Header(
+        default=1,
+        alias="X-View-Epoch",
+        description="前端视角切换代次号（正整数，默认 1，将记录至不可篡改审计日志 `pii_audit_logs`）。",
+        examples=[2],
+    ),
+    x_admin_scope: str | None = Header(
+        default=None,
+        alias="X-Admin-Scope",
+        description="管理员操作域二次防误触开关，管理员操作必填 `true`（否则返回 HTTP 403 `FORBIDDEN_BLIND_ROLE`）。",
+        examples=["true"],
+    ),
 ) -> RequestContext:
     """
     生产级 HR 管理员权限守卫（双层校验）：

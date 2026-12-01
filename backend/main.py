@@ -6,6 +6,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from api.router import api_router
 from core.config import get_settings
 from core.exceptions import register_exception_handlers
+from core.openapi_docs import API_TAGS_METADATA, mount_knife4j_docs
 from db.cache import cache_client
 from db.pool import close_db_pool, init_db_pool
 from pipeline.task_queue import start_batch_workers, stop_batch_workers
@@ -36,13 +37,14 @@ async def lifespan(_app: FastAPI):
 _settings = get_settings()
 
 app = FastAPI(
-    title="智筛 HireJudge API",
+    title="智筛 HireJudge — 智能简历筛选与岗位匹配系统 API",
     version="2.0.0",
-    description="基于大模型智能体的智能简历筛选与岗位匹配系统后端接口服务",
+    description="基于大模型智能体的智能简历筛选与岗位匹配系统后端接口服务（Knife4j OpenAPI 3 文档）",
     lifespan=lifespan,
-    docs_url="/docs" if _settings.enable_api_docs else None,
-    redoc_url="/redoc" if _settings.enable_api_docs else None,
-    openapi_url="/openapi.json" if _settings.enable_api_docs else None,
+    openapi_tags=API_TAGS_METADATA,
+    docs_url=None,
+    redoc_url=None,
+    openapi_url=None,
 )
 
 app.add_middleware(
@@ -67,3 +69,4 @@ async def add_security_headers(request: Request, call_next):
 
 register_exception_handlers(app)
 app.include_router(api_router)
+mount_knife4j_docs(app, enabled=_settings.enable_api_docs)

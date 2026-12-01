@@ -1,11 +1,12 @@
 import io
 import json
 from uuid import UUID
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Path as ApiPath
 from fastapi.responses import StreamingResponse
 from openpyxl import Workbook
 from agents.job_agent import parse_jd_to_job_draft
 from core.exceptions import HireJudgeError
+from core.openapi_docs import TAG_JOBS, build_error_responses
 from core.security import RequestContext, decrypt_pii, get_request_context, require_hr_admin
 from db.cache import cache_client
 from db.pool import get_db_pool
@@ -23,7 +24,7 @@ from schemas.hirejudge import (
     RecalculateWeightsRequest,
 )
 
-router = APIRouter(prefix="/jobs", tags=["jobs"])
+router = APIRouter(prefix="/jobs", tags=[TAG_JOBS])
 
 _FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
 
@@ -113,8 +114,19 @@ _DEFAULT_JOBS = [
 ]
 
 
-@router.get("", response_model=list[JobProfile])
+@router.get(
+    "",
+    summary="获取招聘岗位列表",
+    description=(
+        "查询所有未归档的招聘岗位档案（含核心能力标签、四维评估权重、一票否决硬门槛与红线关键词），按更新时间倒序返回。\n\n"
+        "- 若数据库首次初始化且无任何岗位记录，系统将自动灌入 2 个内置演示岗位并返回。"
+    ),
+    response_model=list[JobProfile],
+    response_description="未归档岗位档案列表",
+    responses=build_error_responses(503),
+)
 async def list_jobs() -> list[JobProfile]:
+    """获取全部未归档的招聘岗位与规则配置列表。"""
     pool = await get_db_pool()
     async with pool.acquire() as conn:
         rows = await conn.fetch(
@@ -141,11 +153,26 @@ async def list_jobs() -> list[JobProfile]:
     return [_row_to_job_profile(dict(r)) for r in rows]
 
 
-@router.post("", response_model=JobProfile, status_code=201)
+@router.post(
+    "",
+    summary="新建招聘岗位与筛选规则",
+    description=(
+        "**权限要求**：仅限 **HR 管理员视角**。\n\n"
+        "创建一个新的招聘岗位并持久化其必备能力标签、四维评估权重、一票否决硬门槛及风险红线关键词，同时写入 Redis 缓存（TTL 1 小时）。\n\n"
+        "### 权重校验规则\n"
+        "- `weights` 中 `skill + project + experience + education` 四项整数之和必须严格等于 **100**；\n"
+        "- 最多允许 **1 个** 维度权重为 `0`。"
+    ),
+    response_model=JobProfile,
+    status_code=201,
+    response_description="创建成功并返回新生成的岗位档案",
+    responses=build_error_responses(401, 403, 422, 503),
+)
 async def create_job(
     body: CreateJobRequest,
     _ctx: RequestContext = Depends(require_hr_admin),
 ) -> JobProfile:
+    """创建新招聘岗位并缓存岗位规则配置。"""
     pool = await get_db_pool()
     criteria = {"required_skills": body.capabilities, "preferred_skills": []}
     hard_filters = {
@@ -178,11 +205,27 @@ async def create_job(
     return profile
 
 
-@router.post("/parse-jd", response_model=ParseJdResponse)
+@router.post(
+    "/parse-jd",
+    summary="AI 智能解析 JD 生成岗位配置草案",
+    description=(
+        "**权限要求**：仅限 **HR 管理员视角**。\n\n"
+        "调用 `JobAgent` 智能体对自然语言岗位职责与任职要求（JD）进行结构化抽取，自动生成：\n"
+        "- 标准化岗位标题（支持全行业研发、产品、销售、财务、法务、HR 等职能）；\n"
+        "- 核心能力与技能标签列表；\n"
+        "- 适配该职能的四维权重推荐配比；\n"
+        "- 一票否决硬门槛摘要与建议风险红线词。\n\n"
+        "> 本接口仅返回解析草案，不会直接写入数据库；确认修改后请调用 `POST /api/v1/jobs` 正式建岗。"
+    ),
+    response_model=ParseJdResponse,
+    response_description="结构化岗位配置草案",
+    responses=build_error_responses(401, 402, 403, 422),
+)
 async def parse_job_description(
     body: ParseJdRequest,
     _ctx: RequestContext = Depends(require_hr_admin),
 ) -> ParseJdResponse:
+    """调用 JobAgent 解析原始 JD 文本并输出结构化岗位配置草案。"""
     draft = await parse_jd_to_job_draft(body.title, body.description)
     w = draft["weights"]
     return ParseJdResponse(
@@ -199,11 +242,33 @@ async def parse_job_description(
     )
 
 
-@router.get("/{job_id}/candidates", response_model=CandidateFeedResponse)
+@router.get(
+    "/{job_id}/candidates",
+    summary="获取岗位候选人排行、漏斗统计与隔离区",
+    description=(
+        "工作台核心聚合查询接口（支持盲筛与管理员双视角），一次性返回：\n"
+        "1. `job`：当前岗位规则档案；\n"
+        "2. `funnel`：有效人数、生效均分及三档位（强烈推荐/建议复核/不予推荐）与隔离区计数；\n"
+        "3. `candidates`：按生效总分降序排列的匿名候选人卡片列表（全程以 `CAND-001` 匿名展示，100% 保留高校明文）；\n"
+        "4. `quarantined`：加密、损坏或非简历等异常文档隔离区待处理记录。"
+    ),
+    response_model=CandidateFeedResponse,
+    response_description="岗位规则、漏斗统计、候选人排序列表与异常隔离区聚合数据",
+    responses=build_error_responses(
+        404,
+        503,
+        overrides={404: ("岗位不存在或 UUID 非法", "岗位不存在", "JOB_NOT_FOUND")},
+    ),
+)
 async def get_candidate_feed(
-    job_id: str,
+    job_id: str = ApiPath(
+        ...,
+        description="目标招聘岗位 UUID",
+        examples=["7d8a3f92-2c18-4f6a-9a3b-1234567890ab"],
+    ),
     _ctx: RequestContext = Depends(get_request_context),
 ) -> CandidateFeedResponse:
+    """查询指定岗位的候选人排行、漏斗统计与隔离区文档。"""
     jid = _validate_uuid(job_id)
     pool = await get_db_pool()
     async with pool.acquire() as conn:
@@ -291,12 +356,42 @@ async def get_candidate_feed(
     )
 
 
-@router.post("/{job_id}/recalculate", response_model=CandidateFeedResponse)
+@router.post(
+    "/{job_id}/recalculate",
+    summary="调整四维权重并实时重算候选人分数",
+    description=(
+        "**权限要求**：仅限 **HR 管理员视角**。\n\n"
+        "更新目标岗位的四维评估权重，并在同一数据库事务内利用已持久化的四维原始分重新计算全部候选人的 AI 总分与推荐档位（无需再次消耗大模型 Token）：\n"
+        "- **任务互斥锁**：若该岗位存在 `queued` 或 `running` 状态的批处理任务，拒绝并发重算并返回 `HTTP 409 TASK_CONFLICT`；\n"
+        "- **保留人工校准分 (`preserveOverrides=true`)**：保留原有 `overrideScore`，仅更新 `aiScore` 并将状态微标置为 `rule_changed` 提示复核；\n"
+        "- **清空人工校准分 (`preserveOverrides=false`)**：重置 `overrideScore` 为空、恢复新 AI 档位，并强制记入不可篡改审计日志（`score_override_reset`）；\n"
+        "- 一票否决硬门槛未通过的候选人重算后依然强制封顶 `<= 50` 分。"
+    ),
+    response_model=CandidateFeedResponse,
+    response_description="重算完成并重新排序后的最新岗位看板聚合数据",
+    responses=build_error_responses(
+        401,
+        403,
+        404,
+        409,
+        422,
+        503,
+        overrides={
+            404: ("岗位不存在或 UUID 非法", "岗位不存在", "JOB_NOT_FOUND"),
+            409: ("当前岗位存在进行中的批处理任务", "当前岗位存在运行中的批处理或重算任务，请稍后再试", "TASK_CONFLICT"),
+        },
+    ),
+)
 async def recalculate_job_weights(
-    job_id: str,
-    body: RecalculateWeightsRequest,
+    job_id: str = ApiPath(
+        ...,
+        description="目标招聘岗位 UUID",
+        examples=["7d8a3f92-2c18-4f6a-9a3b-1234567890ab"],
+    ),
+    body: RecalculateWeightsRequest = ...,
     ctx: RequestContext = Depends(require_hr_admin),
 ) -> CandidateFeedResponse:
+    """更新岗位四维权重并事务性重算全岗位候选人总分与档位。"""
     jid = _validate_uuid(job_id)
     pool = await get_db_pool()
     weights = body.weights
@@ -385,12 +480,47 @@ async def recalculate_job_weights(
     return await get_candidate_feed(job_id, ctx)
 
 
-@router.post("/{job_id}/export")
+@router.post(
+    "/{job_id}/export",
+    summary="导出候选人评估排名 Excel 报表",
+    description=(
+        "将选中的候选人评估记录按生效总分降序导出为 `.xlsx` 电子表格（内置 Excel 公式注入防护，所有 `= / + / - / @` 开头单元格自动前置单引号转义）。\n\n"
+        "### 双模式导出权限\n"
+        "- **脱敏导出 (`includeUnmaskedPii=false`)**：任意视角均可调用，导出列为：候选人代号、脱敏称呼、脱敏手机、院校与学历、AI共识分、人工校准分、生效总分、推荐档位、校准理由、AI评估摘要；\n"
+        "- **解敏导出 (`includeUnmaskedPii=true`)**：**仅限 HR 管理员视角**（否则返回 `HTTP 403 FORBIDDEN_UNMASKED_EXPORT`），实时从 AES-GCM 金库解密姓名、电话、邮箱（**永不导出身份证号**），并强制写入只追加审计日志 `export_unmasked_excel`。"
+    ),
+    response_description="二进制 Excel 工作簿文件流（`hirejudge_export.xlsx`）",
+    responses={
+        200: {
+            "description": "导出成功，返回 Excel 2007+ 二进制文件流",
+            "content": {
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": {
+                    "schema": {"type": "string", "format": "binary"}
+                }
+            },
+        },
+        **build_error_responses(
+            403,
+            404,
+            422,
+            503,
+            overrides={
+                403: ("盲筛视角禁止导出解敏实名 Excel", "解敏全量导出仅限 HR 管理员权限执行", "FORBIDDEN_UNMASKED_EXPORT"),
+                422: ("未找到匹配的可导出候选人记录", "未找到符合条件的导出候选人记录", "EMPTY_EXPORT"),
+            },
+        ),
+    },
+)
 async def export_candidates_excel(
-    job_id: str,
-    body: ExportExcelRequest,
+    job_id: str = ApiPath(
+        ...,
+        description="目标招聘岗位 UUID",
+        examples=["7d8a3f92-2c18-4f6a-9a3b-1234567890ab"],
+    ),
+    body: ExportExcelRequest = ...,
     ctx: RequestContext = Depends(get_request_context),
 ) -> StreamingResponse:
+    """导出选中候选人的评估排名 Excel 报表（支持脱敏/解敏双模式与公式注入防护）。"""
     if body.include_unmasked_pii and not ctx.is_admin:
         raise HireJudgeError(403, "解敏全量导出仅限 HR 管理员权限执行", "FORBIDDEN_UNMASKED_EXPORT")
 

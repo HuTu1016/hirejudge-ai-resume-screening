@@ -1,10 +1,11 @@
 import asyncio
 from pathlib import Path
 from uuid import UUID, uuid4
-from fastapi import APIRouter, Depends, File, Header, UploadFile
+from fastapi import APIRouter, Depends, File, Header, Path as ApiPath, UploadFile
 from agents.llm_client import get_free_quota_status, is_llm_configured
 from core.config import get_settings
 from core.exceptions import AllFreeModelsExhaustedError, HireJudgeError
+from core.openapi_docs import TAG_BATCHES, build_error_responses
 from core.security import RequestContext, get_request_context, require_hr_admin
 from db.cache import cache_client
 from db.pool import get_db_pool
@@ -14,12 +15,14 @@ from pipeline.batch_runner import (
 )
 from pipeline.task_queue import enqueue_batch_task
 from schemas.hirejudge import (
+    ArbitrateCandidatesRequest,
     BatchQueueItem,
     BatchStatusResponse,
+    BatchTriggerResponse,
     ResolveConflictRequest,
 )
 
-router = APIRouter(tags=["batches"])
+router = APIRouter(tags=[TAG_BATCHES])
 
 _ALLOWED_EXT = {"pdf", "docx", "txt"}
 _MAX_FILES = 50
@@ -33,12 +36,47 @@ def _parse_uuid(raw: str, name: str) -> UUID:
         raise HireJudgeError(404, f"无效的 {name}", "NOT_FOUND") from exc
 
 
-@router.post("/batches", response_model=BatchStatusResponse, status_code=202)
+@router.post(
+    "/batches",
+    summary="批量上传简历文件并投递异步筛选队列",
+    description=(
+        "**权限要求**：仅限 **HR 管理员视角**，且必须在请求头携带目标岗位 ID（`X-Job-Id`）。\n\n"
+        "### 文件与配额校验\n"
+        "- **格式与大小限制**：支持 `.pdf` / `.docx` / `.txt`，单批 `1 ~ 50` 份，单文件大小须在 `1 Byte ~ 10 MB` 之间；\n"
+        "- **额度预检**：若已配置云端大模型且天翼 AI + 阿里云百炼免费池全部熔断耗尽，立即返回 `HTTP 402 ALL_FREE_QUOTA_EXHAUSTED`；\n"
+        "- **持久化断点恢复队列**：任务同步落盘 PostgreSQL `background_tasks` / `batch_task_items` 与 Redis List，立即返回 `HTTP 202 Accepted` 及 `batchId`，前端随后轮询 `GET /api/v1/batches/{batch_id}` 追踪微阶段进度。"
+    ),
+    response_model=BatchStatusResponse,
+    status_code=202,
+    response_description="已受理并入队，返回 batchId 与各文件初始队列条目",
+    responses=build_error_responses(
+        400,
+        401,
+        402,
+        403,
+        404,
+        422,
+        503,
+        overrides={
+            404: ("目标岗位不存在或 X-Job-Id 非法", "目标岗位不存在", "JOB_NOT_FOUND"),
+            422: ("文件数量、扩展名或文件大小不符合限制", "不支持的文件格式：resume.exe（仅允许 .pdf / .docx / .txt）", "UNSUPPORTED_FILE"),
+        },
+    ),
+)
 async def upload_resume_batch(
-    files: list[UploadFile] = File(...),
-    x_job_id: str = Header(..., alias="X-Job-Id"),
+    files: list[UploadFile] = File(
+        ...,
+        description="待筛选的简历文件列表（multipart/form-data，支持多选 1~50 份，仅允许 .pdf / .docx / .txt，单文件 <= 10MB）",
+    ),
+    x_job_id: str = Header(
+        ...,
+        alias="X-Job-Id",
+        description="必填，简历归属的目标招聘岗位 UUID",
+        examples=["7d8a3f92-2c18-4f6a-9a3b-1234567890ab"],
+    ),
     _ctx: RequestContext = Depends(require_hr_admin),
 ) -> BatchStatusResponse:
+    """校验并持久化上传简历文件，创建批处理任务并投递至 Redis/PG 持久化队列。"""
     if not files or len(files) > _MAX_FILES:
         raise HireJudgeError(422, f"单批上传简历数必须在 1 ~ {_MAX_FILES} 份之间", "BATCH_LIMIT_EXCEEDED")
 
@@ -119,11 +157,32 @@ async def upload_resume_batch(
     return resp
 
 
-@router.get("/batches/{batch_id}", response_model=BatchStatusResponse)
+@router.get(
+    "/batches/{batch_id}",
+    summary="轮询批处理任务进度与各简历微阶段状态",
+    description=(
+        "支持 **面试官盲筛视角** 与 **HR 管理员视角** 轮询（优先命中 Redis 热缓存，离线自动回退 PostgreSQL）。\n\n"
+        "### 双视角隐私隔离\n"
+        "- **盲筛视角**：强制将所有队列条目的 `originalFilename` 置为 `null`，防止从文件名（如「张三_简历.pdf」）泄露候选人真实姓名；\n"
+        "- **HR 管理员视角**：返回完整原始文件名，便于定位重复投递冲突或解析失败文件。"
+    ),
+    response_model=BatchStatusResponse,
+    response_description="该批次下各简历条目的最新微阶段与进度百分比",
+    responses=build_error_responses(
+        404,
+        503,
+        overrides={404: ("批处理任务不存在或 UUID 非法", "批次任务不存在", "BATCH_NOT_FOUND")},
+    ),
+)
 async def get_batch_status(
-    batch_id: str,
+    batch_id: str = ApiPath(
+        ...,
+        description="批处理任务 UUID（由 `POST /api/v1/batches` 返回）",
+        examples=["99887766-5544-4332-8110-aabbccddeeff"],
+    ),
     ctx: RequestContext = Depends(get_request_context),
 ) -> BatchStatusResponse:
+    """查询批处理队列的微阶段进度（盲筛视角自动剥离原始文件名）。"""
     bid = _parse_uuid(batch_id, "batchId")
     cache_key = f"hirejudge:batch:{bid}:status"
     cached = await cache_client.get_json(cache_key)
@@ -168,13 +227,41 @@ async def get_batch_status(
     return BatchStatusResponse(batch_id=str(bid), items=items)
 
 
-@router.post("/batches/{batch_id}/items/{item_id}/resolve-conflict", response_model=BatchQueueItem)
+@router.post(
+    "/batches/{batch_id}/items/{item_id}/resolve-conflict",
+    summary="处置同岗位重复候选人身份冲突",
+    description=(
+        "**权限要求**：仅限 **HR 管理员视角**。\n\n"
+        "当队列中某份简历命中同岗位既有候选人（`stage == 'person_conflict'`）时，调用本接口执行人工决断：\n"
+        "- `overwrite_reassess`：使用本次上传的新版简历覆盖旧记录并重新执行脱敏、向量化与四智能体打分；\n"
+        "- `keep_existing_skip`：保留已有评估记录，跳过本次重复文件并将队列条目置为终态。"
+    ),
+    response_model=BatchQueueItem,
+    response_description="冲突决断执行后该队列条目的最新状态",
+    responses=build_error_responses(
+        401,
+        403,
+        404,
+        422,
+        503,
+        overrides={404: ("批次或队列条目不存在", "队列条目不存在", "BATCH_ITEM_NOT_FOUND")},
+    ),
+)
 async def resolve_batch_conflict(
-    batch_id: str,
-    item_id: str,
-    body: ResolveConflictRequest,
+    batch_id: str = ApiPath(
+        ...,
+        description="批处理主任务 UUID",
+        examples=["99887766-5544-4332-8110-aabbccddeeff"],
+    ),
+    item_id: str = ApiPath(
+        ...,
+        description="存在冲突的队列子条目 UUID",
+        examples=["11223344-5566-4778-99aa-bbccddeeff00"],
+    ),
+    body: ResolveConflictRequest = ...,
     _ctx: RequestContext = Depends(require_hr_admin),
 ) -> BatchQueueItem:
+    """对同岗位重复投递候选人执行覆盖重评或保留跳过决断。"""
     bid = _parse_uuid(batch_id, "batchId")
     iid = _parse_uuid(item_id, "itemId")
 
@@ -195,12 +282,37 @@ async def resolve_batch_conflict(
     )
 
 
-@router.post("/batches/{batch_id}/items/{item_id}/retry", response_model=BatchQueueItem)
+@router.post(
+    "/batches/{batch_id}/items/{item_id}/retry",
+    summary="重试解析或评分失败的队列条目",
+    description=(
+        "**权限要求**：仅限 **HR 管理员视角**。\n\n"
+        "将指定的队列子条目重置为 `ocr_parsing`（进度 25%，清空原错误信息）、失效 Redis 状态缓存并重新投入持久化批处理队列。"
+    ),
+    response_model=BatchQueueItem,
+    response_description="重置并重新入队后的队列条目状态",
+    responses=build_error_responses(
+        401,
+        403,
+        404,
+        503,
+        overrides={404: ("队列条目不存在", "队列条目不存在", "BATCH_ITEM_NOT_FOUND")},
+    ),
+)
 async def retry_batch_item(
-    batch_id: str,
-    item_id: str,
+    batch_id: str = ApiPath(
+        ...,
+        description="批处理主任务 UUID",
+        examples=["99887766-5544-4332-8110-aabbccddeeff"],
+    ),
+    item_id: str = ApiPath(
+        ...,
+        description="待重试的队列子条目 UUID",
+        examples=["11223344-5566-4778-99aa-bbccddeeff00"],
+    ),
     _ctx: RequestContext = Depends(require_hr_admin),
 ) -> BatchQueueItem:
+    """重置失败队列条目并重新投递至批处理队列。"""
     bid = _parse_uuid(batch_id, "batchId")
     iid = _parse_uuid(item_id, "itemId")
     pool = await get_db_pool()
@@ -233,12 +345,40 @@ async def retry_batch_item(
     )
 
 
-@router.post("/jobs/{job_id}/quarantine/{doc_id}/rescreen")
+@router.post(
+    "/jobs/{job_id}/quarantine/{doc_id}/rescreen",
+    summary="对异常隔离区文档执行强制重筛",
+    description=(
+        "**权限要求**：仅限 **HR 管理员视角**。\n\n"
+        "当 HR 人工复核确认隔离区文档属于误拦（如版式特殊的作品集或简版简历）时，调用本接口：\n"
+        "- 为该文档创建一个单文件新批处理任务并标记 `skip_resume_gate=True`（跳过非简历门禁直通脱敏与打分流程）；\n"
+        "- 将隔离区原记录标记为 `resolved = TRUE` 并关联 `rescreened_batch_id`；\n"
+        "- 强制写入不可篡改审计日志（`action = 'force_rescreen'`）。"
+    ),
+    response_model=BatchTriggerResponse,
+    response_description="强制重筛新创建的批处理任务 batchId（可用于轮询进度）",
+    responses=build_error_responses(
+        401,
+        403,
+        404,
+        503,
+        overrides={404: ("隔离区文档不存在或不属于该岗位", "隔离区文档不存在", "QUARANTINE_NOT_FOUND")},
+    ),
+)
 async def force_rescreen_quarantined(
-    job_id: str,
-    doc_id: str,
+    job_id: str = ApiPath(
+        ...,
+        description="所属招聘岗位 UUID",
+        examples=["7d8a3f92-2c18-4f6a-9a3b-1234567890ab"],
+    ),
+    doc_id: str = ApiPath(
+        ...,
+        description="隔离区文档记录 UUID",
+        examples=["c9e8d7f6-1122-4334-8556-77889900aabb"],
+    ),
     ctx: RequestContext = Depends(require_hr_admin),
 ) -> dict[str, str]:
+    """对隔离区文档解除隔离并跳过非简历门禁重新入队筛选。"""
     jid = _parse_uuid(job_id, "jobId")
     did = _parse_uuid(doc_id, "docId")
     pool = await get_db_pool()
@@ -292,14 +432,40 @@ async def force_rescreen_quarantined(
     return {"batchId": str(batch_id)}
 
 
-@router.post("/jobs/{job_id}/arbitrate")
+@router.post(
+    "/jobs/{job_id}/arbitrate",
+    summary="发起跨厂商异构三模型并发中位数仲裁 (3M Jury)",
+    description=(
+        "**权限要求**：仅限 **HR 管理员视角**。\n\n"
+        "对勾选的候选人并发调度 3 个不同厂商/架构大模型（如 `teleai/Xing4.1-Preview`、`dashscope/qwen3.8-omni-flash`、`dashscope/kimi-k3.1-pro`）执行独立盲评：\n"
+        "- 取三模型得分**中位数**作为最终共识分，有效抵抗单一模型打分漂移；\n"
+        "- 若三模型极差（`max - min`）`> 12` 分，自动写入 `modelDisagreements` 并标亮 `statusBadge = 'model_divergence'` 分歧预警；\n"
+        "- 完成后候选人卡片将切换为 `modelMode = '3M'`，可通过 `GET /api/v1/jobs/{job_id}/candidates/{candidate_id}` 查看三模型详细打分。"
+    ),
+    response_model=BatchTriggerResponse,
+    response_description="本次仲裁任务的 batchId",
+    responses=build_error_responses(
+        401,
+        402,
+        403,
+        404,
+        422,
+        503,
+        overrides={422: ("未勾选任何候选人", "请至少勾选 1 位候选人发起三模型仲裁", "EMPTY_SELECTION")},
+    ),
+)
 async def trigger_multi_model_arbitration(
-    job_id: str,
-    body: dict[str, list[str]],
+    job_id: str = ApiPath(
+        ...,
+        description="所属招聘岗位 UUID",
+        examples=["7d8a3f92-2c18-4f6a-9a3b-1234567890ab"],
+    ),
+    body: ArbitrateCandidatesRequest = ...,
     _ctx: RequestContext = Depends(require_hr_admin),
 ) -> dict[str, str]:
+    """对选中候选人发起跨厂商异构三模型并发中位数盲评仲裁。"""
     jid = _parse_uuid(job_id, "jobId")
-    candidate_ids = body.get("candidateIds", [])
+    candidate_ids = body.candidate_ids
     if not candidate_ids:
         raise HireJudgeError(422, "请至少勾选 1 位候选人发起三模型仲裁", "EMPTY_SELECTION")
 
