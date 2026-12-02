@@ -41,16 +41,21 @@ export async function precheckResumeBatch(files: File[]): Promise<PrecheckResult
       rejectedReasons.push(`不支持的文件格式：${file.name}`)
       continue
     }
+    if (file.size === 0) {
+      rejectedReasons.push('跳过空文件：' + file.name)
+      continue
+    }
     if (file.size > MAX_FILE_BYTES) {
       rejectedReasons.push(`文件超过 10 MB 限制：${file.name}`)
       continue
     }
-    const sha256 = await computeSha256(file)
-    if (seenHashes.has(sha256)) {
+    // 非安全来源无法调用 SubtleCrypto，交由服务端验证完整哈希。
+    const sha256 = window.crypto.subtle ? await computeSha256(file) : ''
+    if (sha256 && seenHashes.has(sha256)) {
       rejectedReasons.push(`同批内容哈希重复已跳过：${file.name}`)
       continue
     }
-    seenHashes.add(sha256)
+    if (sha256) seenHashes.add(sha256)
     validFiles.push({ file, sha256 })
   }
 

@@ -4,7 +4,7 @@ import { getMemoryAdminToken, setMemoryAdminToken } from '@/api/auth-token'
 import { logoutHrAdmin } from '@/api/hirejudge'
 import type { RecommendationTier, RoleMode } from '@/types/hirejudge'
 
-export type WorkspaceView = 'screening' | 'talent_pool' | 'offers' | 'governance'
+export type WorkspaceView = 'agent' | 'screening' | 'pipeline' | 'queue' | 'talent_pool' | 'offers' | 'governance'
 export type OfferCenterTab = 'offers' | 'outbox'
 export type GovernanceTab = 'sandbox' | 'lexicon' | 'audit' | 'eval'
 
@@ -146,7 +146,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   hasConfirmedAdminInSession: false,
   adminUsername: null,
   darkMode: readInitialDarkMode(),
-  activeWorkspaceView: 'screening',
+  activeWorkspaceView: 'agent',
   offerCenterTab: 'offers',
   governanceTab: 'sandbox',
   sidebarCollapsed: false,
@@ -253,7 +253,6 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 
   openDrawer: (candidateId) =>
     set({
-      activeWorkspaceView: 'screening',
       activeCandidateId: candidateId,
       activeEvidenceIndex: 0,
       drawerTab: 'right',
@@ -320,13 +319,13 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   setCopilotOpen: (copilotOpen) => set({ copilotOpen }),
   openCopilotWithPrompt: (prompt) =>
     set({
+      activeWorkspaceView: 'agent',
       copilotOpen: true,
       copilotPendingPrompt: prompt,
     }),
   consumeCopilotPendingPrompt: () => set({ copilotPendingPrompt: null }),
   requestOpenBatchEmailFromCopilot: (mode, candidateIds) =>
     set((s) => ({
-      activeWorkspaceView: 'screening',
       selectedCandidateIds: Array.from(new Set(candidateIds)),
       batchEmailDraftRequest: {
         mode,
@@ -391,7 +390,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       adminUsername: null,
       viewEpoch: nextEpoch,
       adminAbortController: nextAbort,
-      activeWorkspaceView: 'screening',
+      activeWorkspaceView: 'agent',
       offerCenterTab: 'offers',
       governanceTab: 'sandbox',
       selectedCandidateIds: [],

@@ -1,5 +1,5 @@
 import * as React from 'react'
-import { useQueries } from '@tanstack/react-query'
+import { useQueries, useQueryClient } from '@tanstack/react-query'
 import {
   AlertTriangle,
   CheckCircle2,
@@ -41,15 +41,18 @@ function isTerminalStage(stage: BatchMicroStage): boolean {
 }
 
 interface QueueIslandProps {
+  embedded?: boolean
   onBatchUpdated: () => void
   onActiveCountChange: (count: number) => void
 }
 
 /** Apple 灵动毛玻璃队列浮层（类似 macOS 下载/活动面板，不遮挡整块工作画布） */
 export function QueueIsland({
+  embedded = false,
   onBatchUpdated,
   onActiveCountChange,
 }: QueueIslandProps) {
+  const queryClient = useQueryClient()
   const {
     role,
     viewEpoch,
@@ -65,7 +68,8 @@ export function QueueIsland({
 
   const batchQueries = useQueries({
     queries: activeBatchIds.map((batchId) => ({
-      queryKey: ['batch-status', batchId],
+      queryKey: ['batch-status', batchId, role, viewEpoch],
+      meta: { sensitivity: role === 'hr_admin' ? 'admin_only' : 'blind' },
       queryFn: ({ signal }: { signal: AbortSignal }) =>
         fetchBatchStatus(batchId, { signal, roleMode: role, viewEpoch }),
       refetchInterval: (query: {
@@ -107,7 +111,7 @@ export function QueueIsland({
     onActiveCountChange(activeCount)
   }, [batchQueries, activeBatchIds, removeBatchId, onActiveCountChange, onBatchUpdated])
 
-  if (!islandOpen) return null
+  if (!islandOpen && !embedded) return null
 
   const handleResolveConflict = async (
     batchId: string,
@@ -124,6 +128,7 @@ export function QueueIsland({
         roleMode: role,
         viewEpoch,
       })
+      void queryClient.invalidateQueries({ queryKey: ['batch-status', batchId] })
       showToast(
         decision === 'overwrite_reassess' ? '已选择覆盖并重新评估' : '已保留既有候选人记录'
       )
@@ -143,6 +148,8 @@ export function QueueIsland({
     setBusyItemId(itemId)
     try {
       await retryBatchItem(batchId, itemId, { roleMode: role, viewEpoch })
+      completedNotifyRef.current.delete(batchId)
+      void queryClient.invalidateQueries({ queryKey: ['batch-status', batchId] })
       showToast('已重新提交该简历进入解析队列')
     } catch (err) {
       showToast(err instanceof Error ? err.message : '重试请求失败')
@@ -153,16 +160,16 @@ export function QueueIsland({
 
   return (
     <>
-      <div
+      {!embedded && <div
         className="fixed inset-0 z-40"
         onClick={() => toggleIsland(false)}
         aria-hidden="true"
-      />
+      />}
       <aside
         role="dialog"
         aria-modal="false"
         aria-label="实时筛选队列与冲突裁决中心"
-        className="glass-panel dock-motion fixed right-5 top-[64px] z-50 flex max-h-[78vh] w-[420px] max-w-[92vw] flex-col overflow-hidden rounded-[22px] shadow-dialog"
+        className={embedded ? 'panel flex flex-col' : 'glass-panel dock-motion fixed right-5 top-[64px] z-50 flex max-h-[78vh] w-[420px] max-w-[92vw] flex-col overflow-hidden rounded-[22px] shadow-dialog'}
       >
         <header className="flex items-center justify-between border-b border-border-subtle px-5 py-3.5">
           <div className="flex items-center gap-2.5">
@@ -176,14 +183,14 @@ export function QueueIsland({
               </p>
             </div>
           </div>
-          <Button
+          {!embedded && <Button
             variant="ghost"
             size="icon"
             onClick={() => toggleIsland(false)}
             aria-label="关闭任务队列浮层"
           >
             <X className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
-          </Button>
+          </Button>}
         </header>
 
         <div className="flex-1 space-y-3 overflow-y-auto overscroll-contain p-4">

@@ -111,7 +111,7 @@ export function VerifyDrawer({
     overrideDirty,
     closeDrawer,
     openDrawer,
-    setCopilotOpen,
+    openCopilotWithPrompt,
     setActiveEvidenceIndex,
     setDrawerTab,
     setOverrideDirty,
@@ -214,7 +214,7 @@ export function VerifyDrawer({
     if (fallback) {
       showToast('原文排版复杂，已定位至该段落所属经历上下文')
     }
-  }, [activeEvidenceIndex, candidateDetail, scrollToEvidence, showToast])
+  }, [activeEvidenceIndex, candidateDetail, drawerTab, scrollToEvidence, showToast])
 
   if (!activeCandidateId) {
     return null
@@ -447,7 +447,7 @@ export function VerifyDrawer({
   return (
     <>
       <div
-        className="fixed inset-0 z-40 backdrop-blur-[6px]"
+        className="fixed inset-0 z-40"
         style={{ backgroundColor: 'var(--overlay-scrim)' }}
         onClick={requestClose}
         aria-hidden="true"
@@ -456,11 +456,11 @@ export function VerifyDrawer({
       <aside
         role="dialog"
         aria-modal="true"
-        aria-label="候选人双栏证据核验抽屉"
-        className="drawer-motion fixed inset-y-3 right-3 z-50 flex w-[84vw] max-w-[1380px] flex-col overflow-hidden rounded-[22px] border border-border-subtle bg-surface shadow-drawer max-sm:inset-0 max-sm:w-screen max-sm:rounded-none"
+        aria-label="候选人证据核验"
+        className="drawer-motion fixed inset-y-0 right-0 z-50 flex w-full max-w-[560px] flex-col overflow-hidden border-l border-border-subtle bg-surface shadow-drawer"
       >
         {/* 毛玻璃抽屉顶部栏 */}
-        <header className="glass-chrome flex shrink-0 flex-wrap items-center justify-between gap-2 border-b px-5 py-3">
+        <header className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border-subtle bg-surface px-5 py-3">
           <div className="flex min-w-0 items-center gap-2.5">
             <span className="tabular-nums-strict text-base font-semibold tracking-tight text-ink-primary">
               {candidateDetail?.maskedName ?? '加载候选人核验信息…'}
@@ -486,7 +486,7 @@ export function VerifyDrawer({
 
           <div className="flex items-center gap-1.5">
             {/* 窄屏单栏切换 */}
-            <div className="apple-segmented mr-1 flex md:hidden">
+            <div className="apple-segmented mr-1 flex">
               <button
                 type="button"
                 aria-selected={drawerTab === 'right'}
@@ -509,7 +509,13 @@ export function VerifyDrawer({
               variant="default"
               size="sm"
               className="rounded-full"
-              onClick={() => setCopilotOpen(true)}
+              onClick={() => {
+                if (overrideDirty) {
+                  showToast('请先保存或放弃当前校准草稿。')
+                  return
+                }
+                openCopilotWithPrompt('核查 ' + (candidateDetail?.maskedName ?? '当前候选人') + ' 的评分依据，列出原文和需要在面试中核实的问题。')
+              }}
               aria-label="打开 AI 单人深挖追问"
             >
               <Bot className="h-3.5 w-3.5 text-accent" strokeWidth={1.85} aria-hidden="true" />
@@ -596,18 +602,18 @@ export function VerifyDrawer({
             </div>
           </div>
         ) : (
-          <div className="flex min-h-0 flex-1 flex-col md:flex-row">
+          <div className="flex min-h-0 flex-1 flex-col">
             {/* 左栏 45%：高对比纸面脱敏简历正文 + 证据锚点轨道 */}
             <section
               ref={containerRef}
               data-pane-scroll="left"
               aria-label="简历原文与证据锚点"
               className={cn(
-                'min-h-0 overflow-y-auto overscroll-contain border-border-subtle bg-canvas p-5 md:w-[45%] md:border-r',
-                drawerTab !== 'left' && 'hidden md:block'
+                'min-h-0 flex-1 overflow-y-auto overscroll-contain bg-canvas p-5',
+                drawerTab !== 'left' && 'hidden'
               )}
             >
-              <div className="sticky top-0 z-10 mb-3 flex items-center justify-between bg-canvas/95 py-1.5 backdrop-blur-sm md:hidden">
+              <div className="sticky top-0 z-10 mb-3 flex items-center justify-between bg-canvas/95 py-1.5 backdrop-blur-sm">
                 <Button variant="default" size="sm" onClick={() => setDrawerTab('right')}>
                   <ArrowLeft className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
                   <span>返回核验结论</span>
@@ -742,7 +748,7 @@ export function VerifyDrawer({
               aria-label="候选人核验、面试与校准面板"
               className={cn(
                 'flex min-h-0 flex-1 flex-col bg-surface',
-                drawerTab !== 'right' && 'hidden md:flex'
+                drawerTab !== 'right' && 'hidden'
               )}
             >
               {/* 顶部摘要 + Apple 分段 Tab 条 */}

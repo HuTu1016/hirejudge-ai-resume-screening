@@ -5,13 +5,14 @@ import {
   fetchCandidateFeed,
   fetchJobs,
   recalculateJobWeights,
+  uploadResumeBatch,
 } from '@/api/hirejudge'
-import { useWorkbenchStore } from '@/stores/workbench-store'
+import { useWorkbenchStore, type WorkspaceView } from '@/stores/workbench-store'
+import { Archive, Columns2, FileText, Inbox, Menu, MessageSquare, Plus, Shield, Clock } from 'lucide-react'
 import { useWorkbenchHotkeys } from '@/hooks/use-workbench-hotkeys'
 import type { DimensionWeights, RecommendationTier } from '@/types/hirejudge'
-import { TopGlassBar } from '@/components/workbench/TopGlassBar'
 import { JdWeightSidebar } from '@/components/workbench/JdWeightSidebar'
-import { CandidateFeed } from '@/components/workbench/CandidateFeed'
+import { CandidateWorkspace } from '@/components/workbench/CandidateWorkspace'
 import { QueueIsland } from '@/components/workbench/QueueIsland'
 import { VerifyDrawer } from '@/components/workbench/VerifyDrawer'
 import { JobCreateDialog } from '@/components/workbench/JobCreateDialog'
@@ -19,26 +20,28 @@ import { CopilotPanel } from '@/components/workbench/CopilotPanel'
 import { TalentPoolView } from '@/components/workbench/TalentPoolView'
 import { OfferAndOutboxView } from '@/components/workbench/OfferAndOutboxView'
 import { GovernanceAndEvalView } from '@/components/workbench/GovernanceAndEvalView'
+import { AdminLoginPopoverBody } from '@/components/workbench/AdminLoginPopoverBody'
+import { BatchEmailDialog, type BatchEmailMode } from '@/components/workbench/BatchEmailDialog'
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { precheckResumeBatch, type PrecheckResult } from '@/utils/file-precheck'
+import '@/styles/workspace.css'
 
 /**
- * 智筛 (HireJudge) 工作台根壳体（Apple Liquid Glass 极简空间三层架构）：
- * - 顶层：54px 单行悬浮毛玻璃导航 TopGlassBar（4 大一级视图切换 + 模型池 + 灵动队列 + 双视角）
- * - 主层：按 activeWorkspaceView 平滑切换 筛选看板 / 企业人才库 / Offer 与发件 / 安全与评测
- * - 浮层：双栏证据核验抽屉、AI 副驾驶侧栏、灵动队列浮层与聚焦建岗弹窗
+ * 招聘工作区根组件，统一组织导航、岗位查询、权限切换与跨页面操作。
  */
 export default function App() {
   const queryClient = useQueryClient()
   const {
     role,
     viewEpoch,
-    darkMode,
     activeWorkspaceView,
+    offerCenterTab,
     activeJobId,
     activeCandidateId,
     activeEvidenceIndex,
     islandOpen,
     jobCreateDialogOpen,
-    copilotOpen,
+    batchEmailDraftRequest,
     overrideDirty,
     toastMessage,
     setActiveJobId,
@@ -46,9 +49,28 @@ export default function App() {
     setActiveEvidenceIndex,
     toggleIsland,
     showToast,
+    addBatchId,
+    clearBatchEmailDraftRequest,
+    setActiveWorkspaceView,
+    setOfferCenterTab,
+    setJobCreateDialogOpen,
+    switchToBlindMode,
   } = useWorkbenchStore()
 
   const searchInputRef = React.useRef<HTMLInputElement>(null)
+  const fileInputRef = React.useRef<HTMLInputElement>(null)
+  const [navOpen, setNavOpen] = React.useState(false)
+  const [authOpen, setAuthOpen] = React.useState(false)
+  const [rulesOpen, setRulesOpen] = React.useState(false)
+  const [newChat, setNewChat] = React.useState(0)
+  const [threadRequest, setThreadRequest] = React.useState<{ id: string } | null>(null)
+  const [recent, setRecent] = React.useState<{ epoch: number; threads: { id: string; title: string }[]; active: string | null } | null>(null)
+  const [mail, setMail] = React.useState<{ epoch: number; mode: BatchEmailMode; jobId: string; ids: string[] } | null>(null)
+  const [upload, setUpload] = React.useState<{ jobId: string; count: number; check?: PrecheckResult; error?: string } | null>(null)
+  const [uploading, setUploading] = React.useState(false)
+  const uploadLock = React.useRef(false)
+  const uploadSelection = React.useRef(0)
+  const hr = role === 'hr_admin'
 
   const [queueActiveCount, setQueueActiveCount] = React.useState(0)
   const [isRecalculating, setIsRecalculating] = React.useState(false)
@@ -59,24 +81,16 @@ export default function App() {
   } | null>(null)
   const [externalCloseSeq, setExternalCloseSeq] = React.useState(0)
 
-  // 同步浅色/暗黑模式类名与浏览器状态栏主题色
+  // 工作区统一使用确认过的浅色主题。
   React.useEffect(() => {
-    const root = document.documentElement
-    root.classList.toggle('dark', darkMode)
-    root.setAttribute('data-theme', darkMode ? 'dark' : 'light')
-
-    const meta = document.getElementById('theme-color-meta')
-    if (meta) {
-      const bgCanvas = getComputedStyle(root).getPropertyValue('--bg-canvas').trim()
-      if (bgCanvas) {
-        meta.setAttribute('content', bgCanvas)
-      }
-    }
-  }, [darkMode])
+    document.documentElement.classList.remove('dark')
+    document.documentElement.setAttribute('data-theme', 'light')
+    document.getElementById('theme-color-meta')?.setAttribute('content', '#ffffff')
+  }, [])
 
   // 1. 拉取岗位列表
   const jobsQuery = useQuery({
-    queryKey: ['jobs'],
+    queryKey: ['jobs', role, viewEpoch],
     queryFn: ({ signal }) => fetchJobs({ signal, roleMode: role, viewEpoch }),
   })
 
@@ -158,7 +172,7 @@ export default function App() {
     role,
     drawerOpen: Boolean(activeCandidateId),
     islandOpen,
-    dialogOpen: jobCreateDialogOpen || copilotOpen,
+    dialogOpen: jobCreateDialogOpen || Boolean(upload || authOpen || rulesOpen || mail),
     evidenceIndices,
     activeEvidenceIndex: activeEvidenceIndex ?? 0,
     onFocusSearch: () => {
@@ -221,14 +235,10 @@ export default function App() {
     }
   }
 
-  const refreshFeedAndDetail = () => {
-    void queryClient.invalidateQueries({ queryKey: ['candidateFeed', selectedJobId] })
-    if (activeCandidateId) {
-      void queryClient.invalidateQueries({
-        queryKey: ['candidateDetail', activeCandidateId],
-      })
-    }
-  }
+  const refreshFeedAndDetail = React.useCallback(() => {
+    void queryClient.invalidateQueries({ queryKey: ['candidateFeed'] })
+    void queryClient.invalidateQueries({ queryKey: ['candidateDetail'] })
+  }, [queryClient])
 
   const feedIsLoading =
     jobsQuery.isLoading || (Boolean(selectedJobId) && feedQuery.isLoading)
@@ -238,60 +248,125 @@ export default function App() {
     (feedQuery.error as Error | undefined)?.message ??
     null
 
+  const updateRecent = React.useCallback((threads: { id: string; title: string }[], active: string | null) => {
+    setRecent({ epoch: viewEpoch, threads, active })
+  }, [viewEpoch])
+
+  React.useEffect(() => {
+    if (!batchEmailDraftRequest || !hr || !selectedJobId) return
+    setMail({ epoch: viewEpoch, mode: batchEmailDraftRequest.mode, jobId: selectedJobId, ids: batchEmailDraftRequest.candidateIds })
+    clearBatchEmailDraftRequest()
+  }, [batchEmailDraftRequest, hr, selectedJobId, viewEpoch, clearBatchEmailDraftRequest])
+
+  React.useLayoutEffect(() => {
+    if (!hr) { uploadSelection.current++; setUpload(null); setMail(null); setRulesOpen(false) }
+  }, [viewEpoch, hr])
+
+  /** 离开当前区域前保护候选人校准草稿。 */
+  function navigate(view: WorkspaceView, jobId?: string) {
+    if (overrideDirty) { showToast('请先保存或放弃当前校准草稿。'); return false }
+    if (jobId && activeJobId !== jobId) setActiveJobId(jobId)
+    setActiveWorkspaceView(view)
+    setNavOpen(false)
+    window.scrollTo(0, 0)
+    return true
+  }
+
+  /** 校验批量文件并展示目标岗位，确认前保持文件本地。 */
+  async function stageFiles(files: File[], jobId: string | null) {
+    if (!files.length || uploadLock.current) return
+    if (!jobs.length) return showToast('请先选择或新建一个招聘岗位。')
+    if (overrideDirty) return showToast('请先保存或放弃当前校准草稿。')
+    const selection = ++uploadSelection.current
+    setUpload({ count: files.length, jobId: jobId ?? selectedJobId ?? jobs[0].id })
+    try {
+      const check = await precheckResumeBatch(files)
+      if (uploadSelection.current === selection) setUpload((current) => current && { ...current, check })
+    } catch (error) {
+      if (uploadSelection.current === selection) setUpload((current) => current && { ...current, error: error instanceof Error ? error.message : '无法读取所选文件。' })
+    }
+  }
+
+  /** 经 HR 认证后把已校验文件提交到正式批次。 */
+  async function submitUpload() {
+    if (!hr) { setAuthOpen(true); return }
+    if (!upload?.check?.validFiles.length || uploadLock.current) return
+    const body = new FormData()
+    for (const { file } of upload.check.validFiles) body.append('files', file, file.name)
+    uploadLock.current = true
+    setUploading(true)
+    try {
+      const result = await uploadResumeBatch(upload.jobId, body, { roleMode: role, viewEpoch })
+      addBatchId(result.batchId)
+      if (useWorkbenchStore.getState().viewEpoch !== viewEpoch) return
+      setUpload(null)
+      setActiveJobId(upload.jobId)
+      navigate('queue')
+      showToast('已提交 ' + upload.check.validFiles.length + ' 份简历。')
+    } catch (error) {
+      if (useWorkbenchStore.getState().viewEpoch === viewEpoch) setUpload((current) => current && { ...current, error: error instanceof Error ? error.message : '简历提交失败。' })
+    } finally { uploadLock.current = false; setUploading(false) }
+  }
+
+  const menu = [
+    { view: 'agent', title: '招聘智能体', icon: MessageSquare },
+    { view: 'screening', title: '岗位与候选人', icon: FileText },
+    { view: 'pipeline', title: '招聘进度', icon: Columns2 },
+    ...(hr ? [{ view: 'talent_pool', title: '人才库', icon: Archive }, { view: 'offers', title: '发件箱', icon: Inbox }] as const : []),
+    { view: 'governance', title: '安全与评测', icon: Shield },
+  ] as const
+  const sectionName = activeWorkspaceView === 'queue' ? '上传队列' : activeWorkspaceView === 'offers' && offerCenterTab === 'offers' ? 'Offer 审批' : menu.find((item) => item.view === activeWorkspaceView)?.title ?? '招聘智能体'
+  const recentThreads = recent?.epoch === viewEpoch ? recent.threads.slice(0, 5) : []
+
   return (
-    <div className="apple-workbench-canvas flex h-screen w-screen flex-col overflow-hidden text-ink-primary">
-      {/* 顶部单行悬浮毛玻璃导航壳体 */}
-      <TopGlassBar queueActiveCount={queueActiveCount} />
-
-      {/* 主工作区：4 大一级视图按需渲染 */}
-      <div className="flex min-h-0 flex-1 overflow-hidden">
-        {activeWorkspaceView === 'screening' && (
-          <>
-            <JdWeightSidebar
-              jobs={jobs}
-              activeJob={activeJob}
-              hasAnyOverrides={hasAnyOverrides}
-              isRecalculating={isRecalculating}
-              onSelectJob={(id) => setActiveJobId(id)}
-              onRecalculate={handleRecalculateWeights}
-            />
-            <CandidateFeed
-              activeJob={activeJob}
-              funnel={funnel}
-              candidates={candidates}
-              quarantined={quarantined}
-              isLoading={feedIsLoading}
-              isFetching={feedQuery.isFetching || jobsQuery.isFetching}
-              isError={feedIsError}
-              errorMessage={feedErrorMessage}
-              searchInputRef={searchInputRef}
-              onRetryFeed={() => {
-                void jobsQuery.refetch()
-                if (selectedJobId) {
-                  void feedQuery.refetch()
-                }
-              }}
-              onRefreshFeed={refreshFeedAndDetail}
-            />
-          </>
-        )}
-
-        {activeWorkspaceView === 'talent_pool' && role === 'hr_admin' && (
-          <TalentPoolView jobs={jobs} onRevived={() => refreshFeedAndDetail()} />
-        )}
-
-        {activeWorkspaceView === 'offers' && role === 'hr_admin' && (
-          <OfferAndOutboxView onOfferChanged={refreshFeedAndDetail} />
-        )}
-
-        {activeWorkspaceView === 'governance' && <GovernanceAndEvalView />}
+    <div className="hj">
+      <a className="skip" href="#hj-main">跳至工作区</a>
+      <button type="button" className="border-0" id="nav-shade" aria-label="关闭导航" hidden={!navOpen} onClick={() => setNavOpen(false)} />
+      <aside id="hj-rail" className={navOpen ? 'rail open' : 'rail'} aria-label="工作区导航">
+        <div className="brand"><span className="brand-mark" aria-hidden />HireJudge</div>
+        <div className="rail-scroll">
+          <button className="nav-button new" onClick={() => { if (navigate('agent')) { setThreadRequest(null); setNewChat((count) => count + 1) } }}>新建会话 <Plus className="icon" aria-hidden /></button>
+          <nav className="rail-group" aria-label="招聘菜单"><span className="rail-label">工作区</span>{menu.map(({ view, title, icon: Icon }) => <button className="nav-button" key={view} aria-current={activeWorkspaceView === view ? 'page' : undefined} onClick={() => { if (navigate(view) && view === 'offers') setOfferCenterTab('outbox') }}><Icon className="icon" aria-hidden /><span className="label">{title}</span></button>)}</nav>
+          <div className="rail-group"><div className="rail-job-heading"><span className="rail-label">岗位</span>{hr && <button className="link" aria-label="新建岗位" onClick={() => setJobCreateDialogOpen(true)}><Plus size={16} aria-hidden /></button>}</div>
+            {jobs.length ? jobs.map((job, index) => <button className="nav-button" key={job.id} aria-current={activeWorkspaceView === 'screening' && activeJob?.id === job.id ? 'true' : undefined} onClick={() => navigate(activeWorkspaceView === 'pipeline' ? 'pipeline' : 'screening', job.id)}><span className={'job-dot ' + (index % 3 === 1 ? 'design' : index % 3 === 2 ? 'product' : '')} aria-hidden /><span className="label">{job.title}</span></button>) : <p className="rail-label">{jobsQuery.isLoading ? '正在加载…' : jobsQuery.isError ? <button className="link" onClick={() => void jobsQuery.refetch()}>岗位加载失败 · 重试</button> : '暂无岗位'}</p>}
+          </div>
+          <div className="rail-group"><span className="rail-label">近期会话</span>{recentThreads.length ? recentThreads.map((thread) => <button className="nav-button recent" key={thread.id} aria-current={activeWorkspaceView === 'agent' && recent?.active === thread.id ? 'true' : undefined} onClick={() => { if (navigate('agent')) setThreadRequest({ id: thread.id }) }}><MessageSquare className="icon" aria-hidden /><span className="label">{thread.title}</span></button>) : <p className="rail-label">会话开始后显示</p>}</div>
+        </div>
+        <div className="rail-foot"><button className="nav-button" aria-current={activeWorkspaceView === 'queue' ? 'page' : undefined} onClick={() => navigate('queue')}><Clock className="icon" aria-hidden /><span className="label">上传队列</span>{queueActiveCount > 0 && <span className="end">{queueActiveCount} 项待处理</span>}</button></div>
+      </aside>
+      <div className="workspace">
+        <header className="top"><div className="breadcrumb"><button className="square nav-toggle" aria-label="切换导航" aria-controls="hj-rail" aria-expanded={navOpen} onClick={() => setNavOpen(!navOpen)}><Menu className="icon" aria-hidden /></button><span className="prefix">工作台</span><span className="slash" aria-hidden>/</span><span className="current">{sectionName}</span></div><button className="role-button" onClick={() => setAuthOpen(true)}><span className={hr ? 'role-dot admin' : 'role-dot'} aria-hidden />{hr ? 'HR 管理员' : '面试官盲筛'}<span aria-hidden>⌄</span></button></header>
+        <main id="hj-main" tabIndex={-1}>
+          <CopilotPanel key={viewEpoch} visible={activeWorkspaceView === 'agent'} jobs={jobs} activeCandidateCode={detailQuery.data?.maskedName ?? null} newChat={newChat} requestedThread={threadRequest} onThreads={updateRecent} onUpload={(files, id) => void stageFiles(files, id)} onOfferAction={() => { if (navigate('offers')) setOfferCenterTab('offers') }} />
+          {(activeWorkspaceView === 'screening' || activeWorkspaceView === 'pipeline') && <CandidateWorkspace key={selectedJobId + '-' + viewEpoch} searchInputRef={searchInputRef} pipeline={activeWorkspaceView === 'pipeline'} job={activeJob} people={candidates} funnel={funnel} quarantined={quarantined} loading={feedIsLoading} error={feedIsError ? feedErrorMessage ?? '候选人加载失败。' : null} onRetry={() => { void jobsQuery.refetch(); if (selectedJobId) void feedQuery.refetch() }} onUpload={() => fileInputRef.current?.click()} onRules={() => setRulesOpen(true)} onEmail={(mode, people) => { if (selectedJobId) setMail({ epoch: viewEpoch, mode, jobId: selectedJobId, ids: people.map((person) => person.id) }) }} />}
+          <section className="page queue-page" hidden={activeWorkspaceView !== 'queue'}>
+            <header className="page-head"><div><p className="kicker">工作台</p><h1>上传队列</h1><p>查看每份简历的解析、脱敏和评分进度。</p></div>{hr && <button className="button primary" onClick={() => fileInputRef.current?.click()}>上传简历</button>}</header>
+            <QueueIsland embedded onBatchUpdated={refreshFeedAndDetail} onActiveCountChange={setQueueActiveCount} />
+          </section>
+          {activeWorkspaceView === 'talent_pool' && hr && <section className="page"><header className="page-head"><h1>人才库</h1></header><div className="business-view"><TalentPoolView jobs={jobs} onRevived={refreshFeedAndDetail} /></div></section>}
+          {activeWorkspaceView === 'offers' && hr && <section className="page"><header className="page-head"><h1>{sectionName}</h1></header><div className="business-view"><OfferAndOutboxView onOfferChanged={refreshFeedAndDetail} /></div></section>}
+          {activeWorkspaceView === 'governance' && <section className="page"><header className="page-head"><h1>安全与评测</h1></header><div className="business-view"><GovernanceAndEvalView /></div></section>}
+        </main>
       </div>
 
-      {/* 灵动队列浮层 */}
-      <QueueIsland
-        onBatchUpdated={refreshFeedAndDetail}
-        onActiveCountChange={setQueueActiveCount}
-      />
+      <input type="file" ref={fileInputRef} hidden multiple accept=".pdf,.docx,.txt" onChange={(event) => { const files = Array.from(event.target.files ?? []); event.target.value = ''; void stageFiles(files, selectedJobId) }} />
+      <Dialog open={Boolean(upload && !authOpen)} onOpenChange={(open) => { if (!open && !uploading) { uploadSelection.current++; setUpload(null) } }}>
+        <DialogContent><DialogHeader><DialogTitle>批量筛选简历</DialogTitle><DialogDescription>确认目标岗位后提交简历。</DialogDescription></DialogHeader>
+          {upload && <form className="grid gap-3" onSubmit={(event) => { event.preventDefault(); void submitUpload() }}>
+            <label className="grid gap-1 text-sm">目标岗位<select className="apple-input p-2" value={upload.jobId} disabled={uploading} onChange={(event) => setUpload({ ...upload, jobId: event.target.value })}>{jobs.map((job) => <option key={job.id} value={job.id}>{job.title}</option>)}</select></label>
+            <p role="status">{upload.check ? '已选 ' + upload.check.validFiles.length + ' 份有效简历。' : upload.error ? '' : '正在预检 ' + upload.count + ' 份简历…'}</p>
+            {upload.check && <ul className="max-h-52 overflow-auto rounded-md border border-border-subtle text-sm">{upload.check.validFiles.map(({ file, sha256 }, index) => <li className="break-all border-b border-border-subtle px-3 py-2 last:border-b-0" key={sha256 || index}>{hr ? file.name : '简历 ' + (index + 1)}</li>)}</ul>}
+            {upload.check && upload.check.rejectedReasons.length > 0 && <div role="status" className="text-xs text-warning-fg">{hr ? <ul className="max-h-24 overflow-auto">{upload.check.rejectedReasons.map((reason, index) => <li key={index}>{reason}</li>)}</ul> : '部分文件未通过格式、大小或重复检查。'}</div>}
+            {upload.error && <p role="alert" className="text-danger-fg">{upload.error}</p>}
+            <button type="submit" className="rounded-md bg-[#1558a7] px-4 py-2 text-white disabled:opacity-50" disabled={!upload.check?.validFiles.length || uploading}>{uploading ? '正在提交…' : hr ? '开始筛选' : '登录 HR 后继续'}</button>
+          </form>}
+        </DialogContent>
+      </Dialog>
+      <Dialog open={authOpen} onOpenChange={setAuthOpen}><DialogContent><DialogHeader><DialogTitle>切换视角</DialogTitle></DialogHeader>
+        {hr ? <button className="rounded-md border border-border-subtle p-3 text-left" onClick={() => { if (overrideDirty) return showToast('请先保存或放弃当前校准草稿。'); switchToBlindMode(queryClient); setAuthOpen(false); setThreadRequest(null) }}>切换至面试官盲筛</button> : <AdminLoginPopoverBody onCancel={() => setAuthOpen(false)} onSuccess={() => setAuthOpen(false)} />}
+      </DialogContent></Dialog>
+      <Dialog open={rulesOpen} onOpenChange={setRulesOpen}><DialogContent className="max-w-[min(94vw,600px)]"><DialogHeader><DialogTitle>岗位筛选规则</DialogTitle></DialogHeader><div className="max-h-[72dvh] overflow-auto"><JdWeightSidebar embedded jobs={jobs} activeJob={activeJob} hasAnyOverrides={hasAnyOverrides} isRecalculating={isRecalculating} onSelectJob={setActiveJobId} onRecalculate={handleRecalculateWeights} /></div></DialogContent></Dialog>
+      {mail?.epoch === viewEpoch && hr && <BatchEmailDialog open mode={mail.mode} jobId={mail.jobId} jobTitle={activeJob?.title ?? ''} selectedCandidates={mail.jobId === selectedJobId ? candidates.filter((person) => mail.ids.includes(person.id)) : []} onOpenChange={(open) => { if (!open) setMail(null) }} onCompleted={refreshFeedAndDetail} />}
 
       {/* 双栏证据核验抽屉 */}
       <VerifyDrawer
@@ -310,12 +385,6 @@ export default function App() {
 
       {/* 聚焦弹窗：新建岗位与 JD 智能解析 */}
       <JobCreateDialog />
-
-      {/* AI 招聘智能体问答副驾驶毛玻璃侧栏 */}
-      <CopilotPanel
-        activeJob={activeJob}
-        activeCandidateCode={detailQuery.data?.maskedName ?? null}
-      />
 
       {/* Apple 极简悬浮 Toast 胶囊 */}
       {toastMessage && (

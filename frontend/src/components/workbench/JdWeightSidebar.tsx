@@ -16,6 +16,7 @@ import { useWorkbenchStore } from '@/stores/workbench-store'
 import { cn } from '@/lib/utils'
 
 interface JdWeightSidebarProps {
+  embedded?: boolean
   jobs: JobProfile[]
   activeJob: JobProfile | null
   hasAnyOverrides: boolean
@@ -26,6 +27,7 @@ interface JdWeightSidebarProps {
 
 /** Apple macOS 毛玻璃侧栏：岗位切换、JD 核心能力胶囊、四维权重滑块与硬门槛红线 */
 export function JdWeightSidebar({
+  embedded = false,
   jobs,
   activeJob,
   hasAnyOverrides,
@@ -91,7 +93,7 @@ export function JdWeightSidebar({
 
   return (
     <>
-      {jdDrawerMobileOpen && (
+      {!embedded && jdDrawerMobileOpen && (
         <div
           className="fixed inset-0 z-30 backdrop-blur-[4px] xl:hidden"
           style={{ backgroundColor: 'var(--overlay-scrim)' }}
@@ -102,7 +104,7 @@ export function JdWeightSidebar({
 
       <aside
         aria-label="岗位 JD 语义与权重联动侧栏"
-        className={cn(
+        className={embedded ? 'flex w-full flex-col gap-4' : cn(
           'glass-chrome flex w-[284px] shrink-0 flex-col gap-4 overflow-y-auto overscroll-contain border-r p-4 transition-all duration-200',
           sidebarCollapsed ? 'xl:hidden' : 'xl:flex',
           'max-xl:hidden',
@@ -128,7 +130,7 @@ export function JdWeightSidebar({
                   <span>新建</span>
                 </button>
               )}
-              {jdDrawerMobileOpen && (
+              {!embedded && jdDrawerMobileOpen && (
                 <button
                   type="button"
                   onClick={() => setJdDrawerMobileOpen(false)}

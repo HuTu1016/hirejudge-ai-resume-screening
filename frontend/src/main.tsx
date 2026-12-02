@@ -4,8 +4,8 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import './index.css'
 
-// 同一前端双入口：`/workbench` 为招聘工作台，`/` 为纯代码 3D 官网
-const isWorkbench = window.location.pathname.startsWith('/workbench')
+// 默认进入正式招聘工作区，产品展示页仍可通过 /landing 打开。
+const isWorkbench = !window.location.pathname.startsWith('/landing')
 const RootPage = isWorkbench
   ? lazy(() => import('./App'))
   : lazy(() => import('./components/landing/StoryHudAndLanding'))
