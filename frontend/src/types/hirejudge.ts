@@ -9,6 +9,22 @@ export type StatusBadgeKind =
   | 'prompt_injection'
   | 'knockout_failed'
 
+export type PipelineStage =
+  | 'screened'
+  | 'interview_invited'
+  | 'interview_passed'
+  | 'interview_rejected'
+  | 'offer_approval'
+  | 'offer_ready'
+  | 'offer_sent'
+
+export type InterviewQuestionDimension =
+  | 'core_skill'
+  | 'project_deep_dive'
+  | 'architecture_boundary'
+  | 'quantified_impact'
+  | 'gap_and_risk'
+
 export interface DimensionWeights {
   skill: number
   project: number
@@ -39,6 +55,8 @@ export interface CandidateSummary {
   hasPromptInjection: boolean
   knockoutFailed: boolean
   modelMode: '1M' | '3M'
+  pipelineStage?: PipelineStage
+  hasInterviewQuestions?: boolean
 }
 
 export interface FunnelStats {
@@ -57,7 +75,37 @@ export interface EvidenceQuote {
   crossPageFallback?: boolean
 }
 
+export interface InterviewQuestionItem {
+  id: string
+  priority: 'P0' | 'P1'
+  dimension: InterviewQuestionDimension
+  dimensionLabel: string
+  question: string
+  targetEvidence: string
+  followUps: string[]
+  evaluationRubric: string
+}
+
+export interface InterviewFeedbackRecord {
+  decision: 'pass' | 'reject'
+  score: number
+  interviewerName: string
+  summary: string
+  recordedAt: string
+}
+
+export interface InterviewScheduleInfo {
+  provider: string
+  meetingCode: string
+  joinUrl: string
+  passcode: string
+  scheduledAt: string
+  durationMinutes: number
+  interviewerName: string
+}
+
 export interface CandidateDetail extends CandidateSummary {
+  version: number
   educationPlaintext: string
   dimensionScores: DimensionWeights
   recommendReasons: Array<{ index: number; text: string; evidenceIndex: number; clearedByVerification?: boolean }>
@@ -70,6 +118,10 @@ export interface CandidateDetail extends CandidateSummary {
   }>
   modelDisagreements?: Array<{ model: string; score: number }>
   payloadSanitizedDiff?: string
+  interviewQuestions?: InterviewQuestionItem[]
+  interviewFeedback?: InterviewFeedbackRecord | null
+  interviewSchedule?: InterviewScheduleInfo | null
+  sentEmailTypes?: string[]
 }
 
 export interface UnmaskedPiiPayload {
@@ -211,3 +263,149 @@ export interface SystemHealthSnapshot {
     allFreeQuotaExhausted: boolean
   }
 }
+
+export interface BatchEmailItemResult {
+  candidateId: string
+  candidateCode: string
+  recipientMasked: string
+  status: 'sent' | 'simulated_sent' | 'skipped_duplicate' | 'skipped_no_email' | 'failed'
+  outboxId: string | null
+  message: string
+}
+
+export interface BatchEmailSendResponse {
+  deliveryMode: 'smtp_qq' | 'simulated'
+  totalRequested: number
+  sentCount: number
+  skippedCount: number
+  failedCount: number
+  results: BatchEmailItemResult[]
+}
+
+export interface EmailOutboxItem {
+  id: string
+  jobId: string
+  resumeId: string | null
+  candidateCode: string | null
+  emailType:
+    | 'interview_invite'
+    | 'screening_reject'
+    | 'interview_pass'
+    | 'interview_reject'
+    | 'offer_letter'
+    | 'approval_remind'
+  recipientMasked: string
+  subject: string
+  bodyHtml: string
+  meetingInfo?: Record<string, unknown> | null
+  attachmentName: string | null
+  deliveryMode: 'smtp_qq' | 'simulated'
+  status: 'sent' | 'simulated_sent' | 'failed'
+  errorMessage: string | null
+  operatorUsername: string
+  createdAt: string
+}
+
+export interface TalentPoolItem {
+  id: string
+  resumeId: string
+  sourceJobId: string
+  sourceJobTitle: string
+  candidateCode: string
+  schoolPlaintext: string
+  matchedSkills: string[]
+  aiSummary: string
+  lastScore: number
+  eliminatedStage: 'screening' | 'interview' | 'manual'
+  eliminationReason: string
+  tags: string[]
+  status: 'active' | 'revived'
+  revivedToJobId: string | null
+  createdAt: string
+}
+
+export interface TalentPoolRecommendItem extends TalentPoolItem {
+  similarityScore: number
+  recommendReason: string
+}
+
+export interface OfferApprovalStepItem {
+  id: string
+  stepOrder: number
+  approverRole: string
+  approverName: string
+  approverEmailMasked: string
+  status: 'waiting' | 'pending' | 'approved' | 'rejected'
+  comment: string
+  actedAt: string | null
+}
+
+export interface OfferRecordItem {
+  id: string
+  offerNumber: string
+  jobId: string
+  resumeId: string
+  candidateCode: string
+  jobTitle: string
+  department: string
+  jobLevel: string
+  baseSalaryMonthly: number
+  bonusMonths: number
+  annualPackageEstimate: number
+  probationMonths: number
+  probationSalaryRatio: number
+  expectedOnboardDate: string
+  workLocation: string
+  remarks: string
+  status: 'pending_approval' | 'approved' | 'rejected' | 'sent'
+  hasDocx: boolean
+  renderedHtml: string
+  remindCount: number
+  lastRemindedAt: string | null
+  approvalSteps: OfferApprovalStepItem[]
+  createdAt: string
+}
+
+export interface OfferSendEmailResponse {
+  offerId: string
+  offerNumber: string
+  recipientMasked: string
+  deliveryMode: 'smtp_qq' | 'simulated'
+  status: 'sent' | 'simulated_sent' | 'failed'
+  attachmentName: string
+  outboxId: string | null
+  message: string
+}
+
+export interface CopilotToolTraceItem {
+  tool: string
+  label: string
+  status: string
+  summary: string
+}
+
+export interface CopilotCitationItem {
+  tag: string
+  index: number
+  candidateId: string
+  candidateCode: string
+  section: string
+  quote: string
+}
+
+export interface CopilotActionCard {
+  cardType: 'open_batch_email_dialog' | 'open_offer_center' | 'open_talent_pool'
+  title: string
+  description: string
+  buttonLabel: string
+  payload: Record<string, unknown>
+}
+
+export interface CopilotDoneMeta {
+  sessionId: string
+  modelSlot: string | null
+  degraded: boolean
+  latencyMs: number
+  intent: string
+}
+

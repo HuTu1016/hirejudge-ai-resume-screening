@@ -1,149 +1,231 @@
 /* ======================================================================
-   DESIGN.md Tier 2 Semantic Variables（Light + Dark，组件零硬编码）
+   HireJudge Apple HIG / Liquid Glass Design Tokens 2.0
+   遵循 Modern Web Guidance：
+   - 混色统一使用 in oklab（规避 Chromium 低彩度 oklch 偏粉红 Bug）
+   - 毛玻璃严格用于悬浮操控层，内容阅读层保持高对比纸面底色
+   - 完整支持亮/暗主题、prefers-contrast: more 与 forced-colors: active
    ====================================================================== */
 :root {
   color-scheme: light;
 
-  --bg-canvas: #f8fafc;
+  /* 1. 画布与内容纸面层（高对比可读） */
+  --bg-canvas: #f5f5f7;
   --bg-surface: #ffffff;
-  --bg-surface-hover: #f8fafc;
-  --bg-surface-active: #f1f5f9;
+  --bg-surface-hover: #fafafa;
+  --bg-surface-active: #f0f0f5;
   --bg-elevated: #ffffff;
-  --bg-elevated-muted: #f1f5f9;
-  --border-subtle: #e2e8f0;
-  --border-control: #7b8b9e;
-  --border-control-hover: #475569;
-  --border-focus: #2563eb;
-  --overlay-scrim: rgba(15, 23, 42, 0.28);
+  --bg-elevated-muted: #ececf1;
 
-  --text-primary: #0f172a;
-  --text-secondary: #475569;
-  --text-muted: #64748b;
-  --text-disabled: #475569;
+  /* 2. 悬浮毛玻璃材质层（Chrome Only） */
+  --glass-bg: color-mix(in oklab, #ffffff 74%, transparent);
+  --glass-bg-strong: color-mix(in oklab, #ffffff 88%, transparent);
+  --glass-bg-subtle: color-mix(in oklab, #ffffff 54%, transparent);
+  --glass-border: color-mix(in oklab, #ffffff 68%, rgba(15, 23, 42, 0.1));
+  --glass-hairline: rgba(0, 0, 0, 0.075);
+  --glass-specular: rgba(255, 255, 255, 0.94);
+  --glass-blur: blur(24px) saturate(180%);
+
+  /* 3. 柔和克制的环境光基底（零赛博霓虹） */
+  --ambient-glow-1: rgba(0, 113, 227, 0.055);
+  --ambient-glow-2: rgba(120, 130, 155, 0.05);
+
+  /* 4. 发丝线与控件边界 */
+  --border-subtle: rgba(0, 0, 0, 0.07);
+  --border-control: rgba(0, 0, 0, 0.16);
+  --border-control-hover: rgba(0, 0, 0, 0.28);
+  --border-focus: #0071e3;
+  --overlay-scrim: rgba(15, 23, 42, 0.24);
+
+  /* 5. Apple 系统墨色层级（WCAG AA >= 4.5:1） */
+  --text-primary: #1d1d1f;
+  --text-secondary: #4a4a4f;
+  --text-muted: #6e6e73;
+  --text-disabled: #8e8e93;
   --text-on-accent: #ffffff;
 
-  --accent-primary: #2563eb;
-  --accent-primary-hover: #1d4ed8;
-  --accent-primary-active: #1e40af;
-  --accent-primary-soft: #eff6ff;
+  /* 6. Apple System Blue 主色 */
+  --accent-primary: #0071e3;
+  --accent-primary-hover: #0077ed;
+  --accent-primary-active: #005bb5;
+  --accent-primary-soft: color-mix(in oklab, #0071e3 10%, #ffffff);
 
-  --calibrated-bg: #eff6ff;
-  --calibrated-fg: #1d4ed8;
-  --calibrated-border: #bfdbfe;
+  /* 7. 业务语义双通道色板 */
+  --calibrated-bg: color-mix(in oklab, #0071e3 10%, #ffffff);
+  --calibrated-fg: #0058b0;
+  --calibrated-border: color-mix(in oklab, #0071e3 24%, #ffffff);
 
-  --blind-bg: #f1f5f9;
-  --blind-fg: #334155;
-  --blind-border: #cbd5e1;
-  --admin-bg: #fffbeb;
-  --admin-fg: #92400e;
-  --admin-border: #fde68a;
+  --blind-bg: #eef0f4;
+  --blind-fg: #3a3a3f;
+  --blind-border: rgba(0, 0, 0, 0.1);
 
-  --success-bg: #dcfce7;
-  --success-bg-hover: #bbf7d0;
-  --success-fg: #166534;
-  --success-border: #bbf7d0;
-  --success-solid: #16a34a;
+  --admin-bg: #fff5e3;
+  --admin-fg: #8c4f00;
+  --admin-border: #f4d6a2;
 
-  --warning-bg: #fef3c7;
-  --warning-bg-hover: #fde68a;
-  --warning-fg: #92400e;
-  --warning-border: #fde68a;
-  --warning-solid: #d97706;
+  --success-bg: #eaf7ee;
+  --success-bg-hover: #dcf2e3;
+  --success-fg: #17692c;
+  --success-border: #bce5c8;
+  --success-solid: #248a3d;
 
-  --danger-bg: #fee2e2;
-  --danger-bg-hover: #fecaca;
-  --danger-fg: #991b1b;
-  --danger-border: #fecaca;
-  --danger-solid: #dc2626;
-  --danger-solid-hover: #b91c1c;
+  --warning-bg: #fff6e5;
+  --warning-bg-hover: #ffebc7;
+  --warning-fg: #8a5000;
+  --warning-border: #f3d7a4;
+  --warning-solid: #c97b00;
 
-  --evidence-idle-bg: #f8fafc;
-  --evidence-idle-border: #cbd5e1;
-  --evidence-active-bg: #eff6ff;
-  --evidence-active-pulse: #dbeafe;
-  --evidence-active-border: #2563eb;
+  --danger-bg: #ffedf0;
+  --danger-bg-hover: #ffdce1;
+  --danger-fg: #a60a1e;
+  --danger-border: #f5bfc7;
+  --danger-solid: #d70015;
+  --danger-solid-hover: #b50012;
 
-  --font-sans: "IBM Plex Sans", "Noto Sans SC", "PingFang SC", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
-  --font-mono: "JetBrains Mono", "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --evidence-idle-bg: #f8f8fa;
+  --evidence-idle-border: rgba(0, 0, 0, 0.08);
+  --evidence-active-bg: color-mix(in oklab, #0071e3 9%, #ffffff);
+  --evidence-active-pulse: color-mix(in oklab, #0071e3 18%, #ffffff);
+  --evidence-active-border: #0071e3;
 
-  --radius-card: 8px;
-  --radius-control: 6px;
-  --radius-badge: 4px;
+  /* 8. 滚动条语义色 */
+  --scrollbar-thumb: rgba(0, 0, 0, 0.18);
+  --scrollbar-thumb-hover: rgba(0, 0, 0, 0.34);
+  --scrollbar-track: transparent;
 
-  --shadow-card: 0 1px 2px 0 rgba(15, 23, 42, 0.04);
-  --shadow-drawer: -12px 0 32px -4px rgba(15, 23, 42, 0.12);
-  --shadow-floating: 0 10px 24px -6px rgba(15, 23, 42, 0.08), 0 4px 10px -4px rgba(15, 23, 42, 0.04);
-  --shadow-dialog: 0 20px 38px -12px rgba(15, 23, 42, 0.14);
+  /* 9. Apple 系统字体栈 */
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", "Microsoft YaHei", system-ui, sans-serif;
+  --font-mono: "SF Mono", ui-monospace, "JetBrains Mono", Menlo, Monaco, Consolas, monospace;
 
-  --drawer-max-width: 92vw;
-  --drawer-b-width: clamp(1080px, 80vw, 1380px);
+  /* 10. 连续圆角与柔和景深阴影 */
+  --radius-card: 16px;
+  --radius-control: 10px;
+  --radius-badge: 9999px;
+
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.035), 0 4px 16px -6px rgba(0, 0, 0, 0.05);
+  --shadow-glass: inset 0 1px 0 var(--glass-specular), 0 10px 32px -10px rgba(0, 0, 0, 0.09), 0 2px 8px rgba(0, 0, 0, 0.035);
+  --shadow-drawer: -20px 0 56px -14px rgba(0, 0, 0, 0.15), -1px 0 0 rgba(0, 0, 0, 0.06);
+  --shadow-floating: inset 0 1px 0 var(--glass-specular), 0 16px 40px -10px rgba(0, 0, 0, 0.14), 0 4px 12px rgba(0, 0, 0, 0.05);
+  --shadow-dialog: inset 0 1px 0 var(--glass-specular), 0 28px 64px -16px rgba(0, 0, 0, 0.22), 0 4px 14px rgba(0, 0, 0, 0.06);
+
+  /* 11. 物理弹簧动效曲线 */
+  --ease-apple: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-spring: linear(
+    0, 0.012, 0.047 2.2%, 0.188 4.9%, 0.562 11.1%, 0.858 16.5%,
+    0.988 20.3%, 1.041 23.6%, 1.055 26.8%, 1.045 31.1%, 1.012 39.2%,
+    0.996 47.4%, 0.997 56.8%, 1.001 72%, 1
+  );
+
+  --drawer-max-width: 94vw;
+  --drawer-b-width: clamp(1040px, 82vw, 1400px);
+
+  accent-color: var(--accent-primary);
 }
 
 .dark,
 [data-theme="dark"] {
   color-scheme: dark;
 
-  --bg-canvas: #020617;
-  --bg-surface: #0f172a;
-  --bg-surface-hover: #1e293b;
-  --bg-surface-active: #334155;
-  --bg-elevated: #0f172a;
-  --bg-elevated-muted: #1e293b;
-  --border-subtle: #1e293b;
-  --border-control: #64748b;
-  --border-control-hover: #94a3b8;
-  --border-focus: #60a5fa;
-  --overlay-scrim: rgba(2, 6, 23, 0.72);
+  --bg-canvas: #0b0c0f;
+  --bg-surface: #16171d;
+  --bg-surface-hover: #1d1f27;
+  --bg-surface-active: #272a35;
+  --bg-elevated: #1c1e26;
+  --bg-elevated-muted: #242731;
 
-  --text-primary: #f8fafc;
-  --text-secondary: #cbd5e1;
-  --text-muted: #94a3b8;
-  --text-disabled: #94a3b8;
+  --glass-bg: color-mix(in oklab, #1c1e26 70%, transparent);
+  --glass-bg-strong: color-mix(in oklab, #1c1e26 86%, transparent);
+  --glass-bg-subtle: color-mix(in oklab, #1c1e26 50%, transparent);
+  --glass-border: rgba(255, 255, 255, 0.12);
+  --glass-hairline: rgba(255, 255, 255, 0.08);
+  --glass-specular: rgba(255, 255, 255, 0.16);
+
+  --ambient-glow-1: rgba(10, 132, 255, 0.09);
+  --ambient-glow-2: rgba(142, 142, 147, 0.06);
+
+  --border-subtle: rgba(255, 255, 255, 0.08);
+  --border-control: rgba(255, 255, 255, 0.18);
+  --border-control-hover: rgba(255, 255, 255, 0.3);
+  --border-focus: #409cff;
+  --overlay-scrim: rgba(0, 0, 0, 0.56);
+
+  --text-primary: #f5f5f7;
+  --text-secondary: #b5b5be;
+  --text-muted: #8e8e98;
+  --text-disabled: #6e6e78;
   --text-on-accent: #ffffff;
 
-  --accent-primary: #2563eb;
-  --accent-primary-hover: #3b82f6;
-  --accent-primary-active: #1d4ed8;
-  --accent-primary-soft: #172554;
+  --accent-primary: #0a84ff;
+  --accent-primary-hover: #409cff;
+  --accent-primary-active: #0071e3;
+  --accent-primary-soft: color-mix(in oklab, #0a84ff 18%, #16171d);
 
-  --calibrated-bg: #172554;
-  --calibrated-fg: #93c5fd;
-  --calibrated-border: #1e40af;
+  --calibrated-bg: color-mix(in oklab, #0a84ff 18%, #16171d);
+  --calibrated-fg: #70b7ff;
+  --calibrated-border: color-mix(in oklab, #0a84ff 34%, #16171d);
 
-  --blind-bg: #1e293b;
-  --blind-fg: #cbd5e1;
-  --blind-border: #334155;
-  --admin-bg: #451a03;
-  --admin-fg: #fde68a;
-  --admin-border: #92400e;
+  --blind-bg: #22242d;
+  --blind-fg: #d1d1d8;
+  --blind-border: rgba(255, 255, 255, 0.12);
 
-  --success-bg: #052e16;
-  --success-bg-hover: #14532d;
-  --success-fg: #86efac;
-  --success-border: #166534;
-  --success-solid: #22c55e;
+  --admin-bg: color-mix(in oklab, #ff9f0a 18%, #16171d);
+  --admin-fg: #ffd073;
+  --admin-border: color-mix(in oklab, #ff9f0a 38%, #16171d);
 
-  --warning-bg: #451a03;
-  --warning-bg-hover: #78350f;
-  --warning-fg: #fde68a;
-  --warning-border: #92400e;
-  --warning-solid: #f59e0b;
+  --success-bg: color-mix(in oklab, #30d158 16%, #16171d);
+  --success-bg-hover: color-mix(in oklab, #30d158 24%, #16171d);
+  --success-fg: #75eb95;
+  --success-border: color-mix(in oklab, #30d158 34%, #16171d);
+  --success-solid: #30d158;
 
-  --danger-bg: #450a0a;
-  --danger-bg-hover: #7f1d1d;
-  --danger-fg: #fca5a5;
-  --danger-border: #991b1b;
-  --danger-solid: #ef4444;
-  --danger-solid-hover: #dc2626;
+  --warning-bg: color-mix(in oklab, #ff9f0a 16%, #16171d);
+  --warning-bg-hover: color-mix(in oklab, #ff9f0a 24%, #16171d);
+  --warning-fg: #ffd073;
+  --warning-border: color-mix(in oklab, #ff9f0a 34%, #16171d);
+  --warning-solid: #ff9f0a;
 
-  --evidence-idle-bg: #1e293b;
-  --evidence-idle-border: #334155;
-  --evidence-active-bg: #1e3a8a;
-  --evidence-active-pulse: #1d4ed8;
-  --evidence-active-border: #60a5fa;
+  --danger-bg: color-mix(in oklab, #ff453a 16%, #16171d);
+  --danger-bg-hover: color-mix(in oklab, #ff453a 24%, #16171d);
+  --danger-fg: #ff8e88;
+  --danger-border: color-mix(in oklab, #ff453a 36%, #16171d);
+  --danger-solid: #ff453a;
+  --danger-solid-hover: #ff6961;
 
-  --shadow-card: 0 1px 3px 0 rgba(2, 6, 23, 0.45), 0 0 0 1px rgba(148, 163, 184, 0.08);
-  --shadow-drawer: -12px 0 32px -4px rgba(2, 6, 23, 0.65), -1px 0 0 0 rgba(148, 163, 184, 0.14);
-  --shadow-floating: 0 12px 28px -6px rgba(2, 6, 23, 0.55), 0 0 0 1px rgba(148, 163, 184, 0.12);
-  --shadow-dialog: 0 24px 48px -12px rgba(2, 6, 23, 0.72), 0 0 0 1px rgba(148, 163, 184, 0.16);
+  --evidence-idle-bg: #1d1f27;
+  --evidence-idle-border: rgba(255, 255, 255, 0.08);
+  --evidence-active-bg: color-mix(in oklab, #0a84ff 18%, #16171d);
+  --evidence-active-pulse: color-mix(in oklab, #0a84ff 32%, #16171d);
+  --evidence-active-border: #409cff;
+
+  --scrollbar-thumb: rgba(255, 255, 255, 0.2);
+  --scrollbar-thumb-hover: rgba(255, 255, 255, 0.36);
+
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.32), 0 0 0 1px rgba(255, 255, 255, 0.05);
+  --shadow-glass: inset 0 1px 0 var(--glass-specular), 0 14px 36px -10px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(255, 255, 255, 0.06);
+  --shadow-drawer: -20px 0 56px -10px rgba(0, 0, 0, 0.7), -1px 0 0 rgba(255, 255, 255, 0.08);
+  --shadow-floating: inset 0 1px 0 var(--glass-specular), 0 18px 44px -10px rgba(0, 0, 0, 0.68), 0 0 0 1px rgba(255, 255, 255, 0.08);
+  --shadow-dialog: inset 0 1px 0 var(--glass-specular), 0 28px 68px -12px rgba(0, 0, 0, 0.78), 0 0 0 1px rgba(255, 255, 255, 0.1);
+}
+
+/* 高对比度偏好增强（WCAG 1.4.11） */
+@media (prefers-contrast: more) {
+  :root {
+    --border-subtle: rgba(0, 0, 0, 0.22);
+    --border-control: rgba(0, 0, 0, 0.45);
+    --text-muted: #4a4a4f;
+  }
+  .dark,
+  [data-theme="dark"] {
+    --border-subtle: rgba(255, 255, 255, 0.24);
+    --border-control: rgba(255, 255, 255, 0.48);
+    --text-muted: #c7c7d1;
+  }
+}
+
+/* Windows Forced Colors 高对比模式兜底 */
+@media (forced-colors: active) {
+  :root {
+    --border-subtle: CanvasText;
+    --border-control: ButtonBorder;
+    --border-focus: Highlight;
+  }
 }

@@ -16,6 +16,13 @@ const config: Config = {
           DEFAULT: 'var(--bg-elevated)',
           muted: 'var(--bg-elevated-muted)',
         },
+        glass: {
+          DEFAULT: 'var(--glass-bg)',
+          strong: 'var(--glass-bg-strong)',
+          subtle: 'var(--glass-bg-subtle)',
+          border: 'var(--glass-border)',
+          hairline: 'var(--glass-hairline)',
+        },
         border: {
           subtle: 'var(--border-subtle)',
           control: 'var(--border-control)',
@@ -91,6 +98,7 @@ const config: Config = {
       },
       boxShadow: {
         card: 'var(--shadow-card)',
+        glass: 'var(--shadow-glass)',
         drawer: 'var(--shadow-drawer)',
         floating: 'var(--shadow-floating)',
         dialog: 'var(--shadow-dialog)',

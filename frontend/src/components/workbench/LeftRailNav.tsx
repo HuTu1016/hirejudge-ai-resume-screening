@@ -1,11 +1,15 @@
 import { useState, type MouseEvent } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import {
+  Bot,
   Briefcase,
+  Database,
+  FileCheck2,
   FlaskConical,
   Layers,
   LayoutDashboard,
   Lock,
+  Mail,
   Moon,
   ShieldCheck,
   Sun,
@@ -28,10 +32,15 @@ export function LeftRailNav({ queueActiveCount, onFocusJobsSelector }: LeftRailN
     role,
     darkMode,
     islandOpen,
+    copilotOpen,
     setDarkMode,
     toggleIsland,
+    setCopilotOpen,
     setSafetyDialogOpen,
     setEvalLabDialogOpen,
+    setEmailOutboxDialogOpen,
+    setTalentPoolDialogOpen,
+    setOfferCenterDialogOpen,
     switchToBlindMode,
   } = useWorkbenchStore()
 
@@ -72,6 +81,22 @@ export function LeftRailNav({ queueActiveCount, onFocusJobsSelector }: LeftRailN
           <LayoutDashboard className="h-4 w-4" aria-hidden="true" />
         </button>
 
+        <button
+          type="button"
+          aria-label="打开 AI 招聘智能体副驾驶"
+          title="AI 招聘智能体问答副驾驶（盲筛/HR 双视角）"
+          aria-expanded={copilotOpen}
+          onClick={() => setCopilotOpen(!copilotOpen)}
+          className={cn(
+            'flex h-9 w-9 items-center justify-center rounded-control border transition-colors',
+            copilotOpen
+              ? 'border-calibrated-border bg-accent-soft text-accent'
+              : 'border-transparent text-ink-secondary hover:bg-surface-hover hover:text-ink-primary'
+          )}
+        >
+          <Bot className="h-4 w-4" aria-hidden="true" />
+        </button>
+
         {isHr && (
           <>
             <button
@@ -93,10 +118,38 @@ export function LeftRailNav({ queueActiveCount, onFocusJobsSelector }: LeftRailN
             <button
               type="button"
               aria-label="打开评测门控实验室"
+              title="评测门控实验室"
               onClick={() => setEvalLabDialogOpen(true)}
               className="flex h-9 w-9 items-center justify-center rounded-control border border-transparent text-ink-secondary transition-colors hover:bg-surface-hover hover:text-ink-primary"
             >
               <FlaskConical className="h-4 w-4" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              aria-label="打开 QQ 邮箱发件记录箱"
+              title="QQ 邮箱发件箱与邮件预览"
+              onClick={() => setEmailOutboxDialogOpen(true)}
+              className="flex h-9 w-9 items-center justify-center rounded-control border border-transparent text-ink-secondary transition-colors hover:bg-surface-hover hover:text-ink-primary"
+            >
+              <Mail className="h-4 w-4" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              aria-label="打开企业人才库（防淘汰吃灰与跨岗复捞）"
+              title="企业人才库（跨岗向量召回）"
+              onClick={() => setTalentPoolDialogOpen(true)}
+              className="flex h-9 w-9 items-center justify-center rounded-control border border-transparent text-ink-secondary transition-colors hover:bg-surface-hover hover:text-ink-primary"
+            >
+              <Database className="h-4 w-4" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              aria-label="打开录用定薪审批与电子 Offer 中心"
+              title="Offer 审批、催办与电子签发中心"
+              onClick={() => setOfferCenterDialogOpen(true)}
+              className="flex h-9 w-9 items-center justify-center rounded-control border border-transparent text-ink-secondary transition-colors hover:bg-surface-hover hover:text-ink-primary"
+            >
+              <FileCheck2 className="h-4 w-4" aria-hidden="true" />
             </button>
           </>
         )}

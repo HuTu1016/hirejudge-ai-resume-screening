@@ -4,6 +4,7 @@ import { Briefcase, Sparkles, AlertTriangle } from 'lucide-react'
 import { createJob, parseJobDescription } from '@/api/hirejudge'
 import { useWorkbenchStore } from '@/stores/workbench-store'
 import type { DimensionWeights } from '@/types/hirejudge'
+import { cn } from '@/lib/utils'
 import {
   Dialog,
   DialogContent,
@@ -218,12 +219,16 @@ export function JobCreateDialog() {
     }
   }
 
+  const weightTotal = weights.skill + weights.project + weights.experience + weights.education
+
   return (
     <Dialog open={jobCreateDialogOpen} onOpenChange={setJobCreateDialogOpen}>
-      <DialogContent className="w-[680px] max-w-[95vw]">
+      <DialogContent className="w-[700px] max-w-[95vw] max-h-[90vh] overflow-y-auto">
         <DialogHeader>
-          <DialogTitle className="flex items-center gap-2">
-            <Briefcase className="h-4 w-4 text-accent" strokeWidth={1.75} aria-hidden="true" />
+          <DialogTitle className="flex items-center gap-2.5">
+            <span className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-accent-soft text-accent">
+              <Briefcase className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
+            </span>
             <span>新建招聘岗位与全行业 JD 智能解析</span>
           </DialogTitle>
           <DialogDescription>
@@ -231,10 +236,10 @@ export function JobCreateDialog() {
           </DialogDescription>
         </DialogHeader>
 
-        <form onSubmit={handleSubmit} className="space-y-3">
+        <form onSubmit={handleSubmit} className="space-y-4">
           {/* 全行业快捷职能模板 */}
           <div>
-            <div className="mb-1.5 text-[11px] font-medium text-ink-muted">
+            <div className="mb-2 text-[11px] font-medium text-ink-muted">
               快捷职能参考模板（可直接套用或选「空白自定义」粘贴任意行业 JD）
             </div>
             <div className="flex flex-wrap gap-1.5">
@@ -243,11 +248,12 @@ export function JobCreateDialog() {
                   key={preset.id}
                   type="button"
                   onClick={() => applyPreset(preset)}
-                  className={
+                  className={cn(
+                    'rounded-full px-3 py-1.5 text-xs font-medium transition-all',
                     activePreset === preset.id
-                      ? 'rounded-control border border-calibrated-border bg-accent-soft px-2.5 py-1 text-xs font-semibold text-accent transition-colors'
-                      : 'rounded-control border border-border-subtle bg-canvas px-2.5 py-1 text-xs font-medium text-ink-secondary transition-colors hover:border-border-control hover:text-ink-primary'
-                  }
+                      ? 'bg-accent text-white shadow-sm'
+                      : 'border border-border-subtle bg-surface/80 text-ink-secondary hover:border-border-control hover:text-ink-primary'
+                  )}
                 >
                   {preset.label}
                 </button>
@@ -256,7 +262,7 @@ export function JobCreateDialog() {
           </div>
 
           {errorMsg && (
-            <div className="flex items-start gap-2 rounded-control border border-danger-border bg-danger-bg p-2.5 text-xs text-danger-fg">
+            <div className="flex items-start gap-2 rounded-2xl border border-danger-border bg-danger-bg px-3.5 py-2.5 text-xs text-danger-fg">
               <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" strokeWidth={1.75} aria-hidden="true" />
               <span>{errorMsg}</span>
             </div>
@@ -264,7 +270,7 @@ export function JobCreateDialog() {
 
           <div className="grid gap-3 sm:grid-cols-2">
             <div>
-              <label htmlFor="job-title-input" className="mb-1 block text-xs font-medium text-ink-secondary">
+              <label htmlFor="job-title-input" className="mb-1.5 block text-xs font-medium text-ink-secondary">
                 岗位名称
               </label>
               <input
@@ -273,11 +279,11 @@ export function JobCreateDialog() {
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
                 placeholder="例如：B2B大客户销售 / 财务经理 / 产品经理 / 后端研发"
-                className="h-9 w-full rounded-control border border-border-control bg-surface px-3 text-xs text-ink-primary"
+                className="apple-input min-h-[38px] w-full px-3.5 text-xs"
               />
             </div>
             <div>
-              <label htmlFor="job-dept-input" className="mb-1 block text-xs font-medium text-ink-secondary">
+              <label htmlFor="job-dept-input" className="mb-1.5 block text-xs font-medium text-ink-secondary">
                 所属部门
               </label>
               <input
@@ -286,22 +292,23 @@ export function JobCreateDialog() {
                 value={department}
                 onChange={(e) => setDepartment(e.target.value)}
                 placeholder="例如：市场销售部 / 财务风控部 / 产品部 / 研发部"
-                className="h-9 w-full rounded-control border border-border-control bg-surface px-3 text-xs text-ink-primary"
+                className="apple-input min-h-[38px] w-full px-3.5 text-xs"
               />
             </div>
           </div>
 
           <div>
-            <div className="mb-1 flex items-center justify-between">
+            <div className="mb-1.5 flex items-center justify-between gap-2">
               <label htmlFor="job-jd-textarea" className="text-xs font-medium text-ink-secondary">
                 岗位职责与任职要求原文（JD）
               </label>
               <Button
                 type="button"
                 size="sm"
+                variant="glass"
                 onClick={handleParseJd}
                 loading={isParsing}
-                className="h-7 gap-1 px-2.5 text-xs"
+                className="gap-1.5 text-xs"
               >
                 <Sparkles className="h-3.5 w-3.5 text-accent" strokeWidth={1.75} aria-hidden="true" />
                 <span>AI 智能提取岗位画像</span>
@@ -313,12 +320,12 @@ export function JobCreateDialog() {
               value={description}
               onChange={(e) => setDescription(e.target.value)}
               placeholder="粘贴任意行业岗位 JD 原文（如财务CPA/税务筹划、B2B大客户开拓、增长产品经理、HRBP、法务合规或技术研发等）..."
-              className="w-full rounded-control border border-border-control bg-surface p-2.5 text-xs text-ink-primary"
+              className="apple-input w-full rounded-2xl p-3 text-xs leading-relaxed"
             />
           </div>
 
           <div>
-            <label htmlFor="job-caps-input" className="mb-1 block text-xs font-medium text-ink-secondary">
+            <label htmlFor="job-caps-input" className="mb-1.5 block text-xs font-medium text-ink-secondary">
               核心能力与资质胶囊（逗号分隔）
             </label>
             <input
@@ -327,10 +334,10 @@ export function JobCreateDialog() {
               value={capsRaw}
               onChange={(e) => setCapsRaw(e.target.value)}
               placeholder="由 AI 智能提取或手动输入该岗位核心能力/证书词"
-              className="h-9 w-full rounded-control border border-border-control bg-surface px-3 text-xs text-ink-primary"
+              className="apple-input min-h-[38px] w-full px-3.5 text-xs"
             />
             {splitCsv(capsRaw).length > 0 && (
-              <div className="mt-1.5 flex flex-wrap gap-1">
+              <div className="mt-2 flex flex-wrap gap-1.5">
                 {splitCsv(capsRaw).map((cap) => (
                   <Badge key={cap} variant="neutral" translate="no">
                     {cap}
@@ -340,9 +347,37 @@ export function JobCreateDialog() {
             )}
           </div>
 
+          {/* 当前四维权重预览条 */}
+          <div className="rounded-2xl border border-border-subtle bg-surface/80 px-3.5 py-2.5">
+            <div className="mb-1.5 flex items-center justify-between text-[11px] text-ink-muted">
+              <span>当前四维评估权重配置</span>
+              <span className="font-mono font-semibold text-ink-primary tabular-nums">
+                合计 {weightTotal}%
+              </span>
+            </div>
+            <div className="grid grid-cols-4 gap-2 text-center text-xs tabular-nums">
+              <div className="rounded-xl bg-canvas px-2 py-1.5">
+                <div className="text-[10px] text-ink-muted">技能</div>
+                <div className="font-semibold text-ink-primary">{weights.skill}%</div>
+              </div>
+              <div className="rounded-xl bg-canvas px-2 py-1.5">
+                <div className="text-[10px] text-ink-muted">项目</div>
+                <div className="font-semibold text-ink-primary">{weights.project}%</div>
+              </div>
+              <div className="rounded-xl bg-canvas px-2 py-1.5">
+                <div className="text-[10px] text-ink-muted">经验</div>
+                <div className="font-semibold text-ink-primary">{weights.experience}%</div>
+              </div>
+              <div className="rounded-xl bg-canvas px-2 py-1.5">
+                <div className="text-[10px] text-ink-muted">学历</div>
+                <div className="font-semibold text-ink-primary">{weights.education}%</div>
+              </div>
+            </div>
+          </div>
+
           <div className="grid gap-3 sm:grid-cols-2">
             <div>
-              <label htmlFor="job-gates-input" className="mb-1 block text-xs font-medium text-ink-secondary">
+              <label htmlFor="job-gates-input" className="mb-1.5 block text-xs font-medium text-ink-secondary">
                 硬门槛一票否决条件（触发后 ≤50 分封顶）
               </label>
               <input
@@ -351,11 +386,11 @@ export function JobCreateDialog() {
                 value={hardGates}
                 onChange={(e) => setHardGates(e.target.value)}
                 placeholder="例如：本科及以上学历 · 具备相关岗位实操经验"
-                className="h-9 w-full rounded-control border border-border-control bg-surface px-3 text-xs text-ink-primary"
+                className="apple-input min-h-[38px] w-full px-3.5 text-xs"
               />
             </div>
             <div>
-              <label htmlFor="job-redlines-input" className="mb-1 block text-xs font-medium text-ink-secondary">
+              <label htmlFor="job-redlines-input" className="mb-1.5 block text-xs font-medium text-ink-secondary">
                 风控预警红线词（仅填负向诚信/合规风险词）
               </label>
               <input
@@ -363,12 +398,12 @@ export function JobCreateDialog() {
                 type="text"
                 value={redlinesRaw}
                 onChange={(e) => setRedlinesRaw(e.target.value)}
-                className="h-9 w-full rounded-control border border-border-control bg-surface px-3 text-xs text-ink-primary"
+                className="apple-input min-h-[38px] w-full px-3.5 text-xs"
               />
             </div>
           </div>
 
-          <DialogFooter>
+          <DialogFooter className="pt-2">
             <Button type="button" variant="ghost" onClick={() => setJobCreateDialogOpen(false)}>
               取消
             </Button>

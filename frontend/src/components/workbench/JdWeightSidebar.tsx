@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { AlertTriangle, Flag, Lock, Plus, Unlock, X } from 'lucide-react'
+import { AlertTriangle, Flag, Lock, Plus, SlidersHorizontal, Unlock, X } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { WeightSlider } from '@/components/ui/slider'
@@ -24,7 +24,7 @@ interface JdWeightSidebarProps {
   onRecalculate: (weights: DimensionWeights, preserveOverrides: boolean) => Promise<void>
 }
 
-/** 左二栏 280px 岗位 JD 语义树与四维权重联动台（EXPERIENCE.md §2.1 & §6.2） */
+/** Apple macOS 毛玻璃侧栏：岗位切换、JD 核心能力胶囊、四维权重滑块与硬门槛红线 */
 export function JdWeightSidebar({
   jobs,
   activeJob,
@@ -35,6 +35,7 @@ export function JdWeightSidebar({
 }: JdWeightSidebarProps) {
   const {
     role,
+    sidebarCollapsed,
     jdDrawerMobileOpen,
     setJdDrawerMobileOpen,
     setJobCreateDialogOpen,
@@ -90,80 +91,92 @@ export function JdWeightSidebar({
 
   return (
     <>
+      {jdDrawerMobileOpen && (
+        <div
+          className="fixed inset-0 z-30 backdrop-blur-[4px] xl:hidden"
+          style={{ backgroundColor: 'var(--overlay-scrim)' }}
+          onClick={() => setJdDrawerMobileOpen(false)}
+          aria-hidden="true"
+        />
+      )}
+
       <aside
-        aria-label="岗位 JD 语义与权重联动台"
+        aria-label="岗位 JD 语义与权重联动侧栏"
         className={cn(
-          'z-15 flex w-[280px] shrink-0 flex-col gap-3.5 overflow-y-auto overscroll-contain border-r border-border-subtle bg-surface p-4',
-          'max-[1279px]:hidden',
+          'glass-chrome flex w-[284px] shrink-0 flex-col gap-4 overflow-y-auto overscroll-contain border-r p-4 transition-all duration-200',
+          sidebarCollapsed ? 'xl:hidden' : 'xl:flex',
+          'max-xl:hidden',
           jdDrawerMobileOpen &&
-            'max-[1279px]:fixed max-[1279px]:bottom-0 max-[1279px]:left-12 max-[1279px]:top-0 max-[1279px]:z-30 max-[1279px]:flex max-[1279px]:shadow-floating max-[420px]:left-10'
+            'max-xl:fixed max-xl:bottom-0 max-xl:left-0 max-xl:top-[54px] max-xl:z-40 max-xl:flex max-xl:shadow-floating'
         )}
       >
-        <div className="flex items-start justify-between gap-2">
-          <div className="min-w-0 flex-1 space-y-1">
-            <div className="flex items-center justify-between">
-              <label htmlFor="job-selector" className="block text-xs text-ink-muted">
-                当前筛选岗位
-              </label>
+        {/* 岗位选择器 */}
+        <div className="space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <label htmlFor="job-selector" className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
+              当前筛选岗位
+            </label>
+            <div className="flex items-center gap-1">
               {isHr && (
                 <button
                   type="button"
+                  data-testid="new-job-trigger"
                   onClick={() => setJobCreateDialogOpen(true)}
-                  className="inline-flex items-center gap-0.5 rounded-control px-1.5 py-0.5 text-xs font-semibold text-accent transition-colors hover:bg-accent-soft"
+                  className="inline-flex items-center gap-1 rounded-full bg-accent-soft px-2.5 py-0.5 text-[11px] font-semibold text-accent transition-colors hover:bg-accent hover:text-ink-on-accent"
                 >
-                  <Plus className="h-3 w-3" strokeWidth={1.75} aria-hidden="true" />
-                  <span>新建岗位</span>
+                  <Plus className="h-3 w-3" strokeWidth={2} aria-hidden="true" />
+                  <span>新建</span>
+                </button>
+              )}
+              {jdDrawerMobileOpen && (
+                <button
+                  type="button"
+                  onClick={() => setJdDrawerMobileOpen(false)}
+                  aria-label="收起岗位规则侧栏"
+                  className="inline-flex h-6 w-6 items-center justify-center rounded-full text-ink-secondary hover:bg-elevated-muted xl:hidden"
+                >
+                  <X className="h-3.5 w-3.5" aria-hidden="true" />
                 </button>
               )}
             </div>
-            <select
-              id="job-selector"
-              name="activeJob"
-              value={activeJob?.id ?? ''}
-              disabled={jobs.length === 0}
-              onChange={(e) => onSelectJob(e.target.value)}
-              className="w-full rounded-control border border-border-control bg-surface px-2.5 py-1.5 text-[13px] font-semibold text-ink-primary disabled:opacity-60"
-            >
-              {jobs.length === 0 ? (
-                <option value="">暂未加载岗位配置</option>
-              ) : (
-                jobs.map((j) => (
-                  <option key={j.id} value={j.id}>
-                    {j.title}
-                  </option>
-                ))
-              )}
-            </select>
           </div>
 
-          {jdDrawerMobileOpen && (
-            <Button
-              size="icon"
-              variant="ghost"
-              className="lg:hidden"
-              aria-label="收起权重台"
-              onClick={() => setJdDrawerMobileOpen(false)}
-            >
-              <X className="h-4 w-4" aria-hidden="true" />
-            </Button>
-          )}
-        </div>
+          <select
+            id="job-selector"
+            name="activeJob"
+            value={activeJob?.id ?? ''}
+            disabled={jobs.length === 0}
+            onChange={(e) => onSelectJob(e.target.value)}
+            className="apple-input min-h-[38px] w-full px-3 text-[13px] font-semibold disabled:opacity-60"
+          >
+            {jobs.length === 0 ? (
+              <option value="">暂未加载岗位配置</option>
+            ) : (
+              jobs.map((j) => (
+                <option key={j.id} value={j.id}>
+                  {j.title}
+                </option>
+              ))
+            )}
+          </select>
 
-        <div className="flex items-center justify-between">
-          <Badge variant={isHr ? 'admin' : 'blind'}>
-            {isHr ? <Unlock className="h-3 w-3" aria-hidden="true" /> : <Lock className="h-3 w-3" aria-hidden="true" />}
-            <span>{isHr ? '规则可编辑' : '盲筛只读'}</span>
-          </Badge>
-          {activeJob?.vectorDegraded && (
-            <Badge variant="warning">
-              <AlertTriangle className="h-3 w-3" aria-hidden="true" />
-              <span>词法降级</span>
+          <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+            <Badge variant={isHr ? 'admin' : 'blind'}>
+              {isHr ? <Unlock className="h-3 w-3" aria-hidden="true" /> : <Lock className="h-3 w-3" aria-hidden="true" />}
+              <span>{isHr ? '规则可编辑' : '盲筛只读'}</span>
             </Badge>
-          )}
+            {activeJob?.vectorDegraded && (
+              <Badge variant="warning">
+                <AlertTriangle className="h-3 w-3" aria-hidden="true" />
+                <span>词法降级</span>
+              </Badge>
+            )}
+          </div>
         </div>
 
-        <div className="rounded-card border border-border-subtle bg-canvas p-3">
-          <div className="mb-2 text-[13px] font-semibold text-ink-primary">JD 提炼能力胶囊</div>
+        {/* JD 核心能力胶囊 */}
+        <section className="rounded-card border border-border-subtle bg-surface/85 p-3.5 shadow-card">
+          <div className="mb-2.5 text-xs font-semibold text-ink-primary">JD 核心能力胶囊</div>
           <div className="flex flex-wrap gap-1.5">
             {activeJob && activeJob.capabilities.length > 0 ? (
               activeJob.capabilities.map((cap) => (
@@ -175,22 +188,28 @@ export function JdWeightSidebar({
               <span className="text-xs text-ink-muted">连接岗位配置后自动展示核心能力标签</span>
             )}
           </div>
-        </div>
+        </section>
 
-        <div className="rounded-card border border-border-subtle bg-canvas p-3">
-          <div className="mb-2.5 flex items-center justify-between">
-            <span className="text-[13px] font-semibold text-ink-primary">四维动态权重</span>
+        {/* 四维动态权重 */}
+        <section className="rounded-card border border-border-subtle bg-surface/85 p-3.5 shadow-card">
+          <div className="mb-3 flex items-center justify-between">
+            <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-ink-primary">
+              <SlidersHorizontal className="h-3.5 w-3.5 text-accent" strokeWidth={1.85} aria-hidden="true" />
+              <span>四维动态权重</span>
+            </span>
             <span
               className={cn(
-                'tabular-nums-strict text-xs font-semibold',
-                weightsValid ? 'text-success-fg' : 'text-danger-fg'
+                'tabular-nums-strict rounded-full px-2 py-0.5 text-[11px] font-semibold',
+                weightsValid
+                  ? 'bg-success-bg text-success-fg'
+                  : 'bg-danger-bg text-danger-fg'
               )}
             >
-              {sum}%
+              合计 {sum}%
             </span>
           </div>
 
-          <div className="space-y-2.5">
+          <div className="space-y-3">
             <WeightSlider
               id="w-skill"
               label="专业能力"
@@ -228,7 +247,7 @@ export function JdWeightSidebar({
           {!weightsValid && (
             <div
               role="alert"
-              className="mt-2.5 flex items-center gap-1.5 rounded-control border border-danger-border bg-danger-bg px-2.5 py-1.5 text-xs text-danger-fg"
+              className="mt-3 flex items-center gap-1.5 rounded-control border border-danger-border bg-danger-bg px-2.5 py-1.5 text-[11px] text-danger-fg"
             >
               <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
               <span>四维合计必须为 100% 且最多 1 项为 0%</span>
@@ -236,9 +255,9 @@ export function JdWeightSidebar({
           )}
 
           {isHr && (
-            <div className="mt-3 flex gap-2">
-              <Button size="sm" className="flex-1" onClick={normalizeWeights}>
-                一键归一化
+            <div className="mt-3.5 flex gap-2">
+              <Button size="sm" variant="default" className="flex-1" onClick={normalizeWeights}>
+                自动归一化
               </Button>
               <Button
                 variant="primary"
@@ -248,24 +267,25 @@ export function JdWeightSidebar({
                 loading={isRecalculating}
                 onClick={handleRecalcClick}
               >
-                重算排名
+                应用重算
               </Button>
             </div>
           )}
-        </div>
+        </section>
 
-        <div className="rounded-card border border-border-subtle bg-canvas p-3">
-          <div className="mb-1.5 text-[13px] font-semibold text-ink-primary">硬门槛 &amp; 红线词</div>
-          <div className="text-[13px] text-ink-secondary">
-            {activeJob?.hardGatesSummary ?? '等待读取岗位硬门槛条件'}
-          </div>
+        {/* 硬门槛与红线词 */}
+        <section className="rounded-card border border-border-subtle bg-surface/85 p-3.5 shadow-card">
+          <div className="mb-1.5 text-xs font-semibold text-ink-primary">一票否决硬门槛 &amp; 红线</div>
+          <p className="text-xs leading-relaxed text-ink-secondary">
+            {activeJob?.hardGatesSummary || '当前岗位未启用硬门槛封顶'}
+          </p>
           {activeJob && activeJob.redlineKeywords.length > 0 && (
-            <div className="mt-2 flex items-start gap-1.5 text-xs text-danger-fg">
+            <div className="mt-2.5 flex items-start gap-1.5 rounded-control bg-danger-bg/65 px-2.5 py-2 text-[11px] text-danger-fg">
               <Flag className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-              <span className="wrap-anywhere">预警词：{activeJob.redlineKeywords.join(' / ')}</span>
+              <span className="wrap-anywhere">风险词：{activeJob.redlineKeywords.join(' · ')}</span>
             </div>
           )}
-        </div>
+        </section>
       </aside>
 
       <Dialog open={confirmOpen} onOpenChange={setConfirmOpen}>
@@ -277,7 +297,7 @@ export function JdWeightSidebar({
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
-            <Button size="sm" onClick={() => setConfirmOpen(false)}>
+            <Button size="sm" variant="ghost" onClick={() => setConfirmOpen(false)}>
               取消
             </Button>
             <Button

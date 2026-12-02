@@ -3,6 +3,7 @@ import { useQueries } from '@tanstack/react-query'
 import {
   AlertTriangle,
   CheckCircle2,
+  Layers,
   Loader2,
   RefreshCw,
   Trash2,
@@ -44,6 +45,7 @@ interface QueueIslandProps {
   onActiveCountChange: (count: number) => void
 }
 
+/** Apple 灵动毛玻璃队列浮层（类似 macOS 下载/活动面板，不遮挡整块工作画布） */
 export function QueueIsland({
   onBatchUpdated,
   onActiveCountChange,
@@ -82,7 +84,6 @@ export function QueueIsland({
     })),
   })
 
-  // 统计活跃非终态任务数量并通知左侧 Rail 徽标；遇到 404 失效历史批次自动清理
   React.useEffect(() => {
     let activeCount = 0
     batchQueries.forEach((q, idx) => {
@@ -153,40 +154,44 @@ export function QueueIsland({
   return (
     <>
       <div
-        className="fixed inset-0 z-40 backdrop-blur-[1px]"
-        style={{ backgroundColor: 'var(--overlay-scrim)' }}
+        className="fixed inset-0 z-40"
         onClick={() => toggleIsland(false)}
         aria-hidden="true"
       />
       <aside
         role="dialog"
-        aria-modal="true"
+        aria-modal="false"
         aria-label="实时筛选队列与冲突裁决中心"
-        className="drawer-motion fixed inset-y-0 right-0 z-50 flex w-[460px] max-w-[92vw] flex-col border-l border-border-control bg-surface shadow-drawer"
+        className="glass-panel dock-motion fixed right-5 top-[64px] z-50 flex max-h-[78vh] w-[420px] max-w-[92vw] flex-col overflow-hidden rounded-[22px] shadow-dialog"
       >
-        <header className="flex items-center justify-between border-b border-border-subtle bg-elevated px-5 py-3.5">
-          <div>
-            <h2 className="text-sm font-bold text-ink-primary">实时筛选任务队列</h2>
-            <p className="text-[11px] text-ink-muted">
-              支持微阶段进度追踪、文件冲突裁决与失败单条重试
-            </p>
+        <header className="flex items-center justify-between border-b border-border-subtle px-5 py-3.5">
+          <div className="flex items-center gap-2.5">
+            <span className="flex h-8 w-8 items-center justify-center rounded-full bg-accent-soft text-accent">
+              <Layers className="h-4 w-4" strokeWidth={1.85} aria-hidden="true" />
+            </span>
+            <div>
+              <h2 className="text-[13px] font-semibold text-ink-primary">实时筛选任务队列</h2>
+              <p className="text-[11px] text-ink-muted">
+                微阶段进度追踪 · 同人冲突裁决 · 单条重试
+              </p>
+            </div>
           </div>
           <Button
             variant="ghost"
             size="icon"
             onClick={() => toggleIsland(false)}
-            aria-label="关闭任务队列抽屉"
+            aria-label="关闭任务队列浮层"
           >
             <X className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
           </Button>
         </header>
 
-        <div className="flex-1 space-y-4 overflow-y-auto overscroll-contain p-4">
+        <div className="flex-1 space-y-3 overflow-y-auto overscroll-contain p-4">
           {activeBatchIds.length === 0 ? (
-            <div className="rounded-card border border-dashed border-border-control bg-canvas p-8 text-center">
+            <div className="rounded-card border border-dashed border-border-control bg-surface/65 p-8 text-center">
               <p className="text-xs font-semibold text-ink-primary">当前暂无活跃上传批次</p>
               <p className="mt-1 text-xs text-ink-muted">
-                在 HR 管理员模式下批量拖拽或上传简历后，此处将实时显示脱敏与模型打分微阶段。
+                在 HR 管理员模式下批量拖拽或上传简历后，此处将实时展示脱敏与打分进度。
               </p>
             </div>
           ) : (
@@ -196,35 +201,35 @@ export function QueueIsland({
               return (
                 <section
                   key={batchId}
-                  className="rounded-card border border-border-subtle bg-canvas p-3.5"
+                  className="rounded-card border border-border-subtle bg-surface/85 p-3.5"
                 >
                   <div className="mb-2.5 flex items-center justify-between gap-2 border-b border-border-subtle pb-2">
-                    <span className="font-mono text-xs font-bold text-ink-primary">
-                      批次 {batchId}
+                    <span className="truncate font-mono text-[11px] font-semibold text-ink-secondary">
+                      批次 {batchId.slice(0, 8)}
                     </span>
                     <div className="flex items-center gap-1">
-                      <Button
-                        variant="ghost"
-                        size="sm"
+                      <button
+                        type="button"
                         onClick={() => void query?.refetch()}
                         aria-label="刷新批次状态"
+                        className="inline-flex h-6 w-6 items-center justify-center rounded-full text-ink-muted transition-colors hover:bg-elevated-muted hover:text-ink-primary"
                       >
-                        <RefreshCw className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
-                      </Button>
-                      <Button
-                        variant="ghost"
-                        size="sm"
+                        <RefreshCw className="h-3 w-3" strokeWidth={1.85} aria-hidden="true" />
+                      </button>
+                      <button
+                        type="button"
                         onClick={() => removeBatchId(batchId)}
                         aria-label="移除该批次记录"
+                        className="inline-flex h-6 w-6 items-center justify-center rounded-full text-ink-muted transition-colors hover:bg-danger-bg hover:text-danger-fg"
                       >
-                        <Trash2 className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
-                      </Button>
+                        <Trash2 className="h-3 w-3" strokeWidth={1.85} aria-hidden="true" />
+                      </button>
                     </div>
                   </div>
 
                   {query?.isLoading ? (
                     <div className="flex items-center gap-2 py-3 text-xs text-ink-secondary">
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                      <Loader2 className="h-3.5 w-3.5 animate-spin text-accent" aria-hidden="true" />
                       <span>正在同步队列状态...</span>
                     </div>
                   ) : query?.isError ? (
@@ -232,11 +237,11 @@ export function QueueIsland({
                       {(query.error as Error)?.message || '读取批次状态失败'}
                     </div>
                   ) : (
-                    <div className="space-y-2.5">
+                    <div className="space-y-2">
                       {items.map((item) => (
                         <div
                           key={item.itemId}
-                          className="rounded-control border border-border-subtle bg-surface p-2.5 text-xs"
+                          className="rounded-control border border-border-subtle bg-canvas/80 p-2.5 text-xs"
                         >
                           <div className="flex items-center justify-between gap-2">
                             <span className="truncate font-mono font-semibold text-ink-primary">
@@ -258,9 +263,7 @@ export function QueueIsland({
                               item.stage === 'prompt_injection_locked' ? (
                               <Badge variant="warning">
                                 <AlertTriangle className="h-3 w-3" strokeWidth={1.75} aria-hidden="true" />
-                                <span>
-                                  {item.stage === 'person_conflict' ? '冲突' : '隔离'}
-                                </span>
+                                <span>{item.stage === 'person_conflict' ? '冲突' : '隔离'}</span>
                               </Badge>
                             ) : item.stage === 'timeout_failed' ? (
                               <Badge variant="danger">
@@ -275,41 +278,33 @@ export function QueueIsland({
                             )}
                           </div>
 
-                          <div className="mt-1.5 text-[11px] text-ink-secondary">
+                          <div className="mt-1 text-[11px] text-ink-secondary">
                             {item.stage === 'completed' && item.errorMessage
                               ? '已移入异常文档隔离区（不占候选人编号）'
                               : STAGE_LABEL[item.stage]}
                           </div>
 
                           {!isTerminalStage(item.stage) && (
-                            <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-border-subtle">
+                            <div className="mt-2 h-1 w-full overflow-hidden rounded-full bg-elevated-muted">
                               <div
-                                className="h-full rounded-full bg-accent transition-all duration-200"
-                                style={{
-                                  width: `${Math.min(100, Math.max(4, item.progress))}%`,
-                                }}
+                                className="h-full rounded-full bg-accent transition-all duration-300"
+                                style={{ width: `${Math.min(100, Math.max(4, item.progress))}%` }}
                               />
                             </div>
                           )}
 
                           {item.errorMessage && (
-                            <p className="mt-1.5 text-[11px] text-danger-fg">
-                              {item.errorMessage}
-                            </p>
+                            <p className="mt-1.5 text-[11px] text-danger-fg">{item.errorMessage}</p>
                           )}
 
                           {item.stage === 'person_conflict' && role === 'hr_admin' && (
-                            <div className="mt-2 flex flex-wrap gap-1.5">
+                            <div className="mt-2.5 flex flex-wrap gap-1.5">
                               <Button
                                 variant="primary"
                                 size="sm"
                                 loading={busyItemId === item.itemId}
                                 onClick={() =>
-                                  void handleResolveConflict(
-                                    batchId,
-                                    item.itemId,
-                                    'overwrite_reassess'
-                                  )
+                                  void handleResolveConflict(batchId, item.itemId, 'overwrite_reassess')
                                 }
                               >
                                 覆盖并重评
@@ -319,11 +314,7 @@ export function QueueIsland({
                                 size="sm"
                                 loading={busyItemId === item.itemId}
                                 onClick={() =>
-                                  void handleResolveConflict(
-                                    batchId,
-                                    item.itemId,
-                                    'keep_existing_skip'
-                                  )
+                                  void handleResolveConflict(batchId, item.itemId, 'keep_existing_skip')
                                 }
                               >
                                 保留原记录跳过

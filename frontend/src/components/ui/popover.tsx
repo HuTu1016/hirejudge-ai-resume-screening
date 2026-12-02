@@ -8,14 +8,14 @@ export const PopoverTrigger = PopoverPrimitive.Trigger
 export const PopoverContent = React.forwardRef<
   React.ElementRef<typeof PopoverPrimitive.Content>,
   React.ComponentPropsWithoutRef<typeof PopoverPrimitive.Content>
->(({ className, align = 'start', sideOffset = 8, ...props }, ref) => (
+>(({ className, align = 'start', sideOffset = 10, ...props }, ref) => (
   <PopoverPrimitive.Portal>
     <PopoverPrimitive.Content
       ref={ref}
       align={align}
       sideOffset={sideOffset}
       className={cn(
-        'z-50 w-80 max-w-[92vw] rounded-card border border-border-control bg-elevated p-3.5 text-[13px] text-ink-primary shadow-dialog',
+        'glass-panel z-50 w-80 max-w-[92vw] rounded-[18px] p-4 text-[13px] text-ink-primary shadow-floating',
         className
       )}
       {...props}

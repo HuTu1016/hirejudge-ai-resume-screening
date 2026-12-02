@@ -9,28 +9,36 @@ import {
 import { useWorkbenchStore } from '@/stores/workbench-store'
 import { useWorkbenchHotkeys } from '@/hooks/use-workbench-hotkeys'
 import type { DimensionWeights, RecommendationTier } from '@/types/hirejudge'
-import { LeftRailNav } from '@/components/workbench/LeftRailNav'
+import { TopGlassBar } from '@/components/workbench/TopGlassBar'
 import { JdWeightSidebar } from '@/components/workbench/JdWeightSidebar'
 import { CandidateFeed } from '@/components/workbench/CandidateFeed'
 import { QueueIsland } from '@/components/workbench/QueueIsland'
 import { VerifyDrawer } from '@/components/workbench/VerifyDrawer'
-import { SafetySandboxDialog } from '@/components/workbench/SafetySandboxDialog'
 import { JobCreateDialog } from '@/components/workbench/JobCreateDialog'
-import { EvalLabDialog } from '@/components/workbench/EvalLabDialog'
+import { CopilotPanel } from '@/components/workbench/CopilotPanel'
+import { TalentPoolView } from '@/components/workbench/TalentPoolView'
+import { OfferAndOutboxView } from '@/components/workbench/OfferAndOutboxView'
+import { GovernanceAndEvalView } from '@/components/workbench/GovernanceAndEvalView'
 
+/**
+ * 智筛 (HireJudge) 工作台根壳体（Apple Liquid Glass 极简空间三层架构）：
+ * - 顶层：54px 单行悬浮毛玻璃导航 TopGlassBar（4 大一级视图切换 + 模型池 + 灵动队列 + 双视角）
+ * - 主层：按 activeWorkspaceView 平滑切换 筛选看板 / 企业人才库 / Offer 与发件 / 安全与评测
+ * - 浮层：双栏证据核验抽屉、AI 副驾驶侧栏、灵动队列浮层与聚焦建岗弹窗
+ */
 export default function App() {
   const queryClient = useQueryClient()
   const {
     role,
     viewEpoch,
     darkMode,
+    activeWorkspaceView,
     activeJobId,
     activeCandidateId,
     activeEvidenceIndex,
     islandOpen,
-    safetyDialogOpen,
     jobCreateDialogOpen,
-    evalLabDialogOpen,
+    copilotOpen,
     overrideDirty,
     toastMessage,
     setActiveJobId,
@@ -38,7 +46,6 @@ export default function App() {
     setActiveEvidenceIndex,
     toggleIsland,
     showToast,
-    switchToBlindMode,
   } = useWorkbenchStore()
 
   const searchInputRef = React.useRef<HTMLInputElement>(null)
@@ -67,7 +74,7 @@ export default function App() {
     }
   }, [darkMode])
 
-  // 1. 拉取真实岗位列表
+  // 1. 拉取岗位列表
   const jobsQuery = useQuery({
     queryKey: ['jobs'],
     queryFn: ({ signal }) => fetchJobs({ signal, roleMode: role, viewEpoch }),
@@ -83,7 +90,7 @@ export default function App() {
 
   const selectedJobId = activeJobId ?? jobs[0]?.id ?? null
 
-  // 2. 拉取岗位评估漏斗与候选人排名列表
+  // 2. 拉取岗位聚合看板
   const feedQuery = useQuery({
     queryKey: ['candidateFeed', selectedJobId, role, viewEpoch],
     enabled: Boolean(selectedJobId),
@@ -121,7 +128,7 @@ export default function App() {
     return () => window.removeEventListener('beforeunload', onBeforeUnload)
   }, [overrideDirty])
 
-  // 3. 拉取当前选中候选人双栏核验详情（带 admin_only 元标签以支持瞬时清理）
+  // 3. 拉取当前选中候选人双栏核验详情
   const detailQuery = useQuery({
     queryKey: ['candidateDetail', activeCandidateId, selectedJobId, role, viewEpoch],
     enabled: Boolean(selectedJobId && activeCandidateId),
@@ -151,7 +158,7 @@ export default function App() {
     role,
     drawerOpen: Boolean(activeCandidateId),
     islandOpen,
-    dialogOpen: safetyDialogOpen || jobCreateDialogOpen || evalLabDialogOpen,
+    dialogOpen: jobCreateDialogOpen || copilotOpen,
     evidenceIndices,
     activeEvidenceIndex: activeEvidenceIndex ?? 0,
     onFocusSearch: () => {
@@ -214,10 +221,6 @@ export default function App() {
     }
   }
 
-  const handleSwitchToBlind = () => {
-    switchToBlindMode(queryClient)
-  }
-
   const refreshFeedAndDetail = () => {
     void queryClient.invalidateQueries({ queryKey: ['candidateFeed', selectedJobId] })
     if (activeCandidateId) {
@@ -236,58 +239,64 @@ export default function App() {
     null
 
   return (
-    <div className="flex h-screen w-screen overflow-hidden bg-canvas text-ink-primary">
-      {/* 左一栏：60px 窄导航栏 */}
-      <LeftRailNav
-        queueActiveCount={queueActiveCount}
-        onFocusJobsSelector={() => {
-          const selectEl = document.getElementById('job-selector') as HTMLSelectElement | null
-          selectEl?.focus()
-        }}
-      />
+    <div className="apple-workbench-canvas flex h-screen w-screen flex-col overflow-hidden text-ink-primary">
+      {/* 顶部单行悬浮毛玻璃导航壳体 */}
+      <TopGlassBar queueActiveCount={queueActiveCount} />
 
-      {/* 左二栏：280px 岗位 JD 与四维权重配置栏 */}
-      <JdWeightSidebar
-        jobs={jobs}
-        activeJob={activeJob}
-        hasAnyOverrides={hasAnyOverrides}
-        isRecalculating={isRecalculating}
-        onSelectJob={(id) => {
-          setActiveJobId(id)
-        }}
-        onRecalculate={handleRecalculateWeights}
-      />
+      {/* 主工作区：4 大一级视图按需渲染 */}
+      <div className="flex min-h-0 flex-1 overflow-hidden">
+        {activeWorkspaceView === 'screening' && (
+          <>
+            <JdWeightSidebar
+              jobs={jobs}
+              activeJob={activeJob}
+              hasAnyOverrides={hasAnyOverrides}
+              isRecalculating={isRecalculating}
+              onSelectJob={(id) => setActiveJobId(id)}
+              onRecalculate={handleRecalculateWeights}
+            />
+            <CandidateFeed
+              activeJob={activeJob}
+              funnel={funnel}
+              candidates={candidates}
+              quarantined={quarantined}
+              isLoading={feedIsLoading}
+              isFetching={feedQuery.isFetching || jobsQuery.isFetching}
+              isError={feedIsError}
+              errorMessage={feedErrorMessage}
+              searchInputRef={searchInputRef}
+              onRetryFeed={() => {
+                void jobsQuery.refetch()
+                if (selectedJobId) {
+                  void feedQuery.refetch()
+                }
+              }}
+              onRefreshFeed={refreshFeedAndDetail}
+            />
+          </>
+        )}
 
-      {/* 中间工作区：候选人漏斗与排名列表 */}
-      <CandidateFeed
-        activeJob={activeJob}
-        funnel={funnel}
-        candidates={candidates}
-        quarantined={quarantined}
-        isLoading={feedIsLoading}
-        isFetching={feedQuery.isFetching || jobsQuery.isFetching}
-        isError={feedIsError}
-        errorMessage={feedErrorMessage}
-        searchInputRef={searchInputRef}
-        onRetryFeed={() => {
-          void jobsQuery.refetch()
-          if (selectedJobId) {
-            void feedQuery.refetch()
-          }
-        }}
-        onRefreshFeed={refreshFeedAndDetail}
-        onSwitchToBlind={handleSwitchToBlind}
-      />
+        {activeWorkspaceView === 'talent_pool' && role === 'hr_admin' && (
+          <TalentPoolView jobs={jobs} onRevived={() => refreshFeedAndDetail()} />
+        )}
 
-      {/* Drawer A：实时队列岛 */}
+        {activeWorkspaceView === 'offers' && role === 'hr_admin' && (
+          <OfferAndOutboxView onOfferChanged={refreshFeedAndDetail} />
+        )}
+
+        {activeWorkspaceView === 'governance' && <GovernanceAndEvalView />}
+      </div>
+
+      {/* 灵动队列浮层 */}
       <QueueIsland
         onBatchUpdated={refreshFeedAndDetail}
         onActiveCountChange={setQueueActiveCount}
       />
 
-      {/* Drawer B：80vw 双栏证据核验抽屉 */}
+      {/* 双栏证据核验抽屉 */}
       <VerifyDrawer
         jobId={selectedJobId}
+        jobTitle={activeJob?.title ?? ''}
         candidateDetail={detailQuery.data}
         isLoading={detailQuery.isLoading}
         isError={detailQuery.isError}
@@ -299,23 +308,23 @@ export default function App() {
         onOverrideSuccess={refreshFeedAndDetail}
       />
 
-      {/* 安全红线检验沙箱 Dialog */}
-      <SafetySandboxDialog />
-
-      {/* 新建岗位与 JD 智能解析 Dialog */}
+      {/* 聚焦弹窗：新建岗位与 JD 智能解析 */}
       <JobCreateDialog />
 
-      {/* Stage 7 评测门控实验室 Dialog */}
-      <EvalLabDialog />
+      {/* AI 招聘智能体问答副驾驶毛玻璃侧栏 */}
+      <CopilotPanel
+        activeJob={activeJob}
+        activeCandidateCode={detailQuery.data?.maskedName ?? null}
+      />
 
-      {/* 全局 3 秒非阻塞 Toast（固定底部居中，绝不遮挡顶部岗位标题与工具栏） */}
+      {/* Apple 极简悬浮 Toast 胶囊 */}
       {toastMessage && (
         <div
           role="status"
           aria-live="polite"
           className="pointer-events-none fixed bottom-6 left-1/2 z-[60] -translate-x-1/2 px-4"
         >
-          <div className="rounded-card border border-border-control bg-ink-primary px-4 py-2 text-xs font-medium text-surface shadow-floating">
+          <div className="glass-dock dock-motion rounded-full px-5 py-2.5 text-xs font-medium text-ink-primary">
             {toastMessage}
           </div>
         </div>

@@ -1,5 +1,5 @@
 import * as React from 'react'
-import { AlertTriangle, ShieldAlert } from 'lucide-react'
+import { AlertTriangle, ShieldCheck } from 'lucide-react'
 import { loginHrAdmin } from '@/api/hirejudge'
 import { useWorkbenchStore } from '@/stores/workbench-store'
 import { Button } from '@/components/ui/button'
@@ -10,9 +10,7 @@ interface AdminLoginPopoverBodyProps {
 }
 
 /**
- * 公网安全 HR 管理员身份登录表单（顶栏与左栏共用）：
- * - 调用 POST /api/v1/auth/login 校验账号密码并获取后端签发的 HS256 JWT；
- * - 严禁在前端源码硬编码或预填任何明文密码；令牌仅存纯内存，切回盲筛即吊销。
+ * HR 管理员身份登录表单（JWT 仅存内存，切回盲筛即服务端吊销）
  */
 export function AdminLoginPopoverBody({ onCancel, onSuccess }: AdminLoginPopoverBodyProps) {
   const { confirmEnterAdmin } = useWorkbenchStore()
@@ -42,17 +40,15 @@ export function AdminLoginPopoverBody({ onCancel, onSuccess }: AdminLoginPopover
   }
 
   return (
-    <form onSubmit={handleSubmit} className="space-y-3">
-      <div className="flex items-start gap-2">
-        <ShieldAlert
-          className="mt-0.5 h-4 w-4 shrink-0 text-warning-fg"
-          strokeWidth={1.75}
-          aria-hidden="true"
-        />
-        <div className="space-y-1">
-          <p className="text-[13px] font-bold text-ink-primary">HR 管理员身份认证</p>
-          <p className="text-xs leading-relaxed text-ink-secondary">
-            通过服务端 JWT 签发认证后解锁实名 PII、岗位配置与批量筛选；切回盲筛时立即销毁内存令牌并服务端吊销。
+    <form onSubmit={handleSubmit} className="space-y-3.5">
+      <div className="flex items-start gap-2.5">
+        <span className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-admin-bg text-admin-fg">
+          <ShieldCheck className="h-4 w-4" strokeWidth={1.85} aria-hidden="true" />
+        </span>
+        <div className="space-y-0.5">
+          <p className="text-[13px] font-semibold text-ink-primary">进入 HR 管理员视角</p>
+          <p className="text-[11px] leading-relaxed text-ink-secondary">
+            验证后解锁岗位配置、简历上传、人才库、Offer 审批与按需解敏；切回盲筛即毫秒级销毁令牌。
           </p>
         </div>
       </div>
@@ -67,7 +63,7 @@ export function AdminLoginPopoverBody({ onCancel, onSuccess }: AdminLoginPopover
         </div>
       )}
 
-      <div className="space-y-2">
+      <div className="space-y-2.5">
         <div>
           <label htmlFor="admin-login-username" className="mb-1 block text-[11px] font-medium text-ink-secondary">
             管理员账号
@@ -80,7 +76,7 @@ export function AdminLoginPopoverBody({ onCancel, onSuccess }: AdminLoginPopover
             value={username}
             onChange={(e) => setUsername(e.target.value)}
             placeholder="请输入管理员账号"
-            className="h-8 w-full rounded-control border border-border-control bg-surface px-2.5 text-xs text-ink-primary focus:border-border-focus"
+            className="apple-input min-h-[34px] w-full px-3 text-xs"
           />
         </div>
         <div>
@@ -95,7 +91,7 @@ export function AdminLoginPopoverBody({ onCancel, onSuccess }: AdminLoginPopover
             value={password}
             onChange={(e) => setPassword(e.target.value)}
             placeholder="请输入管理员口令"
-            className="h-8 w-full rounded-control border border-border-control bg-surface px-2.5 text-xs text-ink-primary focus:border-border-focus"
+            className="apple-input min-h-[34px] w-full px-3 text-xs"
           />
         </div>
       </div>
@@ -105,7 +101,7 @@ export function AdminLoginPopoverBody({ onCancel, onSuccess }: AdminLoginPopover
           保持盲筛
         </Button>
         <Button type="submit" variant="primary" size="sm" loading={isSubmitting}>
-          验证并进入管理员模式
+          认证并进入
         </Button>
       </div>
     </form>

@@ -10,7 +10,7 @@ export interface WeightSliderProps {
   onChange?: (next: number) => void
 }
 
-/** 四维动态权重滑块（三态语义着色：合法主蓝 / 失衡警告红 / 盲筛只读灰） */
+/** 四维动态权重滑块（Apple 极简填充进度轨 + 细腻圆润拇指） */
 export function WeightSlider({
   id,
   label,
@@ -19,24 +19,29 @@ export function WeightSlider({
   state = 'valid',
   onChange,
 }: WeightSliderProps) {
-  const accentStyle: React.CSSProperties = {
-    accentColor:
-      disabled || state === 'readonly'
-        ? 'var(--blind-fg)'
-        : state === 'invalid'
-          ? 'var(--danger-solid)'
-          : 'var(--accent-primary)',
-  }
+  const fillColor =
+    disabled || state === 'readonly'
+      ? 'var(--blind-fg)'
+      : state === 'invalid'
+        ? 'var(--danger-solid)'
+        : 'var(--accent-primary)'
+
+  const clamped = Math.max(0, Math.min(100, value))
+
+  const trackStyle = {
+    '--slider-thumb-color': fillColor,
+    background: `linear-gradient(to right, ${fillColor} 0%, ${fillColor} ${clamped}%, var(--bg-elevated-muted) ${clamped}%, var(--bg-elevated-muted) 100%)`,
+  } as React.CSSProperties
 
   return (
     <div className="space-y-1.5">
-      <div className="flex items-center justify-between text-[13px]">
-        <label htmlFor={id} className="text-ink-secondary">
+      <div className="flex items-center justify-between text-xs">
+        <label htmlFor={id} className="font-medium text-ink-secondary">
           {label}
         </label>
         <span
           className={cn(
-            'tabular-nums-strict font-medium',
+            'tabular-nums-strict font-semibold',
             state === 'invalid' ? 'text-danger-fg' : 'text-ink-primary'
           )}
         >
@@ -51,10 +56,8 @@ export function WeightSlider({
         value={value}
         disabled={disabled}
         onChange={(e) => onChange?.(Number(e.target.value))}
-        style={accentStyle}
-        className={cn(
-          'h-1.5 w-full cursor-pointer appearance-none rounded-full border border-border-subtle bg-elevated-muted disabled:cursor-not-allowed disabled:opacity-65'
-        )}
+        style={trackStyle}
+        className="apple-range w-full cursor-pointer disabled:cursor-not-allowed disabled:opacity-55"
       />
     </div>
   )

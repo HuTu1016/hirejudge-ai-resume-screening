@@ -1,14 +1,23 @@
 import { apiRequest } from '@/api/client'
 import { getMemoryAdminToken } from '@/api/auth-token'
 import type {
+  BatchEmailSendResponse,
   BatchQueueItem,
   CandidateDetail,
   CandidateSummary,
+  CopilotActionCard,
+  CopilotCitationItem,
+  CopilotDoneMeta,
+  CopilotToolTraceItem,
   CreateJobInput,
   DimensionWeights,
+  EmailOutboxItem,
   EvalRunSnapshot,
   FunnelStats,
+  InterviewQuestionItem,
   JobProfile,
+  OfferRecordItem,
+  OfferSendEmailResponse,
   ParsedJdDraft,
   PiiAuditLogItem,
   QuarantineDocument,
@@ -17,6 +26,8 @@ import type {
   SafetyPreviewResult,
   SafetyRuleItem,
   SystemHealthSnapshot,
+  TalentPoolItem,
+  TalentPoolRecommendItem,
   UnmaskedPiiPayload,
 } from '@/types/hirejudge'
 
@@ -71,7 +82,13 @@ export function unlockCandidatePii(jobId: string, candidateId: string, ctx: Auth
 export function submitScoreOverride(
   jobId: string,
   candidateId: string,
-  body: { score: number; tier: RecommendationTier; reason: string; highRiskAcknowledged: boolean },
+  body: {
+    score: number
+    tier: RecommendationTier
+    reason: string
+    highRiskAcknowledged: boolean
+    expectedVersion?: number
+  },
   ctx: AuthContext
 ) {
   return apiRequest<CandidateDetail>(
@@ -326,4 +343,384 @@ export async function downloadExportExcel(
     throw new Error(`导出失败（HTTP ${res.status}）`)
   }
   return res.blob()
+}
+
+export function generateCandidateP0Questions(jobId: string, candidateId: string, ctx: AuthContext) {
+  return apiRequest<{
+    candidateId: string
+    generatedBy: 'llm' | 'deterministic'
+    questions: InterviewQuestionItem[]
+  }>(
+    `/api/v1/jobs/${encodeURIComponent(jobId)}/candidates/${encodeURIComponent(candidateId)}/interview-questions`,
+    {
+      method: 'POST',
+      adminOnly: true,
+      timeoutMs: 60000,
+      ...ctx,
+    }
+  )
+}
+
+export function submitInterviewFeedback(
+  jobId: string,
+  candidateId: string,
+  body: {
+    decision: 'pass' | 'reject'
+    score: number
+    interviewerName: string
+    summary: string
+    talentTags?: string[]
+  },
+  ctx: AuthContext
+) {
+  return apiRequest<CandidateDetail>(
+    `/api/v1/jobs/${encodeURIComponent(jobId)}/candidates/${encodeURIComponent(candidateId)}/interview-feedback`,
+    {
+      method: 'POST',
+      adminOnly: true,
+      body: JSON.stringify(body),
+      ...ctx,
+    }
+  )
+}
+
+export function sendBatchInterviewInvite(
+  jobId: string,
+  body: {
+    candidateIds: string[]
+    scheduledAt: string
+    durationMinutes: number
+    interviewerName: string
+    rawInviteText?: string
+    meetingLink?: string
+    meetingCode?: string
+    meetingPassword?: string
+    customNote?: string
+    forceResend?: boolean
+  },
+  ctx: AuthContext
+) {
+  return apiRequest<BatchEmailSendResponse>(
+    `/api/v1/jobs/${encodeURIComponent(jobId)}/emails/interview-invite`,
+    {
+      method: 'POST',
+      adminOnly: true,
+      timeoutMs: 60000,
+      body: JSON.stringify(body),
+      ...ctx,
+    }
+  )
+}
+
+export function sendBatchRejectionEmail(
+  jobId: string,
+  body: {
+    candidateIds: string[]
+    stage: 'screening' | 'interview'
+    summaryNote?: string
+    keepInTalentPool?: boolean
+    talentTags?: string[]
+    forceResend?: boolean
+  },
+  ctx: AuthContext
+) {
+  return apiRequest<BatchEmailSendResponse>(
+    `/api/v1/jobs/${encodeURIComponent(jobId)}/emails/reject`,
+    {
+      method: 'POST',
+      adminOnly: true,
+      timeoutMs: 60000,
+      body: JSON.stringify(body),
+      ...ctx,
+    }
+  )
+}
+
+export function sendBatchInterviewPass(
+  jobId: string,
+  body: {
+    candidateIds: string[]
+    feedbackNote?: string
+    forceResend?: boolean
+  },
+  ctx: AuthContext
+) {
+  return apiRequest<BatchEmailSendResponse>(
+    `/api/v1/jobs/${encodeURIComponent(jobId)}/emails/interview-pass`,
+    {
+      method: 'POST',
+      adminOnly: true,
+      timeoutMs: 60000,
+      body: JSON.stringify(body),
+      ...ctx,
+    }
+  )
+}
+
+export function fetchEmailOutbox(jobId: string | null, ctx: AuthContext) {
+  const qs = jobId ? `?jobId=${encodeURIComponent(jobId)}&limit=50` : '?limit=50'
+  return apiRequest<EmailOutboxItem[]>(`/api/v1/emails/outbox${qs}`, {
+    method: 'GET',
+    adminOnly: true,
+    ...ctx,
+  })
+}
+
+export function fetchTalentPool(keyword: string, ctx: AuthContext) {
+  const qs = keyword.trim() ? `?keyword=${encodeURIComponent(keyword.trim())}` : ''
+  return apiRequest<TalentPoolItem[]>(`/api/v1/talent-pool${qs}`, {
+    method: 'GET',
+    adminOnly: true,
+    ...ctx,
+  })
+}
+
+export function fetchTalentPoolRecommendations(targetJobId: string, ctx: AuthContext) {
+  return apiRequest<TalentPoolRecommendItem[]>(
+    `/api/v1/talent-pool/recommend?targetJobId=${encodeURIComponent(targetJobId)}&top_k=15`,
+    {
+      method: 'GET',
+      adminOnly: true,
+      ...ctx,
+    }
+  )
+}
+
+export function reviveTalentToJob(entryId: string, targetJobId: string, ctx: AuthContext) {
+  return apiRequest<{
+    entryId: string
+    targetJobId: string
+    newCandidateId: string
+    newCandidateCode: string
+    aiScore: number
+    tier: RecommendationTier
+  }>(`/api/v1/talent-pool/${encodeURIComponent(entryId)}/revive`, {
+    method: 'POST',
+    adminOnly: true,
+    timeoutMs: 90000,
+    body: JSON.stringify({ targetJobId }),
+    ...ctx,
+  })
+}
+
+export function createOfferApproval(
+  jobId: string,
+  candidateId: string,
+  body: {
+    jobTitle?: string
+    department?: string
+    jobLevel: string
+    baseSalaryMonthly: number
+    bonusMonths: number
+    probationMonths: number
+    probationSalaryRatio: number
+    expectedOnboardDate: string
+    workLocation: string
+    remarks?: string
+    managerApproverName: string
+    managerApproverEmail: string
+    hrbpApproverName: string
+    hrbpApproverEmail: string
+  },
+  ctx: AuthContext
+) {
+  return apiRequest<OfferRecordItem>(
+    `/api/v1/jobs/${encodeURIComponent(jobId)}/candidates/${encodeURIComponent(candidateId)}/offers`,
+    {
+      method: 'POST',
+      adminOnly: true,
+      body: JSON.stringify(body),
+      ...ctx,
+    }
+  )
+}
+
+export function fetchOffers(jobId: string | null, ctx: AuthContext) {
+  const qs = jobId ? `?jobId=${encodeURIComponent(jobId)}` : ''
+  return apiRequest<OfferRecordItem[]>(`/api/v1/offers${qs}`, {
+    method: 'GET',
+    adminOnly: true,
+    ...ctx,
+  })
+}
+
+export function approveOfferStep(offerId: string, comment: string, ctx: AuthContext) {
+  return apiRequest<OfferRecordItem>(`/api/v1/offers/${encodeURIComponent(offerId)}/approve`, {
+    method: 'POST',
+    adminOnly: true,
+    body: JSON.stringify({ comment }),
+    ...ctx,
+  })
+}
+
+export function rejectOfferStep(offerId: string, comment: string, ctx: AuthContext) {
+  return apiRequest<OfferRecordItem>(`/api/v1/offers/${encodeURIComponent(offerId)}/reject`, {
+    method: 'POST',
+    adminOnly: true,
+    body: JSON.stringify({ comment }),
+    ...ctx,
+  })
+}
+
+export function remindOfferApprover(offerId: string, ctx: AuthContext) {
+  return apiRequest<OfferRecordItem>(`/api/v1/offers/${encodeURIComponent(offerId)}/remind`, {
+    method: 'POST',
+    adminOnly: true,
+    ...ctx,
+  })
+}
+
+export function sendApprovedOfferEmail(offerId: string, ctx: AuthContext) {
+  return apiRequest<OfferSendEmailResponse>(
+    `/api/v1/offers/${encodeURIComponent(offerId)}/send-email`,
+    {
+      method: 'POST',
+      adminOnly: true,
+      timeoutMs: 60000,
+      ...ctx,
+    }
+  )
+}
+
+export async function downloadOfferDocxBlob(offerId: string, ctx: AuthContext): Promise<Blob> {
+  const bearer = getMemoryAdminToken()
+  const res = await fetch(`/api/v1/offers/${encodeURIComponent(offerId)}/download`, {
+    method: 'GET',
+    signal: ctx.signal,
+    headers: {
+      ...(bearer ? { Authorization: `Bearer ${bearer}` } : {}),
+      'X-View-Epoch': String(ctx.viewEpoch),
+      'X-Role-Mode': ctx.roleMode,
+      'X-Admin-Scope': 'true',
+    },
+  })
+  if (!res.ok) {
+    throw new Error(`下载电子 Offer 失败（HTTP ${res.status}）`)
+  }
+  return res.blob()
+}
+
+export interface CopilotStreamHandlers {
+  onStatus?: (phase: string, message: string) => void
+  onToolTrace?: (trace: CopilotToolTraceItem) => void
+  onDelta?: (text: string) => void
+  onCitations?: (items: CopilotCitationItem[]) => void
+  onActionCard?: (card: CopilotActionCard) => void
+  onDone?: (meta: CopilotDoneMeta) => void
+}
+
+/**
+ * 流式调用招聘智能体问答接口（基于 fetch + ReadableStream 解析 SSE 事件帧）：
+ * - 支持自定义 Authorization / X-Role-Mode / X-Admin-Scope / X-View-Epoch 请求头；
+ * - 支持 AbortSignal 原子中止（切回盲筛或点击停止生成时瞬间掐断在途流）。
+ */
+export async function streamCopilotChat(
+  body: {
+    sessionId?: string | null
+    message: string
+    scope: 'candidate' | 'job' | 'global'
+    jobId?: string | null
+    candidateId?: string | null
+    selectedCandidateIds?: string[]
+  },
+  ctx: AuthContext,
+  handlers: CopilotStreamHandlers
+): Promise<void> {
+  const isAdmin = ctx.roleMode === 'hr_admin'
+  const bearer = isAdmin ? getMemoryAdminToken() : null
+
+  const res = await fetch('/api/v1/copilot/chat', {
+    method: 'POST',
+    signal: ctx.signal,
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'text/event-stream',
+      'X-View-Epoch': String(ctx.viewEpoch),
+      'X-Role-Mode': ctx.roleMode,
+      ...(isAdmin && bearer ? { Authorization: `Bearer ${bearer}`, 'X-Admin-Scope': 'true' } : {}),
+    },
+    body: JSON.stringify(body),
+  })
+
+  if (!res.ok) {
+    let msg = `智能体请求失败（HTTP ${res.status}）`
+    try {
+      const errJson = (await res.json()) as { detail?: string }
+      if (errJson?.detail) msg = errJson.detail
+    } catch {
+      // 忽略非 JSON 错误体
+    }
+    throw new Error(msg)
+  }
+
+  if (!res.body) {
+    throw new Error('服务端未返回有效流式响应体')
+  }
+
+  const reader = res.body.getReader()
+  const decoder = new TextDecoder('utf-8')
+  let buffer = ''
+
+  const dispatchFrame = (rawFrame: string) => {
+    const lines = rawFrame.split(/\r?\n/)
+    let eventName = 'message'
+    const dataLines: string[] = []
+    for (const line of lines) {
+      if (line.startsWith('event:')) {
+        eventName = line.slice(6).trim()
+      } else if (line.startsWith('data:')) {
+        dataLines.push(line.slice(5).trim())
+      }
+    }
+    if (dataLines.length === 0) return
+    const rawData = dataLines.join('\n')
+    try {
+      const parsed = JSON.parse(rawData) as Record<string, unknown>
+      if (eventName === 'status') {
+        handlers.onStatus?.(String(parsed.phase ?? ''), String(parsed.message ?? ''))
+      } else if (eventName === 'tool_trace') {
+        handlers.onToolTrace?.(parsed as unknown as CopilotToolTraceItem)
+      } else if (eventName === 'delta') {
+        handlers.onDelta?.(String(parsed.text ?? ''))
+      } else if (eventName === 'citations') {
+        const items = Array.isArray(parsed.items) ? (parsed.items as CopilotCitationItem[]) : []
+        handlers.onCitations?.(items)
+      } else if (eventName === 'action_card') {
+        handlers.onActionCard?.(parsed as unknown as CopilotActionCard)
+      } else if (eventName === 'done') {
+        handlers.onDone?.(parsed as unknown as CopilotDoneMeta)
+      }
+    } catch {
+      // 忽略无法解析的保活帧
+    }
+  }
+
+  try {
+    while (true) {
+      const { value, done } = await reader.read()
+      if (done) break
+      buffer += decoder.decode(value, { stream: true })
+      const frames = buffer.split(/\r?\n\r?\n/)
+      buffer = frames.pop() ?? ''
+      for (const frame of frames) {
+        if (frame.trim()) dispatchFrame(frame)
+      }
+    }
+    if (buffer.trim()) {
+      dispatchFrame(buffer)
+    }
+  } finally {
+    reader.releaseLock()
+  }
+}
+
+export function clearCopilotSessionApi(sessionId: string, ctx: AuthContext) {
+  return apiRequest<{ sessionId: string; cleared: boolean }>(
+    `/api/v1/copilot/sessions/${encodeURIComponent(sessionId)}`,
+    {
+      method: 'DELETE',
+      adminOnly: ctx.roleMode === 'hr_admin',
+      ...ctx,
+    }
+  )
 }

@@ -20,7 +20,7 @@ function formatProviderLabel(slotId: string): string {
   return '云端模型'
 }
 
-/** 工作台顶部：跨平台免费大模型池热备状态 + 本地 BGE-512 语义向量实时监控胶囊 */
+/** 顶栏精简毛玻璃模型热备与基础设施探针胶囊 */
 export function ModelPoolStatusBadge() {
   const queryClient = useQueryClient()
   const { role, viewEpoch, showToast } = useWorkbenchStore()
@@ -45,10 +45,10 @@ export function ModelPoolStatusBadge() {
   const dotClass = !health
     ? 'bg-ink-muted'
     : allExhausted
-      ? 'bg-danger-fg'
+      ? 'bg-danger-solid'
       : exhaustedSet.size > 0
-        ? 'bg-warning-fg'
-        : 'bg-success-fg'
+        ? 'bg-warning-solid'
+        : 'bg-success-solid'
 
   const handleResetQuota = async () => {
     setIsResetting(true)
@@ -71,39 +71,39 @@ export function ModelPoolStatusBadge() {
           data-testid="model-pool-status-trigger"
           aria-label="查看跨平台免费大模型热备池与向量引擎状态"
           className={cn(
-            'inline-flex h-[34px] items-center gap-2 rounded-control border px-2.5 text-xs font-medium transition-colors',
+            'inline-flex min-h-[32px] items-center gap-2 rounded-full border px-3 py-1 text-xs font-medium transition-all',
             allExhausted
               ? 'border-danger-border bg-danger-bg text-danger-fg'
-              : 'border-border-control bg-surface text-ink-primary hover:bg-surface-hover'
+              : 'border-border-subtle bg-surface/80 text-ink-primary hover:border-border-control hover:bg-surface'
           )}
         >
           <span className={cn('h-2 w-2 shrink-0 rounded-full', dotClass)} aria-hidden="true" />
-          <Cpu className="h-3.5 w-3.5 shrink-0 text-ink-secondary" strokeWidth={1.75} aria-hidden="true" />
-          <span className="max-w-[140px] truncate font-mono text-[11px]">
-            {allExhausted ? '额度不够' : formatShortModel(activeSlot)}
+          <Cpu className="h-3.5 w-3.5 shrink-0 text-ink-muted" strokeWidth={1.75} aria-hidden="true" />
+          <span className="max-w-[132px] truncate font-mono text-[11px]">
+            {allExhausted ? '额度耗尽' : formatShortModel(activeSlot)}
           </span>
           {totalSlots > 0 && (
-            <span className="tabular-nums-strict rounded bg-elevated-muted px-1.5 py-0.5 font-mono text-[10px] text-ink-secondary">
+            <span className="tabular-nums-strict rounded-full bg-elevated-muted px-1.5 py-0.5 font-mono text-[10px] text-ink-secondary">
               {availableCount}/{totalSlots}
             </span>
           )}
         </button>
       </PopoverTrigger>
 
-      <PopoverContent align="end" className="w-[360px] p-3.5">
-        <div className="space-y-3">
-          <div className="flex items-center justify-between gap-2 border-b border-border-subtle pb-2">
+      <PopoverContent align="end" className="w-[368px] p-4">
+        <div className="space-y-3.5">
+          <div className="flex items-center justify-between gap-2 border-b border-border-subtle pb-2.5">
             <div>
-              <div className="text-xs font-bold text-ink-primary">跨平台免费大模型热备池</div>
+              <div className="text-[13px] font-semibold text-ink-primary">跨平台免费大模型热备池</div>
               <div className="text-[11px] text-ink-muted">
-                天翼 AI 优先 · 用完自动无缝切阿里云到期日优先池
+                天翼 AI 优先 · 用完自动无缝切换阿里云百炼热备池
               </div>
             </div>
             <button
               type="button"
               onClick={() => void healthQuery.refetch()}
               aria-label="刷新模型池健康状态"
-              className="inline-flex h-7 w-7 items-center justify-center rounded-control border border-border-subtle text-ink-secondary hover:bg-surface-hover hover:text-ink-primary"
+              className="inline-flex h-7 w-7 items-center justify-center rounded-full border border-border-subtle bg-surface text-ink-secondary transition-colors hover:border-border-control hover:text-ink-primary"
             >
               <RefreshCw
                 className={cn('h-3.5 w-3.5', healthQuery.isFetching && 'animate-spin')}
@@ -114,13 +114,12 @@ export function ModelPoolStatusBadge() {
           </div>
 
           {allExhausted && (
-            <div className="flex items-start gap-2 rounded-control border border-danger-border bg-danger-bg p-2 text-xs text-danger-fg">
+            <div className="flex items-start gap-2 rounded-control border border-danger-border bg-danger-bg p-2.5 text-xs text-danger-fg">
               <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" strokeWidth={1.75} aria-hidden="true" />
               <span>所有跨平台免费模型额度均已耗尽（HTTP 402 熔断保护已生效）。</span>
             </div>
           )}
 
-          {/* 有序免费模型槽位列表 */}
           <div className="space-y-1.5">
             {(llm?.freeModelPool ?? []).map((slotId, index) => {
               const isExhausted = exhaustedSet.has(slotId)
@@ -128,13 +127,13 @@ export function ModelPoolStatusBadge() {
               return (
                 <div
                   key={slotId}
-                  className="flex items-center justify-between gap-2 rounded-control border border-border-subtle bg-canvas px-2.5 py-1.5 text-xs"
+                  className="flex items-center justify-between gap-2 rounded-control border border-border-subtle bg-surface/80 px-2.5 py-2 text-xs"
                 >
                   <div className="flex min-w-0 items-center gap-2">
                     <span className="tabular-nums-strict font-mono text-[10px] text-ink-muted">
                       P{index + 1}
                     </span>
-                    <span className="shrink-0 rounded bg-elevated-muted px-1.5 py-0.5 text-[10px] text-ink-secondary">
+                    <span className="shrink-0 rounded-full bg-elevated-muted px-2 py-0.5 text-[10px] text-ink-secondary">
                       {formatProviderLabel(slotId)}
                     </span>
                     <span className="truncate font-mono text-[11px] text-ink-primary">
@@ -144,17 +143,16 @@ export function ModelPoolStatusBadge() {
                   {isExhausted ? (
                     <Badge variant="danger">已耗尽</Badge>
                   ) : isActive ? (
-                    <Badge variant="success">当前主用</Badge>
+                    <Badge variant="success">主用</Badge>
                   ) : (
-                    <Badge variant="neutral">热备待命</Badge>
+                    <Badge variant="neutral">热备</Badge>
                   )}
                 </div>
               )
             })}
           </div>
 
-          {/* 底层向量与基础设施实时状态 */}
-          <div className="space-y-1.5 border-t border-border-subtle pt-2.5 text-[11px]">
+          <div className="space-y-1.5 border-t border-border-subtle pt-3 text-[11px]">
             <div className="flex items-center justify-between text-ink-secondary">
               <span className="inline-flex items-center gap-1.5">
                 <Database className="h-3.5 w-3.5 text-ink-muted" strokeWidth={1.75} aria-hidden="true" />
@@ -167,7 +165,7 @@ export function ModelPoolStatusBadge() {
               </span>
             </div>
             <div className="flex items-center justify-between text-ink-secondary">
-              <span>PostgreSQL pgvector / Redis</span>
+              <span>PostgreSQL / Redis</span>
               <span className="font-mono text-ink-primary">
                 {health?.postgres?.connected ? 'PG 正常' : 'PG 异常'} ·{' '}
                 {health?.redis?.connected ? 'Redis 正常' : 'Redis 异常'}
@@ -175,7 +173,7 @@ export function ModelPoolStatusBadge() {
             </div>
             {health?.queue && (
               <div className="flex items-center justify-between text-ink-secondary">
-                <span>持久化任务队列 / 认证底座</span>
+                <span>批处理队列 / 鉴权</span>
                 <span className="font-mono text-ink-primary">
                   {health.queue.workersAlive} Workers · JWT HS256
                 </span>
@@ -184,7 +182,7 @@ export function ModelPoolStatusBadge() {
           </div>
 
           {role === 'hr_admin' && (
-            <div className="flex justify-end border-t border-border-subtle pt-2">
+            <div className="flex justify-end border-t border-border-subtle pt-2.5">
               <Button
                 type="button"
                 variant="default"

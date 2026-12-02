@@ -2,20 +2,34 @@ import * as React from 'react'
 import {
   AlertTriangle,
   ArrowLeft,
+  Bot,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
+  Copy,
   Eye,
+  FileCheck2,
   FileCode2,
   Lock,
+  Mail,
+  MessageSquareText,
   RefreshCw,
   ShieldAlert,
+  SlidersHorizontal,
+  Sparkles,
   Unlock,
   X,
 } from 'lucide-react'
 import { useWorkbenchStore } from '@/stores/workbench-store'
 import { ApiError } from '@/api/client'
-import { submitScoreOverride, unlockCandidatePii } from '@/api/hirejudge'
+import {
+  generateCandidateP0Questions,
+  sendBatchInterviewPass,
+  sendBatchRejectionEmail,
+  submitInterviewFeedback,
+  submitScoreOverride,
+  unlockCandidatePii,
+} from '@/api/hirejudge'
 import type {
   CandidateDetail,
   RecommendationTier,
@@ -44,6 +58,7 @@ import { cn } from '@/lib/utils'
 
 interface VerifyDrawerProps {
   jobId: string | null
+  jobTitle?: string
   candidateDetail: CandidateDetail | undefined
   isLoading: boolean
   isError: boolean
@@ -55,10 +70,28 @@ interface VerifyDrawerProps {
   onOverrideSuccess: () => void
 }
 
+type InspectorTab = 'evidence' | 'questions' | 'interview' | 'override'
+
 const TIER_OPTIONS: RecommendationTier[] = ['强烈推荐', '建议复核', '不予推荐']
 
+const PIPELINE_STAGE_LABELS: Record<string, string> = {
+  screened: '初筛完成',
+  interview_invited: '已约面',
+  interview_passed: '面试通过',
+  interview_rejected: '已入人才库',
+  offer_approval: 'Offer 审批中',
+  offer_ready: 'Offer 待发送',
+  offer_sent: 'Offer 已发送',
+}
+
+/**
+ * 双栏证据核验抽屉（Apple Inspector 分段架构）：
+ * - 左栏 45%：高对比可读纸面简历原文 + [E#] 证据锚点轨道 + 按需解敏槽位
+ * - 右栏 55%：4 个清晰分段 Tab（评估证据 / P0 面试题 / 面试与定薪 / 人工校准），彻底消除 2000px 长滚动过载
+ */
 export function VerifyDrawer({
   jobId,
+  jobTitle = '',
   candidateDetail,
   isLoading,
   isError,
@@ -78,15 +111,18 @@ export function VerifyDrawer({
     overrideDirty,
     closeDrawer,
     openDrawer,
+    setCopilotOpen,
     setActiveEvidenceIndex,
     setDrawerTab,
     setOverrideDirty,
+    openOfferDraftForCandidate,
     showToast,
   } = useWorkbenchStore()
 
   const { containerRef, registerEvidenceNode, pulsingIndex, scrollToEvidence } =
     useEvidenceScroll()
 
+  const [rightTab, setRightTab] = React.useState<InspectorTab>('evidence')
   const [unmaskedPii, setUnmaskedPii] = React.useState<UnmaskedPiiPayload | null>(null)
   const [isUnlockingPii, setIsUnlockingPii] = React.useState(false)
   const [showPayloadDiff, setShowPayloadDiff] = React.useState(false)
@@ -99,7 +135,18 @@ export function VerifyDrawer({
   const [formError, setFormError] = React.useState<string | null>(null)
   const [conflictAlert, setConflictAlert] = React.useState<string | null>(null)
   const [isSubmittingOverride, setIsSubmittingOverride] = React.useState(false)
+
+  // 面试题与面评状态
+  const [isGeneratingQuestions, setIsGeneratingQuestions] = React.useState(false)
+  const [isSubmittingFeedback, setIsSubmittingFeedback] = React.useState(false)
+  const [isSendingSingleMail, setIsSendingSingleMail] = React.useState(false)
+  const [feedbackDecision, setFeedbackDecision] = React.useState<'pass' | 'reject'>('pass')
+  const [feedbackScore, setFeedbackScore] = React.useState(88)
+  const [feedbackInterviewer, setFeedbackInterviewer] = React.useState('业务面试官')
+  const [feedbackSummary, setFeedbackSummary] = React.useState('')
   const [discardDialogOpen, setDiscardDialogOpen] = React.useState(false)
+
+  const isAdmin = role === 'hr_admin'
 
   // 视角或候选人切换时，强制销毁组件内解敏 PII 状态并重置未污染表单
   React.useEffect(() => {
@@ -107,7 +154,10 @@ export function VerifyDrawer({
     setShowPayloadDiff(false)
     setFormError(null)
     setConflictAlert(null)
-  }, [activeCandidateId, role, viewEpoch])
+    if (!isAdmin) {
+      setRightTab((prev) => (prev === 'interview' || prev === 'override' ? 'evidence' : prev))
+    }
+  }, [activeCandidateId, role, viewEpoch, isAdmin])
 
   React.useEffect(() => {
     if (!candidateDetail) return
@@ -119,17 +169,24 @@ export function VerifyDrawer({
     setFormError(null)
     setConflictAlert(null)
     setOverrideDirty(false)
-  }, [candidateDetail?.id, candidateDetail?.aiScore, candidateDetail?.overrideScore, candidateDetail?.tier, setOverrideDirty])
+  }, [
+    candidateDetail?.id,
+    candidateDetail?.aiScore,
+    candidateDetail?.overrideScore,
+    candidateDetail?.tier,
+    setOverrideDirty,
+  ])
 
-  // 响应键盘 1/2/3 快捷键快捷打标（仅 HR 管理员且非禁用）
+  // 响应键盘 1/2/3 快捷键快捷打标并自动切入「人工校准」分段
   React.useEffect(() => {
     if (!presetTierRequest || role !== 'hr_admin' || !candidateDetail) return
+    setRightTab('override')
     setTierInput(presetTierRequest.tier)
     if (typeof presetTierRequest.score === 'number') {
       setScoreInput(String(presetTierRequest.score))
     }
     setOverrideDirty(true)
-    showToast(`已预选推荐等级「${presetTierRequest.tier}」，请补充校准理由后提交`)
+    showToast(`已预选「${presetTierRequest.tier}」，请补充校准理由后提交`)
   }, [presetTierRequest, role, candidateDetail, setOverrideDirty, showToast])
 
   // 响应全局 Esc 键的脏草稿检查关闭信号
@@ -186,7 +243,6 @@ export function VerifyDrawer({
         roleMode: role,
         viewEpoch,
       })
-      // 再次检查异步返回时角色未被切回盲筛
       if (useWorkbenchStore.getState().role !== 'hr_admin') {
         setUnmaskedPii(null)
         return
@@ -246,6 +302,7 @@ export function VerifyDrawer({
           tier: tierInput,
           reason: trimmedReason,
           highRiskAcknowledged: highRiskAck,
+          expectedVersion: candidateDetail.version,
         },
         { roleMode: role, viewEpoch }
       )
@@ -265,32 +322,148 @@ export function VerifyDrawer({
     }
   }
 
+  const handleGenerateP0Questions = async () => {
+    if (!jobId || !candidateDetail || role !== 'hr_admin') return
+    setIsGeneratingQuestions(true)
+    try {
+      const res = await generateCandidateP0Questions(jobId, candidateDetail.id, {
+        roleMode: role,
+        viewEpoch,
+      })
+      showToast(
+        `已为 ${candidateDetail.maskedName} 生成 ${res.questions.length} 道多维度 P0 级面试题（${
+          res.generatedBy === 'llm' ? '大模型深度分析' : '规则锚定兜底'
+        }）`
+      )
+      onOverrideSuccess()
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'P0 面试题生成失败')
+    } finally {
+      setIsGeneratingQuestions(false)
+    }
+  }
+
+  const handleCopyInterviewSheet = async () => {
+    const qs = candidateDetail?.interviewQuestions ?? []
+    if (!candidateDetail || qs.length === 0) return
+    const lines = [
+      `# ${candidateDetail.maskedName}（${jobTitle || '目标岗位'}）P0 级面试提问单`,
+      '',
+      ...qs.flatMap((q, idx) => [
+        `## ${idx + 1}. [${q.priority} · ${q.dimensionLabel}] ${q.question}`,
+        `- **简历事实锚点**：${q.targetEvidence}`,
+        ...q.followUps.map((f, fIdx) => `- **递进追问 ${fIdx + 1}**：${f}`),
+        `- **评分参考**：${q.evaluationRubric}`,
+        '',
+      ]),
+    ]
+    try {
+      await navigator.clipboard.writeText(lines.join('\n'))
+      showToast('已复制 Markdown 格式 P0 面试提问单，可直接发给面试官')
+    } catch {
+      showToast('剪贴板受限，请手动选择复制')
+    }
+  }
+
+  const handleSubmitInterviewFeedback = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!jobId || !candidateDetail || role !== 'hr_admin') return
+    if (feedbackSummary.trim().length < 5) {
+      showToast('面试评价纪要至少填写 5 个字符')
+      return
+    }
+    setIsSubmittingFeedback(true)
+    try {
+      await submitInterviewFeedback(
+        jobId,
+        candidateDetail.id,
+        {
+          decision: feedbackDecision,
+          score: feedbackScore,
+          interviewerName: feedbackInterviewer.trim() || '业务面试官',
+          summary: feedbackSummary.trim(),
+        },
+        { roleMode: role, viewEpoch }
+      )
+      showToast(
+        feedbackDecision === 'pass'
+          ? `已记录 ${candidateDetail.maskedName} 面试通过，可发送通过通知并发起定薪 Offer`
+          : `已记录面试淘汰并自动沉淀至企业人才库（防吃灰）`
+      )
+      setFeedbackSummary('')
+      onOverrideSuccess()
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '保存面试评价失败')
+    } finally {
+      setIsSubmittingFeedback(false)
+    }
+  }
+
+  const handleSendSingleInterviewResult = async (result: 'pass' | 'reject') => {
+    if (!jobId || !candidateDetail || role !== 'hr_admin') return
+    setIsSendingSingleMail(true)
+    try {
+      const res =
+        result === 'pass'
+          ? await sendBatchInterviewPass(
+              jobId,
+              {
+                candidateIds: [candidateDetail.id],
+                feedbackNote: candidateDetail.interviewFeedback?.summary ?? '',
+              },
+              { roleMode: role, viewEpoch }
+            )
+          : await sendBatchRejectionEmail(
+              jobId,
+              {
+                candidateIds: [candidateDetail.id],
+                stage: 'interview',
+                summaryNote: candidateDetail.interviewFeedback?.summary ?? '',
+                keepInTalentPool: true,
+              },
+              { roleMode: role, viewEpoch }
+            )
+      const first = res.results[0]
+      showToast(first ? `${first.candidateCode}：${first.message}` : '结果邮件处理完成')
+      onOverrideSuccess()
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '发送面试结果邮件失败')
+    } finally {
+      setIsSendingSingleMail(false)
+    }
+  }
+
   const adminIsolationKey = `${activeCandidateId}-${role}-${viewEpoch}`
-  const isAdmin = role === 'hr_admin'
   const showSensitivePii = isAdmin && unmaskedPii && unmaskedPii.candidateId === activeCandidateId
+  const questionCount = candidateDetail?.interviewQuestions?.length ?? 0
+
+  const inspectorTabs: Array<{ id: InspectorTab; label: string; badge?: string; adminOnly?: boolean }> = [
+    { id: 'evidence', label: '评估证据' },
+    { id: 'questions', label: 'P0 面试题', badge: questionCount > 0 ? String(questionCount) : undefined },
+    { id: 'interview', label: '面试与定薪', adminOnly: true },
+    { id: 'override', label: '人工校准', badge: overrideDirty ? '草稿' : undefined, adminOnly: true },
+  ]
 
   return (
     <>
-      {/* 右侧 80vw 遮罩背景 */}
       <div
-        className="fixed inset-0 z-40 backdrop-blur-[1px]"
+        className="fixed inset-0 z-40 backdrop-blur-[6px]"
         style={{ backgroundColor: 'var(--overlay-scrim)' }}
         onClick={requestClose}
         aria-hidden="true"
       />
 
-      {/* Drawer B 主容器 */}
       <aside
         role="dialog"
         aria-modal="true"
         aria-label="候选人双栏证据核验抽屉"
-        className="drawer-motion fixed inset-y-0 right-0 z-50 flex w-[80vw] max-w-[92vw] flex-col border-l border-border-control bg-surface shadow-drawer max-sm:w-screen max-sm:max-w-full"
+        className="drawer-motion fixed inset-y-3 right-3 z-50 flex w-[84vw] max-w-[1380px] flex-col overflow-hidden rounded-[22px] border border-border-subtle bg-surface shadow-drawer max-sm:inset-0 max-sm:w-screen max-sm:rounded-none"
       >
-        {/* 抽屉顶部栏 */}
-        <header className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border-subtle bg-elevated px-5 py-3">
+        {/* 毛玻璃抽屉顶部栏 */}
+        <header className="glass-chrome flex shrink-0 flex-wrap items-center justify-between gap-2 border-b px-5 py-3">
           <div className="flex min-w-0 items-center gap-2.5">
-            <span className="tabular-nums-strict text-[15px] font-bold text-ink-primary">
-              {candidateDetail?.maskedName ?? '加载候选人核验信息...'}
+            <span className="tabular-nums-strict text-base font-semibold tracking-tight text-ink-primary">
+              {candidateDetail?.maskedName ?? '加载候选人核验信息…'}
             </span>
             {candidateDetail && (
               <>
@@ -302,34 +475,31 @@ export function VerifyDrawer({
                     {STATUS_BADGE_META[candidateDetail.statusBadge].label}
                   </Badge>
                 )}
+                {candidateDetail.pipelineStage && candidateDetail.pipelineStage !== 'screened' && (
+                  <Badge variant="calibrated">
+                    {PIPELINE_STAGE_LABELS[candidateDetail.pipelineStage] ?? candidateDetail.pipelineStage}
+                  </Badge>
+                )}
               </>
             )}
           </div>
 
           <div className="flex items-center gap-1.5">
-            {/* 窄屏 <820px 单栏 Tab 切换 */}
-            <div className="mr-2 flex rounded-control border border-border-subtle bg-canvas p-0.5 md:hidden">
+            {/* 窄屏单栏切换 */}
+            <div className="apple-segmented mr-1 flex md:hidden">
               <button
                 type="button"
+                aria-selected={drawerTab === 'right'}
                 onClick={() => setDrawerTab('right')}
-                className={cn(
-                  'rounded-[4px] px-2.5 py-1 text-xs font-medium',
-                  drawerTab === 'right'
-                    ? 'bg-surface text-ink-primary shadow-card'
-                    : 'text-ink-secondary'
-                )}
+                className="apple-segmented-item px-2.5 py-1 text-xs font-medium text-ink-secondary"
               >
-                核验结论
+                核验面板
               </button>
               <button
                 type="button"
+                aria-selected={drawerTab === 'left'}
                 onClick={() => setDrawerTab('left')}
-                className={cn(
-                  'rounded-[4px] px-2.5 py-1 text-xs font-medium',
-                  drawerTab === 'left'
-                    ? 'bg-surface text-ink-primary shadow-card'
-                    : 'text-ink-secondary'
-                )}
+                className="apple-segmented-item px-2.5 py-1 text-xs font-medium text-ink-secondary"
               >
                 简历原文
               </button>
@@ -338,38 +508,51 @@ export function VerifyDrawer({
             <Button
               variant="default"
               size="sm"
-              disabled={!prevId}
-              onClick={() => {
-                if (!prevId) return
-                if (overrideDirty) {
-                  setDiscardDialogOpen(true)
-                  return
-                }
-                openDrawer(prevId)
-              }}
-              aria-label="上一位候选人"
+              className="rounded-full"
+              onClick={() => setCopilotOpen(true)}
+              aria-label="打开 AI 单人深挖追问"
             >
-              <ChevronLeft className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
-              <span className="hidden sm:inline">上一位</span>
+              <Bot className="h-3.5 w-3.5 text-accent" strokeWidth={1.85} aria-hidden="true" />
+              <span>AI 深挖追问</span>
             </Button>
 
-            <Button
-              variant="default"
-              size="sm"
-              disabled={!nextId}
-              onClick={() => {
-                if (!nextId) return
-                if (overrideDirty) {
-                  setDiscardDialogOpen(true)
-                  return
-                }
-                openDrawer(nextId)
-              }}
-              aria-label="下一位候选人"
-            >
-              <span className="hidden sm:inline">下一位</span>
-              <ChevronRight className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
-            </Button>
+            <div className="inline-flex items-center rounded-full border border-border-subtle bg-surface p-0.5">
+              <button
+                type="button"
+                disabled={!prevId}
+                onClick={() => {
+                  if (!prevId) return
+                  if (overrideDirty) {
+                    setDiscardDialogOpen(true)
+                    return
+                  }
+                  openDrawer(prevId)
+                }}
+                aria-label="上一位候选人"
+                className="inline-flex h-7 items-center gap-0.5 rounded-full px-2 text-xs text-ink-secondary transition-colors hover:bg-elevated-muted hover:text-ink-primary disabled:opacity-40"
+              >
+                <ChevronLeft className="h-3.5 w-3.5" strokeWidth={1.85} aria-hidden="true" />
+                <span className="hidden sm:inline">上一位</span>
+              </button>
+              <span className="h-3.5 w-px bg-border-subtle" aria-hidden="true" />
+              <button
+                type="button"
+                disabled={!nextId}
+                onClick={() => {
+                  if (!nextId) return
+                  if (overrideDirty) {
+                    setDiscardDialogOpen(true)
+                    return
+                  }
+                  openDrawer(nextId)
+                }}
+                aria-label="下一位候选人"
+                className="inline-flex h-7 items-center gap-0.5 rounded-full px-2 text-xs text-ink-secondary transition-colors hover:bg-elevated-muted hover:text-ink-primary disabled:opacity-40"
+              >
+                <span className="hidden sm:inline">下一位</span>
+                <ChevronRight className="h-3.5 w-3.5" strokeWidth={1.85} aria-hidden="true" />
+              </button>
+            </div>
 
             <Button
               variant="ghost"
@@ -377,36 +560,36 @@ export function VerifyDrawer({
               onClick={requestClose}
               aria-label="关闭核验抽屉"
             >
-              <X className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
+              <X className="h-4 w-4" strokeWidth={1.85} aria-hidden="true" />
             </Button>
           </div>
         </header>
 
-        {/* 抽屉主内容区 */}
+        {/* 主双栏区域 */}
         {isLoading ? (
-          <div className="grid flex-1 gap-4 overflow-hidden p-5 lg:grid-cols-[44%_1fr]">
-            <div className="space-y-3">
-              <Skeleton className="h-16 w-full" />
-              <Skeleton className="h-32 w-full" />
-              <Skeleton className="h-32 w-full" />
+          <div className="grid flex-1 gap-6 overflow-hidden p-6 lg:grid-cols-[45%_1fr]">
+            <div className="space-y-4">
+              <Skeleton className="h-20 w-full rounded-card" />
+              <Skeleton className="h-36 w-full rounded-card" />
+              <Skeleton className="h-36 w-full rounded-card" />
             </div>
-            <div className="space-y-3">
-              <Skeleton className="h-24 w-full" />
-              <Skeleton className="h-40 w-full" />
-              <Skeleton className="h-40 w-full" />
+            <div className="space-y-4">
+              <Skeleton className="h-28 w-full rounded-card" />
+              <Skeleton className="h-44 w-full rounded-card" />
+              <Skeleton className="h-44 w-full rounded-card" />
             </div>
           </div>
         ) : isError || !candidateDetail ? (
           <div className="flex flex-1 items-center justify-center p-6">
-            <div className="max-w-md rounded-card border border-danger-border bg-danger-bg p-5 text-danger-fg">
-              <div className="flex items-center gap-2 text-sm font-bold">
-                <ShieldAlert className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
+            <div className="max-w-md rounded-card border border-danger-border bg-danger-bg p-6 text-danger-fg">
+              <div className="flex items-center gap-2 text-sm font-semibold">
+                <ShieldAlert className="h-4 w-4" strokeWidth={1.85} aria-hidden="true" />
                 <span>候选人核验详情加载失败</span>
               </div>
               <p className="mt-1.5 text-xs leading-relaxed">
                 {errorMessage || '未能读取该候选人详情接口响应，请确认 FastAPI 服务正常运行。'}
               </p>
-              <Button variant="default" size="sm" className="mt-3" onClick={onRetryDetail}>
+              <Button variant="default" size="sm" className="mt-4" onClick={onRetryDetail}>
                 <RefreshCw className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
                 <span>重新加载</span>
               </Button>
@@ -414,45 +597,38 @@ export function VerifyDrawer({
           </div>
         ) : (
           <div className="flex min-h-0 flex-1 flex-col md:flex-row">
-            {/* 左栏：脱敏/解敏简历原文 + 证据锚点轨道 (Desktop 44%, Tablet top 44%, <820px tab) */}
+            {/* 左栏 45%：高对比纸面脱敏简历正文 + 证据锚点轨道 */}
             <section
               ref={containerRef}
               data-pane-scroll="left"
               aria-label="简历原文与证据锚点"
               className={cn(
-                'min-h-0 overflow-y-auto overscroll-contain border-border-subtle bg-canvas p-4 md:w-[44%] md:border-r',
+                'min-h-0 overflow-y-auto overscroll-contain border-border-subtle bg-canvas p-5 md:w-[45%] md:border-r',
                 drawerTab !== 'left' && 'hidden md:block'
               )}
             >
-              {/* 窄屏顶部粘性返回按钮 */}
               <div className="sticky top-0 z-10 mb-3 flex items-center justify-between bg-canvas/95 py-1.5 backdrop-blur-sm md:hidden">
-                <Button
-                  variant="default"
-                  size="sm"
-                  onClick={() => setDrawerTab('right')}
-                >
+                <Button variant="default" size="sm" onClick={() => setDrawerTab('right')}>
                   <ArrowLeft className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
                   <span>返回核验结论</span>
                 </Button>
-                <span className="font-mono text-xs text-ink-muted">
-                  点击片段可回溯对应结论
-                </span>
+                <span className="font-mono text-[11px] text-ink-muted">点击片段回溯结论</span>
               </div>
 
-              {/* 身份脱敏/解敏信息插槽（绑定 role + viewEpoch 物理隔离 key） */}
+              {/* 身份盲筛/按需解敏槽位 */}
               <div
                 key={adminIsolationKey}
-                className="mb-4 rounded-card border border-border-subtle bg-surface p-3.5"
+                className="mb-4 rounded-card border border-border-subtle bg-surface p-4 shadow-card"
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 text-xs font-bold text-ink-primary">
+                  <div className="flex items-center gap-2 text-xs font-semibold text-ink-primary">
                     {showSensitivePii ? (
-                      <Eye className="h-4 w-4 text-admin-fg" strokeWidth={1.75} aria-hidden="true" />
+                      <Eye className="h-4 w-4 text-admin-fg" strokeWidth={1.85} aria-hidden="true" />
                     ) : (
-                      <Lock className="h-4 w-4 text-blind-fg" strokeWidth={1.75} aria-hidden="true" />
+                      <Lock className="h-4 w-4 text-blind-fg" strokeWidth={1.85} aria-hidden="true" />
                     )}
                     <span>
-                      {showSensitivePii ? '已解敏真实身份（审计记录中）' : '盲筛隐私保护槽位'}
+                      {showSensitivePii ? '已解敏实名联系信息（审计留痕）' : '盲筛隐私保护槽位'}
                     </span>
                   </div>
 
@@ -460,75 +636,76 @@ export function VerifyDrawer({
                     <Button
                       variant="default"
                       size="sm"
+                      className="rounded-full"
                       loading={isUnlockingPii}
                       onClick={() => void handleUnlockPii()}
                     >
                       <Unlock className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
-                      <span>解敏查看 PII</span>
+                      <span>按需解敏 PII</span>
                     </Button>
                   )}
                 </div>
 
                 {showSensitivePii ? (
-                  <dl className="mt-2.5 grid grid-cols-2 gap-x-3 gap-y-1.5 text-xs">
+                  <dl className="mt-3 grid grid-cols-2 gap-x-4 gap-y-2 text-xs">
                     <div>
-                      <dt className="text-ink-muted">真实姓名</dt>
-                      <dd className="font-semibold text-ink-primary">{unmaskedPii.realName}</dd>
+                      <dt className="text-[11px] text-ink-muted">真实姓名</dt>
+                      <dd className="mt-0.5 font-semibold text-ink-primary">{unmaskedPii.realName}</dd>
                     </div>
                     <div>
-                      <dt className="text-ink-muted">联系电话</dt>
-                      <dd className="font-mono text-ink-primary">{unmaskedPii.phone}</dd>
+                      <dt className="text-[11px] text-ink-muted">联系电话</dt>
+                      <dd className="mt-0.5 font-mono text-ink-primary">{unmaskedPii.phone}</dd>
                     </div>
                     <div className="col-span-2">
-                      <dt className="text-ink-muted">电子邮箱</dt>
-                      <dd className="wrap-anywhere font-mono text-ink-primary">
+                      <dt className="text-[11px] text-ink-muted">电子邮箱</dt>
+                      <dd className="wrap-anywhere mt-0.5 font-mono text-ink-primary">
                         {unmaskedPii.email}
                       </dd>
                     </div>
                     {unmaskedPii.wechat && (
                       <div>
-                        <dt className="text-ink-muted">微信</dt>
-                        <dd className="font-mono text-ink-primary">{unmaskedPii.wechat}</dd>
+                        <dt className="text-[11px] text-ink-muted">微信</dt>
+                        <dd className="mt-0.5 font-mono text-ink-primary">{unmaskedPii.wechat}</dd>
                       </div>
                     )}
                     {unmaskedPii.homepage && (
                       <div>
-                        <dt className="text-ink-muted">主页</dt>
-                        <dd className="wrap-anywhere font-mono text-ink-primary">
+                        <dt className="text-[11px] text-ink-muted">主页</dt>
+                        <dd className="wrap-anywhere mt-0.5 font-mono text-ink-primary">
                           {unmaskedPii.homepage}
                         </dd>
                       </div>
                     )}
                   </dl>
                 ) : (
-                  <div className="mt-2 space-y-1 text-xs text-ink-secondary">
-                    <div>学历与院校：{safeText(candidateDetail.educationPlaintext)}</div>
+                  <div className="mt-2.5 space-y-1 text-xs text-ink-secondary">
+                    <div className="font-medium text-ink-primary">
+                      {safeText(candidateDetail.educationPlaintext)} · {safeText(candidateDetail.schoolPlaintext)}
+                    </div>
                     <div className="font-mono text-[11px] text-ink-muted">
-                      联系方式占位：手机号 [已脱敏] · 邮箱 [已脱敏] · 头像 [已剥离]
+                      手机 [已脱敏] · 邮箱 [已脱敏] · 身份证 [永不解密]
                     </div>
                   </div>
                 )}
               </div>
 
-              {/* 结构化简历原文段落 + 证据锚点 */}
-              <div className="space-y-3">
+              {/* 简历原文分节 + 证据高亮锚点 */}
+              <div className="space-y-3.5">
                 {candidateDetail.sanitizedResumeSections.map((section, secIdx) => (
                   <article
                     key={`${section.period}-${secIdx}`}
-                    className="rounded-card border border-border-subtle bg-surface p-3.5"
+                    className="rounded-card border border-border-subtle bg-surface p-4 shadow-card"
                   >
-                    <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-border-subtle pb-2">
-                      <h3 className="text-[13px] font-bold text-ink-primary">{section.org}</h3>
-                      <span className="font-mono text-[11px] text-ink-muted">
-                        {section.period}
-                      </span>
+                    <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-border-subtle pb-2.5">
+                      <h3 className="text-[13px] font-semibold text-ink-primary">{section.org}</h3>
+                      <span className="font-mono text-[11px] text-ink-muted">{section.period}</span>
                     </div>
-                    <p className="wrap-anywhere mt-2 text-xs leading-relaxed text-ink-secondary">
+                    <p className="wrap-anywhere mt-2.5 text-[13px] leading-relaxed text-ink-secondary">
                       {section.description}
                     </p>
 
                     {section.evidences.length > 0 && (
-                      <div className="mt-2.5 space-y-2">
+                      <div className="mt-3 space-y-2">
                         {section.evidences.map((ev) => {
                           const isActive = activeEvidenceIndex === ev.index
                           const isPulsing = pulsingIndex === ev.index
@@ -539,15 +716,13 @@ export function VerifyDrawer({
                               type="button"
                               onClick={() => setActiveEvidenceIndex(ev.index)}
                               className={cn(
-                                'evidence-rail px-3 py-2',
+                                'evidence-rail px-3 py-2.5',
                                 isActive && 'is-active',
                                 isPulsing && 'is-pulsing'
                               )}
                             >
                               <div className="flex items-start gap-2">
-                                <span className="evidence-badge shrink-0">
-                                  E{ev.index}
-                                </span>
+                                <span className="evidence-badge shrink-0">E{ev.index}</span>
                                 <span className="wrap-anywhere text-xs leading-relaxed text-ink-primary">
                                   {ev.text}
                                 </span>
@@ -562,79 +737,43 @@ export function VerifyDrawer({
               </div>
             </section>
 
-            {/* 右栏：AI 研判结论 + 模型分歧 + 人工校准面板 */}
+            {/* 右栏 55%：4 个清晰 Apple 分段 Tab */}
             <section
-              aria-label="AI 评估结论与人工校准"
+              aria-label="候选人核验、面试与校准面板"
               className={cn(
-                'min-h-0 flex-1 overflow-y-auto overscroll-contain bg-surface p-5',
-                drawerTab !== 'right' && 'hidden md:block'
+                'flex min-h-0 flex-1 flex-col bg-surface',
+                drawerTab !== 'right' && 'hidden md:flex'
               )}
             >
-              <div className="mx-auto max-w-[640px] space-y-4">
-                {/* 注入告警与硬门槛提示 */}
-                {candidateDetail.hasPromptInjection && (
-                  <div className="rounded-card border border-danger-border bg-danger-bg p-3.5 text-danger-fg">
-                    <div className="flex items-center gap-2 text-xs font-bold">
-                      <ShieldAlert className="h-4 w-4 shrink-0" strokeWidth={1.75} aria-hidden="true" />
-                      <span>检测到疑似 Prompt 注入指令，已自动拦截并剥离</span>
-                    </div>
-                    {isAdmin && candidateDetail.payloadSanitizedDiff && (
-                      <div className="mt-2">
-                        <button
-                          type="button"
-                          onClick={() => setShowPayloadDiff((v) => !v)}
-                          className="inline-flex items-center gap-1 text-xs font-semibold underline underline-offset-2"
-                        >
-                          <FileCode2 className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
-                          <span>{showPayloadDiff ? '收起清洗前 Diff' : '查看清洗前 Payload Diff'}</span>
-                        </button>
-                        {showPayloadDiff && (
-                          <pre className="wrap-anywhere mt-2 overflow-x-auto whitespace-pre-wrap rounded-control border border-danger-border bg-surface p-2.5 font-mono text-[11px] text-ink-primary">
-                            {candidateDetail.payloadSanitizedDiff}
-                          </pre>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {candidateDetail.knockoutFailed && (
-                  <div className="flex items-center gap-2 rounded-card border border-danger-border bg-danger-bg px-3.5 py-2.5 text-xs font-semibold text-danger-fg">
-                    <AlertTriangle className="h-4 w-4 shrink-0" strokeWidth={1.75} aria-hidden="true" />
-                    <span>未通过岗位硬门槛淘汰规则，仅 HR 管理员确认高风险后可强行复核放行。</span>
-                  </div>
-                )}
-
-                {/* 核心分值与四维得分 Bento 卡片 */}
-                <div className="rounded-card border border-border-subtle bg-canvas p-4">
-                  <div className="flex flex-wrap items-baseline justify-between gap-2">
-                    <div>
-                      <div className="text-xs font-medium text-ink-secondary">当前生效总分</div>
-                      <div className="tabular-nums-strict mt-0.5 text-3xl font-bold text-ink-primary">
-                        {fmtScore.format(effectiveScore(candidateDetail))}
-                      </div>
-                    </div>
-                    <div className="text-right text-xs text-ink-secondary">
-                      <div>AI 初评分：{fmtScore.format(candidateDetail.aiScore)}</div>
-                      <div>评估模式：{candidateDetail.modelMode}</div>
+              {/* 顶部摘要 + Apple 分段 Tab 条 */}
+              <div className="shrink-0 space-y-4 border-b border-border-subtle bg-surface/95 px-6 py-4">
+                {/* 精简总分与四维指标栏 */}
+                <div className="flex flex-wrap items-center justify-between gap-4">
+                  <div className="flex items-baseline gap-3">
+                    <span className="tabular-nums-strict text-4xl font-semibold leading-none tracking-tight text-ink-primary">
+                      {fmtScore.format(effectiveScore(candidateDetail))}
+                    </span>
+                    <div className="text-xs text-ink-muted">
+                      <div>AI 原分 {fmtScore.format(candidateDetail.aiScore)} · {candidateDetail.modelMode}</div>
+                      <div className="mt-0.5 text-[11px]">快捷键 J/K 跳证据 · ↑/↓ 切候选人</div>
                     </div>
                   </div>
 
-                  <div className="mt-3 grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+                  <div className="grid grid-cols-4 gap-2">
                     {(
                       [
-                        ['专业能力', candidateDetail.dimensionScores.skill],
-                        ['项目与业绩', candidateDetail.dimensionScores.project],
-                        ['工作经验', candidateDetail.dimensionScores.experience],
-                        ['教育背景', candidateDetail.dimensionScores.education],
+                        ['技能', candidateDetail.dimensionScores.skill],
+                        ['项目', candidateDetail.dimensionScores.project],
+                        ['经历', candidateDetail.dimensionScores.experience],
+                        ['学历', candidateDetail.dimensionScores.education],
                       ] as const
                     ).map(([label, val]) => (
                       <div
                         key={label}
-                        className="rounded-control border border-border-subtle bg-surface px-2.5 py-2"
+                        className="rounded-control border border-border-subtle bg-canvas px-3 py-1.5 text-center"
                       >
-                        <div className="text-[11px] text-ink-muted">{label}</div>
-                        <div className="tabular-nums-strict mt-0.5 text-sm font-bold text-ink-primary">
+                        <div className="text-[10px] text-ink-muted">{label}</div>
+                        <div className="tabular-nums-strict mt-0.5 text-xs font-semibold text-ink-primary">
                           {fmtScore.format(val)}
                         </div>
                       </div>
@@ -642,250 +781,549 @@ export function VerifyDrawer({
                   </div>
                 </div>
 
-                {/* 双卡研判理由 + 风险提示 */}
-                <div className="grid gap-3">
-                  <div className="rounded-card border border-border-subtle bg-surface p-4">
-                    <h3 className="flex items-center gap-1.5 text-xs font-bold text-ink-primary">
-                      <CheckCircle2
-                        className="h-4 w-4 text-success-fg"
-                        strokeWidth={1.75}
-                        aria-hidden="true"
-                      />
-                      <span>核心匹配理由与证据索引</span>
-                    </h3>
-                    <ul className="mt-2.5 space-y-2">
-                      {candidateDetail.recommendReasons.map((reason) => (
-                        <li
-                          key={reason.index}
-                          className="flex items-start gap-2 text-xs leading-relaxed"
+                {/* 分段控制器 */}
+                <div role="tablist" aria-label="核验右栏功能分段" className="apple-segmented inline-flex flex-wrap gap-0.5">
+                  {inspectorTabs
+                    .filter((t) => !t.adminOnly || isAdmin)
+                    .map((tab) => {
+                      const selected = rightTab === tab.id
+                      return (
+                        <button
+                          key={tab.id}
+                          role="tab"
+                          type="button"
+                          data-testid={`drawer-tab-${tab.id}`}
+                          aria-selected={selected}
+                          onClick={() => setRightTab(tab.id)}
+                          className={cn(
+                            'apple-segmented-item inline-flex min-h-[30px] items-center gap-1.5 px-3.5 py-1 text-xs font-medium',
+                            selected ? 'text-ink-primary font-semibold' : 'text-ink-secondary hover:text-ink-primary'
+                          )}
                         >
+                          <span>{tab.label}</span>
+                          {tab.badge && (
+                            <span className="rounded-full bg-accent-soft px-1.5 py-0 font-mono text-[10px] font-semibold text-accent">
+                              {tab.badge}
+                            </span>
+                          )}
+                        </button>
+                      )
+                    })}
+                </div>
+              </div>
+
+              {/* 分段内容滚动区 */}
+              <div className="flex-1 overflow-y-auto overscroll-contain p-6">
+                <div className="mx-auto max-w-[660px] space-y-4">
+                  {/* 安全告警横幅（跨 Tab 始终顶部提示，确保风控不可忽略） */}
+                  {candidateDetail.hasPromptInjection && (
+                    <div className="rounded-card border border-danger-border bg-danger-bg p-4 text-danger-fg">
+                      <div className="flex items-center gap-2 text-xs font-semibold">
+                        <ShieldAlert className="h-4 w-4 shrink-0" strokeWidth={1.85} aria-hidden="true" />
+                        <span>检测到疑似 Prompt 注入指令，已自动拦截并剥离</span>
+                      </div>
+                      {isAdmin && candidateDetail.payloadSanitizedDiff && (
+                        <div className="mt-2">
                           <button
                             type="button"
-                            aria-pressed={activeEvidenceIndex === reason.evidenceIndex}
-                            onClick={() => handleEvidenceJump(reason.evidenceIndex)}
-                            className="evidence-badge mt-0.5 shrink-0"
+                            onClick={() => setShowPayloadDiff((v) => !v)}
+                            className="inline-flex items-center gap-1 text-xs font-semibold underline underline-offset-2"
                           >
-                            E{reason.evidenceIndex}
+                            <FileCode2 className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
+                            <span>{showPayloadDiff ? '收起清洗前 Diff' : '查看清洗前 Payload Diff'}</span>
                           </button>
-                          <span
-                            className={cn(
-                              'wrap-anywhere text-ink-primary',
-                              reason.clearedByVerification &&
-                                'text-ink-muted line-through'
-                            )}
-                          >
-                            {reason.text}
-                          </span>
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-
-                  {candidateDetail.riskPoints.length > 0 && (
-                    <div className="rounded-card border border-warning-border bg-warning-bg/50 p-4">
-                      <h3 className="flex items-center gap-1.5 text-xs font-bold text-warning-fg">
-                        <AlertTriangle className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
-                        <span>待进一步核查的风险与存疑点</span>
-                      </h3>
-                      <ul className="mt-2 list-disc space-y-1 pl-5 text-xs leading-relaxed text-ink-primary">
-                        {candidateDetail.riskPoints.map((risk, idx) => (
-                          <li key={idx} className="wrap-anywhere">
-                            {risk}
-                          </li>
-                        ))}
-                      </ul>
+                          {showPayloadDiff && (
+                            <pre className="wrap-anywhere mt-2 overflow-x-auto whitespace-pre-wrap rounded-control border border-danger-border bg-surface p-3 font-mono text-[11px] text-ink-primary">
+                              {candidateDetail.payloadSanitizedDiff}
+                            </pre>
+                          )}
+                        </div>
+                      )}
                     </div>
                   )}
-                </div>
 
-                {/* 多模型分歧折叠区 (<details> 默认折叠) */}
-                {candidateDetail.modelDisagreements &&
-                  candidateDetail.modelDisagreements.length > 0 && (
-                    <details className="rounded-card border border-border-subtle bg-canvas p-3.5">
-                      <summary className="cursor-pointer text-xs font-bold text-ink-primary">
-                        展开三模型打分明细（{candidateDetail.modelDisagreements.length} 个子模型）
-                      </summary>
-                      <div className="mt-2.5 grid grid-cols-1 gap-2 sm:grid-cols-3">
-                        {candidateDetail.modelDisagreements.map((m) => {
-                          const hasSlash = m.model.includes('/')
-                          const [provider, modelName] = hasSlash
-                            ? [m.model.split('/')[0], m.model.split('/').slice(1).join('/')]
-                            : ['', m.model]
-                          const providerTag =
-                            provider === 'teleai'
-                              ? '天翼AI'
-                              : provider === 'dashscope'
-                                ? '阿里云百炼'
-                                : provider || '云端模型'
-                          return (
-                            <div
-                              key={m.model}
-                              title={m.model}
-                              className="rounded-control border border-border-subtle bg-surface px-2.5 py-2"
+                  {candidateDetail.knockoutFailed && (
+                    <div className="flex items-center gap-2 rounded-card border border-danger-border bg-danger-bg px-4 py-3 text-xs font-semibold text-danger-fg">
+                      <AlertTriangle className="h-4 w-4 shrink-0" strokeWidth={1.85} aria-hidden="true" />
+                      <span>未通过岗位硬门槛淘汰规则（总分强制封顶 ≤ 50 分），仅 HR 管理员高风险确认后可覆写。</span>
+                    </div>
+                  )}
+
+                  {/* ==================== TAB 1：评估证据与三模型明细 ==================== */}
+                  {rightTab === 'evidence' && (
+                    <div className="space-y-4">
+                      <div className="rounded-card border border-border-subtle bg-canvas/70 p-4">
+                        <h3 className="flex items-center gap-1.5 text-xs font-semibold text-ink-primary">
+                          <CheckCircle2 className="h-4 w-4 text-success-solid" strokeWidth={1.85} aria-hidden="true" />
+                          <span>核心匹配理由与原文证据索引</span>
+                        </h3>
+                        <ul className="mt-3 space-y-2.5">
+                          {candidateDetail.recommendReasons.map((reason) => (
+                            <li
+                              key={reason.index}
+                              className="flex items-start gap-2.5 text-[13px] leading-relaxed"
                             >
-                              <div className="text-[10px] font-medium text-ink-muted">{providerTag}</div>
-                              <div className="break-all font-mono text-[11px] font-medium text-ink-secondary">
-                                {modelName}
-                              </div>
-                              <div className="tabular-nums-strict mt-1 text-sm font-bold text-ink-primary">
-                                {fmtScore.format(m.score)}
-                              </div>
-                            </div>
-                          )
-                        })}
+                              <button
+                                type="button"
+                                aria-pressed={activeEvidenceIndex === reason.evidenceIndex}
+                                onClick={() => handleEvidenceJump(reason.evidenceIndex)}
+                                className="evidence-badge mt-0.5 shrink-0"
+                              >
+                                E{reason.evidenceIndex}
+                              </button>
+                              <span
+                                className={cn(
+                                  'wrap-anywhere text-ink-primary',
+                                  reason.clearedByVerification && 'text-ink-muted line-through'
+                                )}
+                              >
+                                {reason.text}
+                              </span>
+                            </li>
+                          ))}
+                        </ul>
                       </div>
-                    </details>
+
+                      {candidateDetail.riskPoints.length > 0 && (
+                        <div className="rounded-card border border-warning-border bg-warning-bg/55 p-4">
+                          <h3 className="flex items-center gap-1.5 text-xs font-semibold text-warning-fg">
+                            <AlertTriangle className="h-4 w-4" strokeWidth={1.85} aria-hidden="true" />
+                            <span>待核查的风险与岗位 Gap</span>
+                          </h3>
+                          <ul className="mt-2.5 list-disc space-y-1.5 pl-5 text-[13px] leading-relaxed text-ink-primary">
+                            {candidateDetail.riskPoints.map((risk, idx) => (
+                              <li key={idx} className="wrap-anywhere">
+                                {risk}
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
+
+                      {candidateDetail.modelDisagreements &&
+                        candidateDetail.modelDisagreements.length > 0 && (
+                          <details open className="rounded-card border border-border-subtle bg-canvas/70 p-4">
+                            <summary className="cursor-pointer text-xs font-semibold text-ink-primary">
+                              跨厂商三模型盲评打分明细（{candidateDetail.modelDisagreements.length} 个模型）
+                            </summary>
+                            <div className="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                              {candidateDetail.modelDisagreements.map((m) => {
+                                const hasSlash = m.model.includes('/')
+                                const [provider, modelName] = hasSlash
+                                  ? [m.model.split('/')[0], m.model.split('/').slice(1).join('/')]
+                                  : ['', m.model]
+                                const providerTag =
+                                  provider === 'teleai'
+                                    ? '天翼AI'
+                                    : provider === 'dashscope'
+                                      ? '阿里云百炼'
+                                      : provider || '云端模型'
+                                return (
+                                  <div
+                                    key={m.model}
+                                    title={m.model}
+                                    className="rounded-control border border-border-subtle bg-surface p-3"
+                                  >
+                                    <div className="text-[10px] font-medium text-ink-muted">{providerTag}</div>
+                                    <div className="mt-0.5 break-all font-mono text-[11px] font-medium text-ink-secondary">
+                                      {modelName}
+                                    </div>
+                                    <div className="tabular-nums-strict mt-1.5 text-lg font-semibold text-ink-primary">
+                                      {fmtScore.format(m.score)}
+                                    </div>
+                                  </div>
+                                )
+                              })}
+                            </div>
+                          </details>
+                        )}
+                    </div>
                   )}
 
-                {/* 人工复核与分数校准表单（仅 HR 管理员可见且物理 key 隔离） */}
-                {isAdmin && (
-                  <form
-                    key={adminIsolationKey}
-                    onSubmit={handleSubmitOverride}
-                    className="space-y-3 rounded-card border border-border-control bg-canvas p-4"
-                  >
-                    <div className="flex items-center justify-between">
-                      <h3 className="text-xs font-bold text-ink-primary">
-                        HR 人工复核与分数校准
-                      </h3>
-                      <span className="text-[11px] text-ink-muted">
-                        快捷键 1/2/3 可切换推荐等级
-                      </span>
-                    </div>
-
-                    {conflictAlert && (
-                      <div className="rounded-control border border-danger-border bg-danger-bg p-2.5 text-xs text-danger-fg">
-                        {conflictAlert}
-                      </div>
-                    )}
-
-                    {formError && (
-                      <div className="rounded-control border border-danger-border bg-danger-bg p-2.5 text-xs text-danger-fg">
-                        {formError}
-                      </div>
-                    )}
-
-                    <div className="grid gap-3 sm:grid-cols-2">
-                      <div>
-                        <label
-                          htmlFor="override-score"
-                          className="mb-1 block text-xs font-medium text-ink-secondary"
-                        >
-                          校准得分 (0 - 100)
-                        </label>
-                        <input
-                          id="override-score"
-                          type="number"
-                          min={0}
-                          max={100}
-                          step={0.5}
-                          value={scoreInput}
-                          onChange={(e) => {
-                            setScoreInput(e.target.value)
-                            setOverrideDirty(true)
-                          }}
-                          className="tabular-nums-strict h-9 w-full rounded-control border border-border-control bg-surface px-3 text-xs font-semibold text-ink-primary"
-                        />
-                      </div>
-
-                      <div>
-                        <span className="mb-1 block text-xs font-medium text-ink-secondary">
-                          校准推荐结论
-                        </span>
-                        <div className="grid grid-cols-3 gap-1.5">
-                          {TIER_OPTIONS.map((opt) => (
-                            <button
-                              key={opt}
+                  {/* ==================== TAB 2：AI 深度 P0 面试题 ==================== */}
+                  {rightTab === 'questions' && (
+                    <div className="space-y-4">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <MessageSquareText className="h-4 w-4 text-accent" aria-hidden="true" />
+                          <h3 className="text-sm font-semibold text-ink-primary">
+                            多维度 P0 级必问面试题（{questionCount} 题）
+                          </h3>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          {questionCount > 0 && (
+                            <Button
                               type="button"
-                              onClick={() => {
-                                setTierInput(opt)
-                                setOverrideDirty(true)
-                              }}
+                              variant="default"
+                              size="sm"
+                              className="rounded-full"
+                              onClick={() => void handleCopyInterviewSheet()}
+                            >
+                              <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                              <span>复制提问单</span>
+                            </Button>
+                          )}
+                          {isAdmin && (
+                            <Button
+                              type="button"
+                              variant="primary"
+                              size="sm"
+                              className="rounded-full"
+                              loading={isGeneratingQuestions}
+                              onClick={() => void handleGenerateP0Questions()}
+                            >
+                              <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                              <span>{questionCount > 0 ? 'AI 重新生成' : 'AI 生成 5 道 P0 题'}</span>
+                            </Button>
+                          )}
+                        </div>
+                      </div>
+
+                      {questionCount === 0 ? (
+                        <div className="rounded-card border border-dashed border-border-control bg-canvas/60 p-8 text-center">
+                          <p className="text-xs font-medium text-ink-primary">暂未生成该候选人的深度面试题</p>
+                          <p className="mt-1 text-xs text-ink-muted">
+                            HR 管理员点击右上角按钮，即可基于脱敏简历与岗位 Gap 自动生成 5 道带追问与评分参考的必问题。
+                          </p>
+                        </div>
+                      ) : (
+                        <div className="space-y-2.5">
+                          {candidateDetail.interviewQuestions!.map((q, idx) => (
+                            <details
+                              key={q.id}
+                              open={idx === 0}
+                              className="rounded-card border border-border-subtle bg-canvas/65 p-4 text-xs"
+                            >
+                              <summary className="cursor-pointer list-none font-semibold text-ink-primary">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <Badge variant="danger">{q.priority}</Badge>
+                                  <Badge variant="calibrated">{q.dimensionLabel}</Badge>
+                                  <span className="text-[13px] leading-snug">{q.question}</span>
+                                </div>
+                              </summary>
+                              <div className="mt-3 space-y-2 border-t border-border-subtle pt-3 text-xs text-ink-secondary">
+                                <div>
+                                  <strong className="text-ink-primary">简历事实锚点：</strong>
+                                  {q.targetEvidence}
+                                </div>
+                                {q.followUps.length > 0 && (
+                                  <div>
+                                    <strong className="text-ink-primary">防背模板递进追问：</strong>
+                                    <ul className="mt-1 list-disc space-y-1 pl-4">
+                                      {q.followUps.map((f, fIdx) => (
+                                        <li key={fIdx}>{f}</li>
+                                      ))}
+                                    </ul>
+                                  </div>
+                                )}
+                                <div className="rounded-control border border-border-subtle bg-surface px-3 py-2 text-ink-secondary">
+                                  <strong className="text-ink-primary">高分信号与风险红旗：</strong>
+                                  {q.evaluationRubric}
+                                </div>
+                              </div>
+                            </details>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {/* ==================== TAB 3：面试评价、发信与定薪（仅 HR） ==================== */}
+                  {rightTab === 'interview' && isAdmin && (
+                    <div className="space-y-4 text-xs">
+                      {candidateDetail.interviewSchedule && (
+                        <div className="rounded-card border border-calibrated-border bg-accent-soft/65 px-4 py-3 text-xs text-ink-primary">
+                          <div className="font-semibold text-calibrated-fg">最近腾讯会议约面日程</div>
+                          <div className="mt-1 text-ink-secondary">
+                            {candidateDetail.interviewSchedule.scheduledAt} · 面试官：{candidateDetail.interviewSchedule.interviewerName}
+                            {candidateDetail.interviewSchedule.meetingCode
+                              ? ` · 会议号 ${candidateDetail.interviewSchedule.meetingCode}`
+                              : ''}
+                          </div>
+                        </div>
+                      )}
+
+                      {candidateDetail.interviewFeedback && (
+                        <div className="rounded-card border border-success-border bg-success-bg/55 px-4 py-3 text-xs text-ink-primary">
+                          <div className="font-semibold text-success-fg">
+                            已录入面试结论：
+                            {candidateDetail.interviewFeedback.decision === 'pass'
+                              ? '面试通过'
+                              : '面试淘汰（已自动沉淀人才库）'}
+                            （{candidateDetail.interviewFeedback.score} 分 ·{' '}
+                            {candidateDetail.interviewFeedback.interviewerName}）
+                          </div>
+                          <p className="mt-1 text-ink-secondary">
+                            {candidateDetail.interviewFeedback.summary}
+                          </p>
+                        </div>
+                      )}
+
+                      <form
+                        onSubmit={handleSubmitInterviewFeedback}
+                        className="space-y-3.5 rounded-card border border-border-subtle bg-canvas/70 p-4"
+                      >
+                        <h3 className="text-xs font-semibold text-ink-primary">录入面后评价与流转结论</h3>
+
+                        <div className="grid gap-3 sm:grid-cols-3">
+                          <div className="flex gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => setFeedbackDecision('pass')}
                               className={cn(
-                                'h-9 rounded-control border text-xs font-medium transition-colors',
-                                tierInput === opt
-                                  ? 'border-accent bg-accent-soft text-calibrated-fg font-semibold'
-                                  : 'border-border-control bg-surface text-ink-secondary hover:bg-surface-hover'
+                                'min-h-[34px] flex-1 rounded-control border text-xs font-medium transition-colors',
+                                feedbackDecision === 'pass'
+                                  ? 'border-success-border bg-success-bg text-success-fg font-semibold'
+                                  : 'border-border-control bg-surface text-ink-secondary'
                               )}
                             >
-                              {opt}
+                              面试通过
                             </button>
-                          ))}
+                            <button
+                              type="button"
+                              onClick={() => setFeedbackDecision('reject')}
+                              className={cn(
+                                'min-h-[34px] flex-1 rounded-control border text-xs font-medium transition-colors',
+                                feedbackDecision === 'reject'
+                                  ? 'border-danger-border bg-danger-bg text-danger-fg font-semibold'
+                                  : 'border-border-control bg-surface text-ink-secondary'
+                              )}
+                            >
+                              淘汰入库
+                            </button>
+                          </div>
+                          <input
+                            type="number"
+                            min={1}
+                            max={100}
+                            value={feedbackScore}
+                            onChange={(e) => setFeedbackScore(Number(e.target.value) || 80)}
+                            aria-label="面试评分"
+                            placeholder="面试评分 (1-100)"
+                            className="apple-input min-h-[34px] px-3 text-xs"
+                          />
+                          <input
+                            type="text"
+                            value={feedbackInterviewer}
+                            onChange={(e) => setFeedbackInterviewer(e.target.value)}
+                            aria-label="面试官姓名"
+                            placeholder="面试官姓名"
+                            className="apple-input min-h-[34px] px-3 text-xs"
+                          />
+                        </div>
+
+                        <textarea
+                          rows={3}
+                          value={feedbackSummary}
+                          onChange={(e) => setFeedbackSummary(e.target.value)}
+                          placeholder="填写面后评价纪要（至少 5 字，记录亮点、项目核验结果与结论理由）…"
+                          className="apple-input w-full p-3 text-xs placeholder:text-ink-muted"
+                        />
+
+                        <div className="flex justify-end">
+                          <Button type="submit" variant="primary" size="sm" loading={isSubmittingFeedback}>
+                            保存面试结论
+                          </Button>
+                        </div>
+                      </form>
+
+                      {/* 面后动作卡片 */}
+                      <div className="rounded-card border border-border-subtle bg-canvas/70 p-4">
+                        <div className="mb-3 text-xs font-semibold text-ink-primary">
+                          后续人工确认动作（严禁静默自动外发）
+                        </div>
+                        <div className="flex flex-wrap gap-2">
+                          <Button
+                            type="button"
+                            variant="default"
+                            size="sm"
+                            className="rounded-full"
+                            loading={isSendingSingleMail}
+                            onClick={() => void handleSendSingleInterviewResult('pass')}
+                          >
+                            <Mail className="h-3.5 w-3.5" aria-hidden="true" />
+                            <span>发送面试通过邮件</span>
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="default"
+                            size="sm"
+                            className="rounded-full"
+                            loading={isSendingSingleMail}
+                            onClick={() => void handleSendSingleInterviewResult('reject')}
+                          >
+                            <Mail className="h-3.5 w-3.5" aria-hidden="true" />
+                            <span>发送面试婉拒邮件</span>
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="primary"
+                            size="sm"
+                            className="rounded-full"
+                            onClick={() => {
+                              if (!jobId) return
+                              openOfferDraftForCandidate({
+                                jobId,
+                                candidateId: candidateDetail.id,
+                                candidateCode: candidateDetail.maskedName,
+                                jobTitle,
+                              })
+                            }}
+                          >
+                            <FileCheck2 className="h-3.5 w-3.5" aria-hidden="true" />
+                            <span>录用定薪并发起 Offer 审批</span>
+                          </Button>
                         </div>
                       </div>
                     </div>
+                  )}
 
-                    <div>
-                      <label
-                        htmlFor="override-reason"
-                        className="mb-1 block text-xs font-medium text-ink-secondary"
-                      >
-                        校准理由（必填，至少 5 个字符，记入审计）
-                      </label>
-                      <textarea
-                        id="override-reason"
-                        rows={3}
-                        value={reasonInput}
-                        onChange={(e) => {
-                          setReasonInput(e.target.value)
-                          setOverrideDirty(true)
-                        }}
-                        placeholder="请说明调整得分或推荐等级的关键证据依据..."
-                        className="w-full rounded-control border border-border-control bg-surface p-2.5 text-xs text-ink-primary placeholder:text-ink-muted"
-                      />
-                    </div>
+                  {/* ==================== TAB 4：HR 人工复核与分数校准（仅 HR） ==================== */}
+                  {rightTab === 'override' && isAdmin && (
+                    <form
+                      key={adminIsolationKey}
+                      onSubmit={handleSubmitOverride}
+                      className="space-y-4 rounded-card border border-border-subtle bg-canvas/70 p-5"
+                    >
+                      <div className="flex items-center justify-between">
+                        <h3 className="inline-flex items-center gap-1.5 text-sm font-semibold text-ink-primary">
+                          <SlidersHorizontal className="h-4 w-4 text-accent" aria-hidden="true" />
+                          <span>HR 人工复核与分数校准</span>
+                        </h3>
+                        <span className="text-[11px] text-ink-muted">
+                          快捷键 1/2/3 快速预选推荐档位
+                        </span>
+                      </div>
 
-                    {(candidateDetail.hasPromptInjection || candidateDetail.knockoutFailed) && (
-                      <label className="flex cursor-pointer items-start gap-2 rounded-control border border-danger-border bg-danger-bg p-2.5 text-xs text-danger-fg">
-                        <input
-                          type="checkbox"
-                          checked={highRiskAck}
+                      {conflictAlert && (
+                        <div className="rounded-control border border-danger-border bg-danger-bg p-3 text-xs text-danger-fg">
+                          {conflictAlert}
+                        </div>
+                      )}
+
+                      {formError && (
+                        <div className="rounded-control border border-danger-border bg-danger-bg p-3 text-xs text-danger-fg">
+                          {formError}
+                        </div>
+                      )}
+
+                      <div className="grid gap-4 sm:grid-cols-2">
+                        <div>
+                          <label
+                            htmlFor="override-score"
+                            className="mb-1.5 block text-xs font-medium text-ink-secondary"
+                          >
+                            校准得分 (0 - 100)
+                          </label>
+                          <input
+                            id="override-score"
+                            type="number"
+                            min={0}
+                            max={100}
+                            step={0.5}
+                            value={scoreInput}
+                            onChange={(e) => {
+                              setScoreInput(e.target.value)
+                              setOverrideDirty(true)
+                            }}
+                            className="apple-input tabular-nums-strict min-h-[38px] w-full px-3 text-sm font-semibold"
+                          />
+                        </div>
+
+                        <div>
+                          <span className="mb-1.5 block text-xs font-medium text-ink-secondary">
+                            校准推荐结论
+                          </span>
+                          <div className="grid grid-cols-3 gap-1.5">
+                            {TIER_OPTIONS.map((opt) => (
+                              <button
+                                key={opt}
+                                type="button"
+                                onClick={() => {
+                                  setTierInput(opt)
+                                  setOverrideDirty(true)
+                                }}
+                                className={cn(
+                                  'min-h-[38px] rounded-control border text-xs font-medium transition-colors',
+                                  tierInput === opt
+                                    ? 'border-accent bg-accent-soft text-calibrated-fg font-semibold'
+                                    : 'border-border-control bg-surface text-ink-secondary hover:bg-surface-hover'
+                                )}
+                              >
+                                {opt}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div>
+                        <label
+                          htmlFor="override-reason"
+                          className="mb-1.5 block text-xs font-medium text-ink-secondary"
+                        >
+                          校准理由（必填，至少 5 个有效字符，永久写入只追加审计日志）
+                        </label>
+                        <textarea
+                          id="override-reason"
+                          rows={3}
+                          value={reasonInput}
                           onChange={(e) => {
-                            setHighRiskAck(e.target.checked)
+                            setReasonInput(e.target.value)
                             setOverrideDirty(true)
                           }}
-                          className="mt-0.5 h-4 w-4 accent-danger-solid"
+                          placeholder="请说明调整得分或推荐等级的关键证据依据…"
+                          className="apple-input w-full p-3 text-xs placeholder:text-ink-muted"
                         />
-                        <span>
-                          我已核实该候选人触发的高危安全告警 / 硬门槛拦截，确认由人工承担复核校准责任。
-                        </span>
-                      </label>
-                    )}
+                      </div>
 
-                    <div className="flex items-center justify-end gap-2">
-                      {overrideDirty && (
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          onClick={() => {
-                            setScoreInput(String(effectiveScore(candidateDetail)))
-                            setTierInput(candidateDetail.tier)
-                            setReasonInput('')
-                            setHighRiskAck(false)
-                            setOverrideDirty(false)
-                            setFormError(null)
-                          }}
-                        >
-                          重置草稿
-                        </Button>
+                      {(candidateDetail.hasPromptInjection || candidateDetail.knockoutFailed) && (
+                        <label className="flex cursor-pointer items-start gap-2.5 rounded-control border border-danger-border bg-danger-bg p-3 text-xs text-danger-fg">
+                          <input
+                            type="checkbox"
+                            checked={highRiskAck}
+                            onChange={(e) => {
+                              setHighRiskAck(e.target.checked)
+                              setOverrideDirty(true)
+                            }}
+                            className="mt-0.5 h-4 w-4 accent-danger-solid"
+                          />
+                          <span>
+                            我已核实该候选人触发的高危安全告警 / 硬门槛拦截，确认由人工承担复核校准责任。
+                          </span>
+                        </label>
                       )}
-                      <Button
-                        type="submit"
-                        variant="primary"
-                        loading={isSubmittingOverride}
-                      >
-                        提交人工校准并重排
-                      </Button>
-                    </div>
-                  </form>
-                )}
+
+                      <div className="flex items-center justify-end gap-2 pt-1">
+                        {overrideDirty && (
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => {
+                              setScoreInput(String(effectiveScore(candidateDetail)))
+                              setTierInput(candidateDetail.tier)
+                              setReasonInput('')
+                              setHighRiskAck(false)
+                              setOverrideDirty(false)
+                              setFormError(null)
+                            }}
+                          >
+                            重置草稿
+                          </Button>
+                        )}
+                        <Button type="submit" variant="primary" loading={isSubmittingOverride}>
+                          提交人工校准并重排
+                        </Button>
+                      </div>
+                    </form>
+                  )}
+                </div>
               </div>
             </section>
           </div>
         )}
       </aside>
 
-      {/* 未保存校准草稿二次确认弹窗 */}
       <Dialog open={discardDialogOpen} onOpenChange={setDiscardDialogOpen}>
         <DialogContent>
           <DialogHeader>

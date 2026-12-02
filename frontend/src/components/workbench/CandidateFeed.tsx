@@ -2,22 +2,24 @@ import * as React from 'react'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import {
   AlertTriangle,
+  Bot,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
   Download,
-  Eye,
   FileWarning,
   LayoutGrid,
   List,
-  Lock,
+  Mail,
   RefreshCw,
   Search,
+  Send,
   ShieldAlert,
   ShieldCheck,
   SlidersHorizontal,
   Sparkles,
   Upload,
+  UserX,
   XCircle,
 } from 'lucide-react'
 import { useWorkbenchStore } from '@/stores/workbench-store'
@@ -31,6 +33,7 @@ import type {
   CandidateSummary,
   FunnelStats,
   JobProfile,
+  PipelineStage,
   QuarantineDocument,
   RecommendationTier,
   StatusBadgeKind,
@@ -48,11 +51,9 @@ import {
 } from '@/utils/formatters'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
-import { AdminLoginPopoverBody } from '@/components/workbench/AdminLoginPopoverBody'
-import { ModelPoolStatusBadge } from '@/components/workbench/ModelPoolStatusBadge'
+import { BatchEmailDialog, type BatchEmailMode } from '@/components/workbench/BatchEmailDialog'
 import { Skeleton } from '@/components/ui/skeleton'
 import { TruncatedText } from '@/components/ui/tooltip'
-import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import {
   Dialog,
   DialogContent,
@@ -75,7 +76,19 @@ interface CandidateFeedProps {
   searchInputRef: React.RefObject<HTMLInputElement>
   onRetryFeed: () => void
   onRefreshFeed: () => void
-  onSwitchToBlind: () => void
+}
+
+const PIPELINE_STAGE_BADGE: Record<
+  PipelineStage,
+  { label: string; variant: 'neutral' | 'calibrated' | 'success' | 'warning' | 'danger' }
+> = {
+  screened: { label: '初筛完成', variant: 'neutral' },
+  interview_invited: { label: '已约面', variant: 'calibrated' },
+  interview_passed: { label: '面试通过', variant: 'success' },
+  interview_rejected: { label: '已入人才库', variant: 'warning' },
+  offer_approval: { label: 'Offer审批中', variant: 'warning' },
+  offer_ready: { label: 'Offer待发', variant: 'calibrated' },
+  offer_sent: { label: 'Offer已发', variant: 'success' },
 }
 
 function renderStatusBadge(kind: StatusBadgeKind) {
@@ -99,33 +112,34 @@ function GateTrafficIcon({ candidate }: { candidate: CandidateSummary }) {
   if (candidate.hasPromptInjection || candidate.knockoutFailed) {
     return (
       <span
-        className="inline-flex h-4 w-4 shrink-0 items-center justify-center text-danger-fg"
+        className="inline-flex h-4 w-4 shrink-0 items-center justify-center text-danger-solid"
         aria-label="门控或安全拦截"
       >
-        <XCircle className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
+        <XCircle className="h-4 w-4" strokeWidth={1.85} aria-hidden="true" />
       </span>
     )
   }
   if (candidate.tier === '建议复核' || candidate.statusBadge === 'model_divergence') {
     return (
       <span
-        className="inline-flex h-4 w-4 shrink-0 items-center justify-center text-warning-fg"
+        className="inline-flex h-4 w-4 shrink-0 items-center justify-center text-warning-solid"
         aria-label="建议人工复核"
       >
-        <AlertTriangle className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
+        <AlertTriangle className="h-4 w-4" strokeWidth={1.85} aria-hidden="true" />
       </span>
     )
   }
   return (
     <span
-      className="inline-flex h-4 w-4 shrink-0 items-center justify-center text-success-fg"
+      className="inline-flex h-4 w-4 shrink-0 items-center justify-center text-success-solid"
       aria-label="门控达标"
     >
-      <CheckCircle2 className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
+      <CheckCircle2 className="h-4 w-4" strokeWidth={1.85} aria-hidden="true" />
     </span>
   )
 }
 
+/** 筛选看板主画布：纯净高对比纸面内容层 + Apple 弹簧毛玻璃批量操作坞 */
 export function CandidateFeed({
   activeJob,
   funnel,
@@ -138,7 +152,6 @@ export function CandidateFeed({
   searchInputRef,
   onRetryFeed,
   onRefreshFeed,
-  onSwitchToBlind,
 }: CandidateFeedProps) {
   const {
     role,
@@ -148,12 +161,15 @@ export function CandidateFeed({
     searchKeyword,
     selectedCandidateIds,
     activeCandidateId,
+    batchEmailDraftRequest,
     setTierFilter,
     setFeedViewMode,
     setSearchKeyword,
     toggleSelectCandidate,
     clearSelection,
     openDrawer,
+    openCopilotWithPrompt,
+    clearBatchEmailDraftRequest,
     setJdDrawerMobileOpen,
     addBatchId,
     toggleIsland,
@@ -161,14 +177,23 @@ export function CandidateFeed({
     registerObjectUrl,
   } = useWorkbenchStore()
 
-  const [rolePopoverOpen, setRolePopoverOpen] = React.useState(false)
   const [quarantineOpen, setQuarantineOpen] = React.useState(false)
   const [isDragOver, setIsDragOver] = React.useState(false)
   const [isUploading, setIsUploading] = React.useState(false)
   const [isArbitrating, setIsArbitrating] = React.useState(false)
   const [isExporting, setIsExporting] = React.useState(false)
   const [piiExportDialogOpen, setPiiExportDialogOpen] = React.useState(false)
+  const [batchEmailDialog, setBatchEmailDialog] = React.useState<{
+    open: boolean
+    mode: BatchEmailMode
+  }>({ open: false, mode: 'invite' })
   const [rescreeningDocId, setRescreeningDocId] = React.useState<string | null>(null)
+
+  React.useEffect(() => {
+    if (!batchEmailDraftRequest || role !== 'hr_admin') return
+    setBatchEmailDialog({ open: true, mode: batchEmailDraftRequest.mode })
+    clearBatchEmailDraftRequest()
+  }, [batchEmailDraftRequest, role, clearBatchEmailDraftRequest])
 
   const fileInputRef = React.useRef<HTMLInputElement>(null)
   const scrollContainerRef = React.useRef<HTMLDivElement>(null)
@@ -196,7 +221,7 @@ export function CandidateFeed({
   const rowVirtualizer = useVirtualizer({
     count: shouldVirtualize ? filteredCandidates.length : 0,
     getScrollElement: () => scrollContainerRef.current,
-    estimateSize: () => (feedViewMode === 'list' ? 62 : 148),
+    estimateSize: () => (feedViewMode === 'list' ? 68 : 164),
     overscan: 8,
     getItemKey: (index) => filteredCandidates[index]?.id ?? index,
   })
@@ -354,22 +379,20 @@ export function CandidateFeed({
             openDrawer(candidate.id)
           }
         }}
-        style={{ animationDelay: `${Math.min(index, 12) * 18}ms` }}
+        style={{ animationDelay: `${Math.min(index, 12) * 16}ms` }}
         className={cn(
-          'group relative grid cursor-pointer grid-cols-[auto_minmax(170px,1.2fr)_minmax(150px,1fr)_minmax(200px,2fr)_88px] items-center gap-3 border-b border-border-subtle bg-surface px-3.5 py-2.5 text-left transition-colors last:border-b-0 hover:bg-surface-hover max-lg:grid-cols-[auto_1fr_auto]',
-          (selected || active) && 'bg-accent-soft/70'
+          'group relative grid cursor-pointer grid-cols-[auto_minmax(180px,1.25fr)_minmax(150px,1fr)_minmax(220px,2fr)_92px] items-center gap-4 border-b border-border-subtle bg-surface px-4 py-3 text-left transition-colors last:border-b-0 hover:bg-surface-hover max-lg:grid-cols-[auto_1fr_auto]',
+          (selected || active) && 'bg-accent-soft/80'
         )}
       >
-        {/* 左侧 3px 语义指示条 */}
         <span
           className={cn(
-            'absolute inset-y-1 left-0 w-[3px] rounded-r-full',
+            'absolute inset-y-2 left-0 w-[3px] rounded-r-full',
             TIER_ANCHOR_CLASS[candidate.tier]
           )}
           aria-hidden="true"
         />
 
-        {/* 多选复选框 */}
         <div
           className="flex shrink-0 items-center pl-1"
           onClick={(e) => e.stopPropagation()}
@@ -384,40 +407,42 @@ export function CandidateFeed({
           />
         </div>
 
-        {/* 候选人编号 + 院校 */}
         <div className="min-w-0">
           <div className="flex items-center gap-1.5">
             <GateTrafficIcon candidate={candidate} />
-            <span className="tabular-nums-strict text-[13px] font-bold text-ink-primary">
+            <span className="tabular-nums-strict text-[13px] font-semibold text-ink-primary">
               {candidate.maskedName}
             </span>
-            <span className="rounded-badge border border-border-subtle bg-elevated-muted px-1.5 py-0.5 font-mono text-[10px] font-medium text-ink-secondary">
+            <span className="rounded-full bg-elevated-muted px-1.5 py-0.5 font-mono text-[10px] font-medium text-ink-secondary">
               {candidate.modelMode}
             </span>
           </div>
           <TruncatedText
             text={safeText(candidate.schoolPlaintext, '院校信息待补充')}
-            className="mt-0.5 block max-w-full text-[11px] text-ink-secondary"
+            className="mt-0.5 block max-w-full text-[11px] text-ink-muted"
           />
         </div>
 
-        {/* 推荐档位与风控徽标 */}
         <div className="flex flex-wrap items-center gap-1.5 max-lg:hidden">
           <Badge variant={TIER_BADGE_VARIANT[candidate.tier]}>{candidate.tier}</Badge>
+          {candidate.pipelineStage && candidate.pipelineStage !== 'screened' && (
+            <Badge variant={PIPELINE_STAGE_BADGE[candidate.pipelineStage].variant}>
+              {PIPELINE_STAGE_BADGE[candidate.pipelineStage].label}
+            </Badge>
+          )}
           {candidate.statusBadge && renderStatusBadge(candidate.statusBadge)}
         </div>
 
-        {/* AI 摘要 + 命中能力关键词 */}
         <div className="min-w-0 max-lg:hidden">
           <p className="truncate text-xs text-ink-secondary" title={candidate.aiSummary}>
             {safeText(candidate.aiSummary, '暂无 AI 初筛摘要，点击行查看原文证据。')}
           </p>
           {candidate.matchedSkills.length > 0 && (
-            <div className="mt-1 flex flex-wrap items-center gap-1">
+            <div className="mt-1.5 flex flex-wrap items-center gap-1">
               {candidate.matchedSkills.slice(0, 4).map((skill) => (
                 <span
                   key={skill}
-                  className="rounded-badge border border-border-subtle bg-canvas px-1.5 py-0 text-[10px] font-medium text-ink-secondary"
+                  className="rounded-full bg-elevated-muted/85 px-2 py-0.5 text-[10px] font-medium text-ink-secondary"
                 >
                   {skill}
                 </span>
@@ -431,27 +456,26 @@ export function CandidateFeed({
           )}
         </div>
 
-        {/* 右对齐综合得分 */}
         <div className="flex flex-col items-end justify-center">
           <div className="flex items-center gap-1.5">
             <Badge variant={TIER_BADGE_VARIANT[candidate.tier]} className="lg:hidden">
               {candidate.tier}
             </Badge>
-            <span className="tabular-nums-strict text-[15px] font-bold leading-none text-ink-primary">
+            <span className="tabular-nums-strict text-base font-semibold leading-none text-ink-primary">
               {fmtScore.format(score)}
             </span>
           </div>
           {showOverrideHint && (
             <span className="tabular-nums-strict mt-0.5 text-[10px] text-ink-muted">
-              原 {fmtScore.format(candidate.aiScore)}
+              AI {fmtScore.format(candidate.aiScore)}
             </span>
           )}
           <div
-            className="mt-1.5 h-1 w-14 overflow-hidden rounded-full bg-border-subtle"
+            className="mt-1.5 h-1 w-14 overflow-hidden rounded-full bg-elevated-muted"
             aria-hidden="true"
           >
             <div
-              className="h-full rounded-full transition-all duration-200"
+              className="h-full rounded-full transition-all duration-300"
               style={{
                 width: `${Math.min(100, Math.max(0, score))}%`,
                 backgroundColor: TIER_BAR_COLOR[candidate.tier],
@@ -484,21 +508,21 @@ export function CandidateFeed({
             openDrawer(candidate.id)
           }
         }}
-        style={{ animationDelay: `${Math.min(index, 12) * 28}ms` }}
+        style={{ animationDelay: `${Math.min(index, 12) * 24}ms` }}
         className={cn(
-          'layered-card group relative flex w-full cursor-pointer items-stretch gap-3 p-3.5 text-left',
+          'layered-card group relative flex w-full cursor-pointer items-stretch gap-3.5 p-5 text-left',
           (selected || active) && 'is-selected'
         )}
       >
-        {/* A6: 推荐等级左侧 3px 语义指示条 */}
+        {/* 左侧极细语义指示条 */}
         <span
-          className={cn('w-[3px] shrink-0 rounded-full', TIER_ANCHOR_CLASS[candidate.tier])}
+          className={cn('w-[3px] shrink-0 rounded-full opacity-90', TIER_ANCHOR_CLASS[candidate.tier])}
           aria-hidden="true"
         />
 
-        {/* 多选复选框（阻断冒泡避免误触抽屉） */}
+        {/* 多选复选框 */}
         <div
-          className="flex shrink-0 items-start pt-0.5"
+          className="flex shrink-0 items-start pt-1"
           onClick={(e) => e.stopPropagation()}
           onKeyDown={(e) => e.stopPropagation()}
         >
@@ -511,66 +535,67 @@ export function CandidateFeed({
           />
         </div>
 
-        {/* 中部核心区（A1 身份层 + A2 摘要 + 命中标签） */}
-        <div className="min-w-0 flex-1 space-y-2">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex min-w-0 items-center gap-2">
-              <GateTrafficIcon candidate={candidate} />
-              <span className="tabular-nums-strict text-sm font-bold text-ink-primary">
-                {candidate.maskedName}
-              </span>
-              <span className="rounded-badge border border-border-subtle bg-elevated-muted px-1.5 py-0.5 font-mono text-[11px] font-medium text-ink-secondary">
-                {candidate.modelMode}
-              </span>
+        {/* 主内容区 */}
+        <div className="min-w-0 flex-1 space-y-2.5">
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div className="min-w-0 space-y-0.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <GateTrafficIcon candidate={candidate} />
+                <span className="tabular-nums-strict text-[15px] font-semibold tracking-tight text-ink-primary">
+                  {candidate.maskedName}
+                </span>
+                <span className="rounded-full bg-elevated-muted px-2 py-0.5 font-mono text-[10px] font-medium text-ink-secondary">
+                  {candidate.modelMode}
+                </span>
+                <Badge variant={TIER_BADGE_VARIANT[candidate.tier]}>{candidate.tier}</Badge>
+                {candidate.pipelineStage && candidate.pipelineStage !== 'screened' && (
+                  <Badge variant={PIPELINE_STAGE_BADGE[candidate.pipelineStage].variant}>
+                    {PIPELINE_STAGE_BADGE[candidate.pipelineStage].label}
+                  </Badge>
+                )}
+                {candidate.statusBadge && renderStatusBadge(candidate.statusBadge)}
+              </div>
               <TruncatedText
                 text={safeText(candidate.schoolPlaintext, '院校信息待补充')}
-                className="max-w-[240px] text-xs text-ink-secondary"
+                className="block max-w-full text-xs text-ink-muted"
               />
             </div>
 
-            {/* A3/A4: 分数与状态标签右对齐 */}
-            <div className="flex flex-wrap items-center gap-2">
-              <Badge variant={TIER_BADGE_VARIANT[candidate.tier]}>{candidate.tier}</Badge>
-              {candidate.statusBadge && renderStatusBadge(candidate.statusBadge)}
-              <div className="flex items-center gap-2 pl-1">
-                <div className="text-right">
-                  <div className="tabular-nums-strict text-base font-bold leading-none text-ink-primary">
-                    {fmtScore.format(score)}
-                  </div>
-                  {showOverrideHint && (
-                    <div className="tabular-nums-strict mt-0.5 text-[10px] text-ink-muted">
-                      原 {fmtScore.format(candidate.aiScore)}
-                    </div>
-                  )}
+            {/* 苹果式极简大数字分数展示 */}
+            <div className="flex shrink-0 flex-col items-end">
+              <div className="tabular-nums-strict text-2xl font-semibold leading-none tracking-tight text-ink-primary">
+                {fmtScore.format(score)}
+              </div>
+              {showOverrideHint && (
+                <div className="tabular-nums-strict mt-1 text-[10px] text-ink-muted">
+                  AI 原分 {fmtScore.format(candidate.aiScore)}
                 </div>
+              )}
+              <div
+                className="mt-2 h-1 w-14 overflow-hidden rounded-full bg-elevated-muted"
+                aria-hidden="true"
+              >
                 <div
-                  className="h-1 w-12 shrink-0 overflow-hidden rounded-full bg-border-subtle"
-                  aria-hidden="true"
-                >
-                  <div
-                    className="h-full rounded-full transition-all duration-200"
-                    style={{
-                      width: `${Math.min(100, Math.max(0, score))}%`,
-                      backgroundColor: TIER_BAR_COLOR[candidate.tier],
-                    }}
-                  />
-                </div>
+                  className="h-full rounded-full transition-all duration-300"
+                  style={{
+                    width: `${Math.min(100, Math.max(0, score))}%`,
+                    backgroundColor: TIER_BAR_COLOR[candidate.tier],
+                  }}
+                />
               </div>
             </div>
           </div>
 
-          {/* A2: 单句评估要点 */}
           <p className="wrap-anywhere line-clamp-2 text-[13px] leading-relaxed text-ink-secondary">
             {safeText(candidate.aiSummary, '暂无 AI 初筛摘要，点击卡片查看原文证据。')}
           </p>
 
-          {/* 技能标签 */}
           {candidate.matchedSkills.length > 0 && (
             <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
               {candidate.matchedSkills.slice(0, 6).map((skill) => (
                 <span
                   key={skill}
-                  className="rounded-badge border border-border-subtle bg-canvas px-2 py-0.5 text-[11px] font-medium text-ink-secondary"
+                  className="rounded-full bg-elevated-muted/80 px-2.5 py-0.5 text-[11px] font-medium text-ink-secondary"
                 >
                   {skill}
                 </span>
@@ -592,7 +617,7 @@ export function CandidateFeed({
     label: string
     count: number | null
     sub: string
-    badgeVariant?: 'success' | 'warning' | 'danger'
+    dotClass?: string
   }> = [
     {
       key: 'all',
@@ -600,35 +625,35 @@ export function CandidateFeed({
       count: funnel ? funnel.totalCount : null,
       sub:
         funnel && funnel.averageScore !== null
-          ? `均分 ${fmtScore.format(funnel.averageScore)}`
-          : '均分 -',
+          ? `生效均分 ${fmtScore.format(funnel.averageScore)}`
+          : '暂无均分',
     },
     {
       key: '强烈推荐',
       label: '强烈推荐',
       count: funnel ? funnel.recommendedCount : null,
       sub: '建议优先进入面试',
-      badgeVariant: 'success',
+      dotClass: 'bg-success-solid',
     },
     {
       key: '建议复核',
       label: '建议复核',
       count: funnel ? funnel.reviewCount : null,
-      sub: '存在模型分歧或存疑点',
-      badgeVariant: 'warning',
+      sub: '存在模型分歧或疑点',
+      dotClass: 'bg-warning-solid',
     },
     {
       key: '不予推荐',
       label: '初筛淘汰',
       count: funnel ? funnel.rejectedCount : null,
-      sub: '门控拦截或低匹配度',
-      badgeVariant: 'danger',
+      sub: '硬门槛拦截或低匹配',
+      dotClass: 'bg-danger-solid',
     },
   ]
 
   return (
     <main
-      className="relative flex min-w-0 flex-1 flex-col bg-canvas"
+      className="relative flex min-w-0 flex-1 flex-col"
       onDragEnter={(e) => {
         if (role !== 'hr_admin') return
         e.preventDefault()
@@ -657,7 +682,6 @@ export function CandidateFeed({
         }
       }}
     >
-      {/* 隐藏上传控件 */}
       <input
         ref={fileInputRef}
         type="file"
@@ -672,134 +696,92 @@ export function CandidateFeed({
         }}
       />
 
-      {/* 顶部控制栏 */}
-      <header className="flex flex-wrap items-center justify-between gap-3 border-b border-border-subtle bg-surface px-5 py-3">
-        <div className="flex min-w-0 items-center gap-2.5">
-          <button
-            type="button"
-            onClick={() => setJdDrawerMobileOpen(true)}
-            className="inline-flex h-8 items-center gap-1.5 rounded-control border border-border-control bg-surface px-2.5 text-xs font-medium text-ink-primary hover:bg-surface-hover xl:hidden"
-            aria-label="打开岗位与权重配置"
-          >
-            <SlidersHorizontal className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
-            <span>岗位权重</span>
-          </button>
-
-          <div className="min-w-0">
-            <div className="flex items-center gap-2">
-              <h1 className="truncate text-[15px] font-bold text-ink-primary">
-                {activeJob ? activeJob.title : '智能筛选排名看板'}
-              </h1>
-              {isFetching && !isLoading && (
-                <RefreshCw
-                  className="h-3.5 w-3.5 animate-spin text-ink-muted"
-                  strokeWidth={1.75}
-                  aria-label="正在刷新数据"
-                />
-              )}
-            </div>
-            <p className="text-[11px] text-ink-muted">
-              按综合校准得分降序排列 · 支持 Ctrl+K 检索与键盘快捷复核
-            </p>
-          </div>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          {/* 跨平台免费模型热备与向量状态胶囊 */}
-          <ModelPoolStatusBadge />
-
-          {/* 搜索框 (Ctrl+K) */}
-          <div className="relative flex items-center">
-            <Search
-              className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-ink-muted"
-              strokeWidth={1.75}
-              aria-hidden="true"
-            />
-            <input
-              ref={searchInputRef}
-              type="search"
-              value={searchKeyword}
-              onChange={(e) => setSearchKeyword(e.target.value)}
-              placeholder="搜索代号、学校或技能 (Ctrl+K)"
-              className="h-[34px] w-56 rounded-control border border-border-control bg-surface pl-8 pr-3 text-xs text-ink-primary placeholder:text-ink-muted focus:border-border-focus sm:w-64"
-            />
-          </div>
-
-          {/* 权限角色切换器 */}
-          {role === 'hr_admin' ? (
-            <Button
-              variant="default"
-              size="default"
-              onClick={() => {
-                onSwitchToBlind()
-              }}
-              className="border-admin-border bg-admin-bg text-admin-fg hover:bg-warning-bg-hover"
-            >
-              <Eye className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
-              <span>当前：HR 管理员（点击切回盲筛）</span>
-            </Button>
-          ) : (
-            <Popover open={rolePopoverOpen} onOpenChange={setRolePopoverOpen}>
-              <PopoverTrigger asChild>
-                <Button
-                  variant="default"
-                  size="default"
-                  className="border-blind-border bg-blind-bg text-blind-fg"
-                >
-                  <Lock className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
-                  <span>当前：面试官盲筛（只读）</span>
-                </Button>
-              </PopoverTrigger>
-              <PopoverContent align="end" className="w-80">
-                <AdminLoginPopoverBody
-                  onCancel={() => setRolePopoverOpen(false)}
-                  onSuccess={() => setRolePopoverOpen(false)}
-                />
-              </PopoverContent>
-            </Popover>
-          )}
-
-          {/* 批量上传按钮（HR 可见） */}
-          {role === 'hr_admin' && (
-            <Button
-              variant="primary"
-              size="default"
-              loading={isUploading}
-              onClick={handleTriggerUploadClick}
-            >
-              <Upload className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
-              <span>批量上传</span>
-            </Button>
-          )}
-        </div>
-      </header>
-
-      {/* 向量索引降级告警横幅 */}
       {activeJob?.vectorDegraded && (
-        <div className="flex items-center gap-2 border-b border-warning-border bg-warning-bg px-5 py-2 text-xs text-warning-fg">
+        <div className="flex items-center gap-2 border-b border-warning-border bg-warning-bg/85 px-6 py-2 text-xs text-warning-fg">
           <AlertTriangle className="h-4 w-4 shrink-0" strokeWidth={1.75} aria-hidden="true" />
           <span>
-            当前岗位向量检索引擎处于降级模式，已自动回退至关键词精确匹配（BM25），召回覆盖率可能略受影响。
+            当前岗位向量检索引擎处于降级模式，已自动回退至关键词精确匹配（BM25）。
           </span>
         </div>
       )}
 
-      {/* 主滚动列表容器 */}
       <div
         ref={scrollContainerRef}
-        className="main-scroll-safe flex-1 overflow-y-auto px-5 py-4"
+        className="main-scroll-safe flex-1 overflow-y-auto px-5 py-6 sm:px-8"
       >
-        <div className="mx-auto max-w-[1120px] space-y-4">
-          {/* 漏斗统计卡片 4 栏 */}
-          <section aria-label="候选人漏斗统计" className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <div className="mx-auto max-w-[1160px] space-y-6">
+          {/* 岗位标题与极简动作区 */}
+          <div className="flex flex-wrap items-end justify-between gap-4">
+            <div className="min-w-0 space-y-1">
+              <div className="flex items-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => setJdDrawerMobileOpen(true)}
+                  className="inline-flex min-h-[30px] items-center gap-1.5 rounded-full border border-border-subtle bg-surface px-3 text-xs font-medium text-ink-primary shadow-card hover:border-border-control xl:hidden"
+                  aria-label="打开岗位与权重配置"
+                >
+                  <SlidersHorizontal className="h-3.5 w-3.5 text-accent" strokeWidth={1.85} aria-hidden="true" />
+                  <span>岗位权重</span>
+                </button>
+                <h1 className="truncate text-xl font-semibold tracking-tight text-ink-primary sm:text-2xl">
+                  {activeJob ? activeJob.title : '智能筛选排名看板'}
+                </h1>
+                {isFetching && !isLoading && (
+                  <RefreshCw
+                    className="h-4 w-4 animate-spin text-ink-muted"
+                    strokeWidth={1.75}
+                    aria-label="正在刷新数据"
+                  />
+                )}
+              </div>
+              <p className="text-xs text-ink-muted">
+                按生效综合得分降序排列 · 支持 <kbd className="rounded bg-elevated-muted px-1.5 py-0.5 font-mono text-[10px]">⌘K</kbd> 检索与双栏原文证据溯源
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2.5">
+              {/* Spotlight 胶囊搜索框 */}
+              <div className="relative flex items-center">
+                <Search
+                  className="pointer-events-none absolute left-3 h-3.5 w-3.5 text-ink-muted"
+                  strokeWidth={1.85}
+                  aria-hidden="true"
+                />
+                <input
+                  ref={searchInputRef}
+                  type="search"
+                  value={searchKeyword}
+                  onChange={(e) => setSearchKeyword(e.target.value)}
+                  placeholder="搜索代号、院校或技能…"
+                  className="apple-input min-h-[36px] w-56 rounded-full pl-9 pr-3.5 text-xs placeholder:text-ink-muted sm:w-64"
+                />
+              </div>
+
+              {role === 'hr_admin' && (
+                <Button
+                  variant="primary"
+                  size="default"
+                  loading={isUploading}
+                  onClick={handleTriggerUploadClick}
+                  className="rounded-full px-4"
+                >
+                  <Upload className="h-3.5 w-3.5" strokeWidth={1.85} aria-hidden="true" />
+                  <span>上传简历</span>
+                </Button>
+              )}
+            </div>
+          </div>
+
+          {/* Apple Bento 四格漏斗统计卡片 */}
+          <section aria-label="候选人漏斗统计" className="grid grid-cols-2 gap-3.5 lg:grid-cols-4">
             {isLoading
               ? Array.from({ length: 4 }).map((_, idx) => (
                   <div
                     key={idx}
-                    className="rounded-card border border-border-subtle bg-surface p-3.5"
+                    className="rounded-card border border-border-subtle bg-surface p-5 shadow-card"
                   >
                     <Skeleton className="h-3.5 w-20" />
-                    <Skeleton className="mt-2.5 h-7 w-14" />
+                    <Skeleton className="mt-3 h-8 w-16" />
                     <Skeleton className="mt-2 h-3 w-24" />
                   </div>
                 ))
@@ -811,42 +793,34 @@ export function CandidateFeed({
                       type="button"
                       onClick={() => setTierFilter(card.key)}
                       className={cn(
-                        'rounded-card border p-3.5 text-left transition-colors duration-150',
+                        'apple-squircle rounded-card border p-5 text-left transition-all duration-200',
                         isActive
-                          ? 'border-accent bg-accent-soft shadow-card'
-                          : 'border-border-subtle bg-surface hover:border-border-control hover:bg-surface-hover'
+                          ? 'border-accent bg-surface shadow-[0_0_0_2px_color-mix(in_oklab,var(--accent-primary)_18%,transparent),var(--shadow-glass)]'
+                          : 'border-border-subtle bg-surface shadow-card hover:border-border-control hover:shadow-glass'
                       )}
                     >
                       <div className="flex items-center justify-between gap-2">
                         <span className="text-xs font-medium text-ink-secondary">
                           {card.label}
                         </span>
-                        {card.badgeVariant && (
-                          <span
-                            className={cn(
-                              'h-2 w-2 rounded-full',
-                              card.badgeVariant === 'success' && 'bg-success-solid',
-                              card.badgeVariant === 'warning' && 'bg-warning-solid',
-                              card.badgeVariant === 'danger' && 'bg-danger-solid'
-                            )}
-                            aria-hidden="true"
-                          />
+                        {card.dotClass && (
+                          <span className={cn('h-2 w-2 rounded-full', card.dotClass)} aria-hidden="true" />
                         )}
                       </div>
-                      <div className="tabular-nums-strict mt-1.5 text-2xl font-bold text-ink-primary">
+                      <div className="tabular-nums-strict mt-2 text-[28px] font-semibold leading-none tracking-tight text-ink-primary">
                         {card.count !== null ? fmtInt.format(card.count) : '-'}
                       </div>
-                      <div className="mt-1 text-[11px] text-ink-muted">{card.sub}</div>
+                      <div className="mt-2 text-[11px] text-ink-muted">{card.sub}</div>
                     </button>
                   )
                 })}
           </section>
 
-          {/* 候选人视图切换与批量全选控制条 */}
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2.5">
+          {/* 列表控制条 */}
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+            <div className="flex items-center gap-3">
               {filteredCandidates.length > 0 && (
-                <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-ink-secondary select-none">
+                <label className="inline-flex cursor-pointer select-none items-center gap-2 text-xs font-medium text-ink-secondary">
                   <input
                     type="checkbox"
                     checked={allFilteredSelected}
@@ -859,14 +833,14 @@ export function CandidateFeed({
               )}
               <span className="tabular-nums-strict text-xs text-ink-muted">
                 共 {fmtInt.format(filteredCandidates.length)} 位候选人
-                {tierFilter !== 'all' ? `（已筛选：${tierFilter}）` : ''}
+                {tierFilter !== 'all' ? ` · 档位：${tierFilter}` : ''}
               </span>
             </div>
 
             <div
               role="group"
               aria-label="候选人展示视图切换"
-              className="inline-flex items-center rounded-control border border-border-control bg-surface p-0.5"
+              className="apple-segmented inline-flex items-center gap-0.5"
             >
               <button
                 type="button"
@@ -874,10 +848,8 @@ export function CandidateFeed({
                 aria-pressed={feedViewMode === 'card'}
                 onClick={() => setFeedViewMode('card')}
                 className={cn(
-                  'inline-flex h-7 items-center gap-1.5 rounded-[5px] px-2.5 text-xs font-medium transition-colors',
-                  feedViewMode === 'card'
-                    ? 'bg-accent-soft text-accent shadow-xs'
-                    : 'text-ink-secondary hover:text-ink-primary'
+                  'apple-segmented-item inline-flex min-h-[28px] items-center gap-1.5 px-3 py-1 text-xs font-medium',
+                  feedViewMode === 'card' ? 'text-ink-primary' : 'text-ink-secondary hover:text-ink-primary'
                 )}
               >
                 <LayoutGrid className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
@@ -889,10 +861,8 @@ export function CandidateFeed({
                 aria-pressed={feedViewMode === 'list'}
                 onClick={() => setFeedViewMode('list')}
                 className={cn(
-                  'inline-flex h-7 items-center gap-1.5 rounded-[5px] px-2.5 text-xs font-medium transition-colors',
-                  feedViewMode === 'list'
-                    ? 'bg-accent-soft text-accent shadow-xs'
-                    : 'text-ink-secondary hover:text-ink-primary'
+                  'apple-segmented-item inline-flex min-h-[28px] items-center gap-1.5 px-3 py-1 text-xs font-medium',
+                  feedViewMode === 'list' ? 'text-ink-primary' : 'text-ink-secondary hover:text-ink-primary'
                 )}
               >
                 <List className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
@@ -901,37 +871,37 @@ export function CandidateFeed({
             </div>
           </div>
 
-          {/* 候选人主列表区域（骨架 / 报错 / 空状态 / 卡片网格或高密度列表） */}
-          <section aria-label="候选人筛选列表" className="space-y-2.5">
+          {/* 候选人主列表区域 */}
+          <section aria-label="候选人筛选列表" className="space-y-3">
             {isLoading ? (
-              <div className="space-y-2.5">
-                {Array.from({ length: 5 }).map((_, idx) => (
+              <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+                {Array.from({ length: 4 }).map((_, idx) => (
                   <div
                     key={idx}
-                    className="rounded-card border border-border-subtle bg-surface p-4"
+                    className="rounded-card border border-border-subtle bg-surface p-5 shadow-card"
                   >
                     <div className="flex items-center justify-between">
-                      <Skeleton className="h-4 w-48" />
-                      <Skeleton className="h-5 w-24" />
+                      <Skeleton className="h-4 w-44" />
+                      <Skeleton className="h-6 w-14" />
                     </div>
-                    <Skeleton className="mt-3 h-3.5 w-full" />
+                    <Skeleton className="mt-3.5 h-3.5 w-full" />
                     <div className="mt-3 flex gap-2">
-                      <Skeleton className="h-4 w-16" />
-                      <Skeleton className="h-4 w-20" />
+                      <Skeleton className="h-5 w-16 rounded-full" />
+                      <Skeleton className="h-5 w-20 rounded-full" />
                     </div>
                   </div>
                 ))}
               </div>
             ) : isError ? (
-              <div className="rounded-card border border-danger-border bg-danger-bg p-5 text-danger-fg">
+              <div className="rounded-card border border-danger-border bg-danger-bg p-6 text-danger-fg">
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div className="space-y-1">
-                    <div className="flex items-center gap-2 text-sm font-bold">
-                      <ShieldAlert className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
-                      <span>无法获取真实后端筛选数据</span>
+                    <div className="flex items-center gap-2 text-sm font-semibold">
+                      <ShieldAlert className="h-4 w-4" strokeWidth={1.85} aria-hidden="true" />
+                      <span>无法获取后端筛选数据</span>
                     </div>
                     <p className="text-xs leading-relaxed">
-                      {errorMessage || '请确认 FastAPI 服务（127.0.0.1:8000）已启动并正常响应。'}
+                      {errorMessage || '请确认 FastAPI 后端服务（127.0.0.1:8000）正常运行。'}
                     </p>
                   </div>
                   <Button variant="default" size="sm" onClick={onRetryFeed}>
@@ -941,19 +911,19 @@ export function CandidateFeed({
                 </div>
               </div>
             ) : filteredCandidates.length === 0 ? (
-              <div className="rounded-card border border-dashed border-border-control bg-surface p-10 text-center">
-                <div className="mx-auto flex h-10 w-10 items-center justify-center rounded-full bg-elevated-muted text-ink-secondary">
+              <div className="rounded-card border border-dashed border-border-control bg-surface/85 px-6 py-14 text-center shadow-card">
+                <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-elevated-muted text-ink-secondary">
                   <Upload className="h-5 w-5" strokeWidth={1.75} aria-hidden="true" />
                 </div>
-                <h2 className="mt-3 text-sm font-bold text-ink-primary">
+                <h2 className="mt-4 text-sm font-semibold text-ink-primary">
                   {candidates.length === 0
                     ? '当前岗位暂无已评估候选人'
                     : '没有符合当前筛选条件的候选人'}
                 </h2>
-                <p className="mt-1 text-xs text-ink-secondary">
+                <p className="mx-auto mt-1.5 max-w-md text-xs text-ink-muted">
                   {candidates.length === 0
                     ? role === 'hr_admin'
-                      ? '将 PDF / DOCX / TXT / MD 简历拖拽至此区域，或点击右上角「批量上传」启动筛选任务。'
+                      ? '将 PDF / DOCX / TXT 简历拖拽至此画布，或点击右上角「上传简历」启动智能筛选。'
                       : '等待 HR 管理员导入或完成该岗位的简历筛选任务。'
                     : '尝试清空搜索关键词或切换上方的推荐层级过滤卡。'}
                 </p>
@@ -961,7 +931,7 @@ export function CandidateFeed({
                   <Button
                     variant="default"
                     size="sm"
-                    className="mt-4"
+                    className="mt-4 rounded-full"
                     onClick={() => {
                       setTierFilter('all')
                       setSearchKeyword('')
@@ -975,16 +945,16 @@ export function CandidateFeed({
               <div
                 className={cn(
                   feedViewMode === 'list' &&
-                    'overflow-hidden rounded-card border border-border-subtle bg-surface'
+                    'overflow-hidden rounded-card border border-border-subtle bg-surface shadow-card'
                 )}
               >
                 {feedViewMode === 'list' && (
-                  <div className="grid grid-cols-[auto_minmax(170px,1.2fr)_minmax(150px,1fr)_minmax(200px,2fr)_88px] items-center gap-3 border-b border-border-subtle bg-canvas px-3.5 py-2 text-[11px] font-semibold text-ink-muted max-lg:grid-cols-[auto_1fr_auto]">
+                  <div className="grid grid-cols-[auto_minmax(180px,1.25fr)_minmax(150px,1fr)_minmax(220px,2fr)_92px] items-center gap-4 border-b border-border-subtle bg-canvas/80 px-4 py-2.5 text-[11px] font-semibold text-ink-muted max-lg:grid-cols-[auto_1fr_auto]">
                     <span className="w-5" aria-hidden="true" />
                     <span>候选人 / 院校</span>
-                    <span className="max-lg:hidden">推荐档位与风控</span>
+                    <span className="max-lg:hidden">档位与阶段</span>
                     <span className="max-lg:hidden">AI 评估摘要与核心能力</span>
-                    <span className="text-right">综合得分</span>
+                    <span className="text-right">生效总分</span>
                   </div>
                 )}
                 <div
@@ -1007,7 +977,7 @@ export function CandidateFeed({
                           left: 0,
                           width: '100%',
                           transform: `translateY(${virtualRow.start}px)`,
-                          paddingBottom: feedViewMode === 'list' ? '0px' : '10px',
+                          paddingBottom: feedViewMode === 'list' ? '0px' : '12px',
                         }}
                       >
                         {feedViewMode === 'list'
@@ -1023,12 +993,12 @@ export function CandidateFeed({
                 data-testid="candidate-list-view"
                 className="overflow-hidden rounded-card border border-border-subtle bg-surface shadow-card"
               >
-                <div className="grid grid-cols-[auto_minmax(170px,1.2fr)_minmax(150px,1fr)_minmax(200px,2fr)_88px] items-center gap-3 border-b border-border-subtle bg-canvas px-3.5 py-2 text-[11px] font-semibold text-ink-muted max-lg:grid-cols-[auto_1fr_auto]">
+                <div className="grid grid-cols-[auto_minmax(180px,1.25fr)_minmax(150px,1fr)_minmax(220px,2fr)_92px] items-center gap-4 border-b border-border-subtle bg-canvas/80 px-4 py-2.5 text-[11px] font-semibold text-ink-muted max-lg:grid-cols-[auto_1fr_auto]">
                   <span className="w-5" aria-hidden="true" />
                   <span>候选人 / 院校</span>
-                  <span className="max-lg:hidden">推荐档位与风控</span>
+                  <span className="max-lg:hidden">档位与阶段</span>
                   <span className="max-lg:hidden">AI 评估摘要与核心能力</span>
-                  <span className="text-right">综合得分</span>
+                  <span className="text-right">生效总分</span>
                 </div>
                 <div>
                   {filteredCandidates.map((candidate, index) =>
@@ -1039,7 +1009,7 @@ export function CandidateFeed({
             ) : (
               <div
                 data-testid="candidate-card-view"
-                className="grid grid-cols-1 gap-3 lg:grid-cols-2"
+                className="grid grid-cols-1 gap-4 lg:grid-cols-2"
               >
                 {filteredCandidates.map((candidate, index) =>
                   renderCandidateCard(candidate, index)
@@ -1048,17 +1018,17 @@ export function CandidateFeed({
             )}
           </section>
 
-          {/* 底部隔离区折叠条 */}
+          {/* 异常隔离区折叠条 */}
           {quarantined.length > 0 && (
-            <section className="rounded-card border border-warning-border bg-surface">
+            <section className="overflow-hidden rounded-card border border-warning-border bg-surface shadow-card">
               <button
                 type="button"
                 onClick={() => setQuarantineOpen((v) => !v)}
-                className="flex w-full items-center justify-between px-4 py-2.5 text-left text-xs font-semibold text-warning-fg hover:bg-warning-bg"
+                className="flex w-full items-center justify-between px-5 py-3 text-left text-xs font-semibold text-warning-fg transition-colors hover:bg-warning-bg/50"
               >
                 <span className="flex items-center gap-2">
-                  <FileWarning className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
-                  <span>隔离区文档（{fmtInt.format(quarantined.length)} 份需人工处置）</span>
+                  <FileWarning className="h-4 w-4" strokeWidth={1.85} aria-hidden="true" />
+                  <span>异常文档隔离区（{fmtInt.format(quarantined.length)} 份待人工复核）</span>
                 </span>
                 {quarantineOpen ? (
                   <ChevronUp className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
@@ -1068,14 +1038,14 @@ export function CandidateFeed({
               </button>
 
               {quarantineOpen && (
-                <div className="divide-y divide-border-subtle border-t border-warning-border px-4 py-2">
+                <div className="divide-y divide-border-subtle border-t border-warning-border px-5 py-2">
                   {quarantined.map((doc) => (
                     <div
                       key={doc.id}
-                      className="flex flex-wrap items-center justify-between gap-2 py-2 text-xs"
+                      className="flex flex-wrap items-center justify-between gap-2 py-2.5 text-xs"
                     >
                       <div className="min-w-0 space-y-0.5">
-                        <div className="font-mono font-medium text-ink-primary">
+                        <div className="font-mono font-semibold text-ink-primary">
                           {doc.maskedFilename}
                         </div>
                         <div className="text-ink-secondary">{doc.reasonText}</div>
@@ -1099,78 +1069,127 @@ export function CandidateFeed({
         </div>
       </div>
 
-      {/* 拖拽全屏蒙层（仅管理员） */}
+      {/* 拖拽上传毛玻璃蒙层 */}
       {isDragOver && role === 'hr_admin' && (
         <div
-          className="pointer-events-none absolute inset-0 z-30 flex flex-col items-center justify-center border-2 border-dashed border-accent bg-accent-soft/85 backdrop-blur-sm"
+          className="glass-panel pointer-events-none absolute inset-4 z-30 flex flex-col items-center justify-center rounded-[24px] border-2 border-dashed border-accent"
           aria-live="polite"
         >
-          <Upload className="h-10 w-10 text-accent" strokeWidth={1.75} aria-hidden="true" />
-          <p className="mt-3 text-base font-bold text-ink-primary">
+          <span className="flex h-14 w-14 items-center justify-center rounded-full bg-accent-soft text-accent">
+            <Upload className="h-6 w-6" strokeWidth={1.85} aria-hidden="true" />
+          </span>
+          <p className="mt-4 text-base font-semibold text-ink-primary">
             松手即刻提交至「{activeJob?.title ?? '当前岗位'}」解析队列
           </p>
           <p className="mt-1 text-xs text-ink-secondary">
-            支持 .pdf / .docx / .txt / .md，自动拦阻旧版 .doc、超限 10MB 与 SHA-256 重复文件
+            支持 .pdf / .docx / .txt，自动拦截超限 10MB 与 SHA-256 重复文件
           </p>
         </div>
       )}
 
-      {/* 底部多选悬浮操作坞 (Floating Dock) */}
+      {/* 底部 Apple Liquid Glass 悬浮批量操作坞 */}
       {selectedCandidateIds.length > 0 && (
-        <div className="pointer-events-none fixed bottom-5 left-1/2 z-30 -translate-x-1/2 px-4">
-          <div className="pointer-events-auto flex flex-wrap items-center gap-2 rounded-card border border-border-control bg-surface/90 px-4 py-2.5 shadow-floating backdrop-blur-md">
-            <span className="tabular-nums-strict pr-2 text-xs font-semibold text-ink-primary">
-              已选中 {fmtInt.format(selectedCandidateIds.length)} 位候选人
+        <div className="pointer-events-none fixed bottom-6 left-1/2 z-30 -translate-x-1/2 px-4">
+          <div className="glass-dock dock-motion pointer-events-auto flex flex-wrap items-center gap-2 rounded-full px-4 py-2">
+            <span className="tabular-nums-strict pl-1 pr-2 text-xs font-semibold text-ink-primary">
+              已选 {fmtInt.format(selectedCandidateIds.length)} 人
             </span>
 
-            {role === 'hr_admin' && (
+            {selectedCandidateIds.length >= 2 && (
               <Button
                 variant="default"
                 size="sm"
-                loading={isArbitrating}
-                onClick={() => void handleArbitrateSelected()}
+                className="rounded-full"
+                onClick={() =>
+                  openCopilotWithPrompt(
+                    '对比我当前勾选的候选人，从核心技能深度、量化业绩、岗位 Gap 与风险四个维度输出横向 PK 表格并给出约面优先级建议。'
+                  )
+                }
               >
-                <Sparkles className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
-                <span>三模型交叉仲裁</span>
+                <Bot className="h-3.5 w-3.5 text-accent" strokeWidth={1.85} aria-hidden="true" />
+                <span>AI 横向 PK</span>
               </Button>
+            )}
+
+            {role === 'hr_admin' && (
+              <>
+                <Button
+                  variant="primary"
+                  size="sm"
+                  className="rounded-full"
+                  onClick={() => setBatchEmailDialog({ open: true, mode: 'invite' })}
+                >
+                  <Mail className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
+                  <span>批量约面</span>
+                </Button>
+                <Button
+                  variant="default"
+                  size="sm"
+                  className="rounded-full"
+                  onClick={() => setBatchEmailDialog({ open: true, mode: 'reject' })}
+                >
+                  <UserX className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
+                  <span>婉拒入库</span>
+                </Button>
+                <Button
+                  variant="default"
+                  size="sm"
+                  className="rounded-full"
+                  onClick={() => setBatchEmailDialog({ open: true, mode: 'pass' })}
+                >
+                  <Send className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
+                  <span>面试通过</span>
+                </Button>
+                <Button
+                  variant="default"
+                  size="sm"
+                  className="rounded-full"
+                  loading={isArbitrating}
+                  onClick={() => void handleArbitrateSelected()}
+                >
+                  <Sparkles className="h-3.5 w-3.5 text-accent" strokeWidth={1.75} aria-hidden="true" />
+                  <span>三模型仲裁</span>
+                </Button>
+              </>
             )}
 
             <Button
               variant="default"
               size="sm"
+              className="rounded-full"
               loading={isExporting}
               onClick={() => void handleExportExcel(false)}
             >
               <Download className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
-              <span>脱敏导出 Excel</span>
+              <span>脱敏导出</span>
             </Button>
 
             {role === 'hr_admin' && (
               <Button
-                variant="primary"
+                variant="default"
                 size="sm"
+                className="rounded-full"
                 loading={isExporting}
                 onClick={() => setPiiExportDialogOpen(true)}
               >
-                <ShieldCheck className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
-                <span>全量导出（含 PII）</span>
+                <ShieldCheck className="h-3.5 w-3.5 text-admin-fg" strokeWidth={1.75} aria-hidden="true" />
+                <span>含 PII 导出</span>
               </Button>
             )}
 
-            <Button variant="ghost" size="sm" onClick={clearSelection}>
+            <Button variant="ghost" size="sm" className="rounded-full" onClick={clearSelection}>
               清空
             </Button>
           </div>
         </div>
       )}
 
-      {/* 解敏全量导出二次确认 Dialog */}
       <Dialog open={piiExportDialogOpen} onOpenChange={setPiiExportDialogOpen}>
         <DialogContent>
           <DialogHeader>
             <DialogTitle>确认导出包含个人隐私信息（PII）的报表？</DialogTitle>
             <DialogDescription>
-              本次将导出 {fmtInt.format(selectedCandidateIds.length)} 位候选人的真实姓名与联系方式明文。导出动作将记入系统审计日志，请确保仅用于授权招聘流程。
+              本次将导出 {fmtInt.format(selectedCandidateIds.length)} 位候选人的真实姓名与联系方式明文（永不导出身份证号）。导出动作将强制写入不可篡改审计日志。
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
@@ -1187,6 +1206,19 @@ export function CandidateFeed({
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      <BatchEmailDialog
+        open={batchEmailDialog.open}
+        mode={batchEmailDialog.mode}
+        jobId={activeJob?.id ?? null}
+        jobTitle={activeJob?.title ?? ''}
+        selectedCandidates={candidates.filter((c) => selectedCandidateIds.includes(c.id))}
+        onOpenChange={(open) => setBatchEmailDialog((prev) => ({ ...prev, open }))}
+        onCompleted={() => {
+          clearSelection()
+          onRefreshFeed()
+        }}
+      />
     </main>
   )
 }

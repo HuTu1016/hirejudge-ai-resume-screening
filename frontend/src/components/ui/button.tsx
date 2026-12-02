@@ -4,23 +4,25 @@ import { Loader2 } from 'lucide-react'
 import { cn } from '@/lib/utils'
 
 const buttonVariants = cva(
-  'inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-control border font-medium transition-colors duration-150 disabled:cursor-not-allowed disabled:bg-elevated-muted disabled:text-ink-disabled disabled:border-border-subtle',
+  'inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-control border font-medium transition-all duration-150 active:scale-[0.985] disabled:cursor-not-allowed disabled:opacity-50 disabled:active:scale-100',
   {
     variants: {
       variant: {
         default:
-          'border-border-control bg-surface text-ink-primary hover:bg-surface-hover hover:border-border-control-hover active:bg-surface-active',
+          'border-border-control bg-surface text-ink-primary shadow-[0_1px_2px_rgba(0,0,0,0.03)] hover:bg-surface-hover hover:border-border-control-hover active:bg-surface-active',
         primary:
-          'border-accent bg-accent text-ink-on-accent hover:bg-accent-hover hover:border-accent-hover active:bg-accent-active',
+          'border-transparent bg-accent text-ink-on-accent shadow-[0_1px_3px_rgba(0,113,227,0.28)] hover:bg-accent-hover active:bg-accent-active',
         danger:
-          'border-danger-solid bg-danger-solid text-ink-on-accent hover:bg-danger-solid-hover hover:border-danger-solid-hover',
+          'border-transparent bg-danger-solid text-ink-on-accent shadow-[0_1px_3px_rgba(215,0,21,0.24)] hover:bg-danger-solid-hover',
         ghost:
-          'border-transparent bg-transparent text-ink-secondary hover:bg-surface-hover hover:text-ink-primary',
+          'border-transparent bg-transparent text-ink-secondary hover:bg-elevated-muted/75 hover:text-ink-primary',
+        glass:
+          'glass-panel text-ink-primary hover:bg-surface active:scale-[0.985]',
       },
       size: {
-        default: 'h-[34px] px-3 text-[13px]',
-        sm: 'h-[28px] px-2.5 text-xs',
-        icon: 'h-9 w-9 p-0',
+        default: 'min-h-[34px] px-3.5 py-1.5 text-[13px]',
+        sm: 'min-h-[28px] px-2.5 py-1 text-xs',
+        icon: 'h-9 w-9 p-0 rounded-full',
       },
     },
     defaultVariants: {
@@ -37,7 +39,7 @@ export interface ButtonProps
   loading?: boolean
 }
 
-/** 智筛工程风工具按钮（严格遵循 Tier 2 语义变量与五态交互规范） */
+/** Apple 极简交互按钮（无固定 height 截断，支持玻璃与主色态） */
 export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
   ({ className, variant, size, loading = false, disabled, children, type = 'button', ...props }, ref) => {
     return (

@@ -4,9 +4,22 @@ import { getMemoryAdminToken, setMemoryAdminToken } from '@/api/auth-token'
 import { logoutHrAdmin } from '@/api/hirejudge'
 import type { RecommendationTier, RoleMode } from '@/types/hirejudge'
 
+export type WorkspaceView = 'screening' | 'talent_pool' | 'offers' | 'governance'
+export type OfferCenterTab = 'offers' | 'outbox'
+export type GovernanceTab = 'sandbox' | 'lexicon' | 'audit' | 'eval'
+
 const SESSION_JOB_KEY = 'hirejudge:active_job_id'
 const SESSION_BATCHES_KEY = 'hirejudge:active_batch_ids'
+const THEME_STORAGE_KEY = 'hirejudge_theme'
 const WHITELIST_KEYS = new Set([SESSION_JOB_KEY, SESSION_BATCHES_KEY])
+
+function readInitialDarkMode(): boolean {
+  try {
+    return window.localStorage.getItem(THEME_STORAGE_KEY) === 'dark'
+  } catch {
+    return false
+  }
+}
 
 function readSessionJobId(): string | null {
   try {
@@ -52,6 +65,10 @@ export interface WorkbenchState {
   hasConfirmedAdminInSession: boolean
   adminUsername: string | null
   darkMode: boolean
+  activeWorkspaceView: WorkspaceView
+  offerCenterTab: OfferCenterTab
+  governanceTab: GovernanceTab
+  sidebarCollapsed: boolean
   activeJobId: string | null
   activeBatchIds: string[]
   tierFilter: 'all' | RecommendationTier
@@ -65,6 +82,13 @@ export interface WorkbenchState {
   safetyDialogOpen: boolean
   jobCreateDialogOpen: boolean
   evalLabDialogOpen: boolean
+  emailOutboxDialogOpen: boolean
+  talentPoolDialogOpen: boolean
+  offerCenterDialogOpen: boolean
+  offerDraftTarget: { jobId: string; candidateId: string; candidateCode: string; jobTitle: string } | null
+  copilotOpen: boolean
+  copilotPendingPrompt: string | null
+  batchEmailDraftRequest: { mode: 'invite' | 'reject' | 'pass'; candidateIds: string[]; seq: number } | null
   jdDrawerMobileOpen: boolean
   overrideDirty: boolean
   toastMessage: string | null
@@ -72,6 +96,10 @@ export interface WorkbenchState {
   activeObjectUrls: string[]
 
   setDarkMode: (dark: boolean) => void
+  setActiveWorkspaceView: (view: WorkspaceView) => void
+  setOfferCenterTab: (tab: OfferCenterTab) => void
+  setGovernanceTab: (tab: GovernanceTab) => void
+  setSidebarCollapsed: (collapsed: boolean) => void
   setActiveJobId: (jobId: string | null) => void
   addBatchId: (batchId: string) => void
   removeBatchId: (batchId: string) => void
@@ -79,6 +107,7 @@ export interface WorkbenchState {
   setFeedViewMode: (mode: 'card' | 'list') => void
   setSearchKeyword: (kw: string) => void
   toggleSelectCandidate: (id: string, checked?: boolean) => void
+  setSelectedCandidateIds: (ids: string[]) => void
   clearSelection: () => void
   openDrawer: (candidateId: string) => void
   closeDrawer: () => void
@@ -88,6 +117,15 @@ export interface WorkbenchState {
   setSafetyDialogOpen: (open: boolean) => void
   setJobCreateDialogOpen: (open: boolean) => void
   setEvalLabDialogOpen: (open: boolean) => void
+  setEmailOutboxDialogOpen: (open: boolean) => void
+  setTalentPoolDialogOpen: (open: boolean) => void
+  setOfferCenterDialogOpen: (open: boolean) => void
+  openOfferDraftForCandidate: (target: { jobId: string; candidateId: string; candidateCode: string; jobTitle: string } | null) => void
+  setCopilotOpen: (open: boolean) => void
+  openCopilotWithPrompt: (prompt: string) => void
+  consumeCopilotPendingPrompt: () => void
+  requestOpenBatchEmailFromCopilot: (mode: 'invite' | 'reject' | 'pass', candidateIds: string[]) => void
+  clearBatchEmailDraftRequest: () => void
   setJdDrawerMobileOpen: (open: boolean) => void
   setOverrideDirty: (dirty: boolean) => void
   showToast: (msg: string) => void
@@ -107,7 +145,11 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   viewEpoch: 1,
   hasConfirmedAdminInSession: false,
   adminUsername: null,
-  darkMode: false,
+  darkMode: readInitialDarkMode(),
+  activeWorkspaceView: 'screening',
+  offerCenterTab: 'offers',
+  governanceTab: 'sandbox',
+  sidebarCollapsed: false,
   activeJobId: readSessionJobId(),
   activeBatchIds: readSessionBatchIds(),
   tierFilter: 'all',
@@ -121,13 +163,41 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   safetyDialogOpen: false,
   jobCreateDialogOpen: false,
   evalLabDialogOpen: false,
+  emailOutboxDialogOpen: false,
+  talentPoolDialogOpen: false,
+  offerCenterDialogOpen: false,
+  offerDraftTarget: null,
+  copilotOpen: false,
+  copilotPendingPrompt: null,
+  batchEmailDraftRequest: null,
   jdDrawerMobileOpen: false,
   overrideDirty: false,
   toastMessage: null,
   adminAbortController: new AbortController(),
   activeObjectUrls: [],
 
-  setDarkMode: (dark) => set({ darkMode: dark }),
+  setDarkMode: (dark) => {
+    try {
+      window.localStorage.setItem(THEME_STORAGE_KEY, dark ? 'dark' : 'light')
+    } catch {
+      // 忽略存储不可用异常
+    }
+    set({ darkMode: dark })
+  },
+
+  setActiveWorkspaceView: (view) =>
+    set((s) => ({
+      activeWorkspaceView: view,
+      // 离开筛选视图时收拢孤立抽屉态，防止遮挡新视图
+      activeCandidateId: view === 'screening' ? s.activeCandidateId : null,
+      overrideDirty: view === 'screening' ? s.overrideDirty : false,
+      islandOpen: false,
+      offerDraftTarget: view === 'offers' ? s.offerDraftTarget : null,
+    })),
+
+  setOfferCenterTab: (offerCenterTab) => set({ offerCenterTab }),
+  setGovernanceTab: (governanceTab) => set({ governanceTab }),
+  setSidebarCollapsed: (sidebarCollapsed) => set({ sidebarCollapsed }),
 
   setActiveJobId: (jobId) => {
     try {
@@ -177,10 +247,13 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       return s
     }),
 
+  setSelectedCandidateIds: (ids) => set({ selectedCandidateIds: Array.from(new Set(ids)) }),
+
   clearSelection: () => set({ selectedCandidateIds: [] }),
 
   openDrawer: (candidateId) =>
     set({
+      activeWorkspaceView: 'screening',
       activeCandidateId: candidateId,
       activeEvidenceIndex: 0,
       drawerTab: 'right',
@@ -206,9 +279,62 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       }
     }),
 
-  setSafetyDialogOpen: (safetyDialogOpen) => set({ safetyDialogOpen }),
+  // 兼容旧调用入口（含 Copilot Action Card）：无缝路由至新一级全屏工作视图
+  setSafetyDialogOpen: (open) =>
+    set({
+      safetyDialogOpen: false,
+      ...(open ? { activeWorkspaceView: 'governance', governanceTab: 'sandbox', activeCandidateId: null } : {}),
+    }),
   setJobCreateDialogOpen: (jobCreateDialogOpen) => set({ jobCreateDialogOpen }),
-  setEvalLabDialogOpen: (evalLabDialogOpen) => set({ evalLabDialogOpen }),
+  setEvalLabDialogOpen: (open) =>
+    set({
+      evalLabDialogOpen: false,
+      ...(open ? { activeWorkspaceView: 'governance', governanceTab: 'eval', activeCandidateId: null } : {}),
+    }),
+  setEmailOutboxDialogOpen: (open) =>
+    set({
+      emailOutboxDialogOpen: false,
+      ...(open ? { activeWorkspaceView: 'offers', offerCenterTab: 'outbox', activeCandidateId: null } : {}),
+    }),
+  setTalentPoolDialogOpen: (open) =>
+    set({
+      talentPoolDialogOpen: false,
+      ...(open ? { activeWorkspaceView: 'talent_pool', activeCandidateId: null } : {}),
+    }),
+  setOfferCenterDialogOpen: (open) =>
+    set((s) => ({
+      offerCenterDialogOpen: false,
+      ...(open
+        ? { activeWorkspaceView: 'offers', offerCenterTab: 'offers', activeCandidateId: null }
+        : { offerDraftTarget: null }),
+      ...(open ? {} : { offerDraftTarget: s.activeWorkspaceView === 'offers' ? s.offerDraftTarget : null }),
+    })),
+  openOfferDraftForCandidate: (target) =>
+    set({
+      offerDraftTarget: target,
+      activeWorkspaceView: 'offers',
+      offerCenterTab: 'offers',
+      activeCandidateId: null,
+      overrideDirty: false,
+    }),
+  setCopilotOpen: (copilotOpen) => set({ copilotOpen }),
+  openCopilotWithPrompt: (prompt) =>
+    set({
+      copilotOpen: true,
+      copilotPendingPrompt: prompt,
+    }),
+  consumeCopilotPendingPrompt: () => set({ copilotPendingPrompt: null }),
+  requestOpenBatchEmailFromCopilot: (mode, candidateIds) =>
+    set((s) => ({
+      activeWorkspaceView: 'screening',
+      selectedCandidateIds: Array.from(new Set(candidateIds)),
+      batchEmailDraftRequest: {
+        mode,
+        candidateIds: Array.from(new Set(candidateIds)),
+        seq: (s.batchEmailDraftRequest?.seq ?? 0) + 1,
+      },
+    })),
+  clearBatchEmailDraftRequest: () => set({ batchEmailDraftRequest: null }),
   setJdDrawerMobileOpen: (jdDrawerMobileOpen) => set({ jdDrawerMobileOpen }),
   setOverrideDirty: (overrideDirty) => set({ overrideDirty }),
 
@@ -265,11 +391,21 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       adminUsername: null,
       viewEpoch: nextEpoch,
       adminAbortController: nextAbort,
+      activeWorkspaceView: 'screening',
+      offerCenterTab: 'offers',
+      governanceTab: 'sandbox',
       selectedCandidateIds: [],
       overrideDirty: false,
       safetyDialogOpen: false,
       jobCreateDialogOpen: false,
       evalLabDialogOpen: false,
+      emailOutboxDialogOpen: false,
+      talentPoolDialogOpen: false,
+      offerCenterDialogOpen: false,
+      offerDraftTarget: null,
+      copilotOpen: false,
+      copilotPendingPrompt: null,
+      batchEmailDraftRequest: null,
       islandOpen: false,
       activeObjectUrls: [],
     })
