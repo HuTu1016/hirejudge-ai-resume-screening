@@ -50,6 +50,7 @@ async def _summary_node(state: ScreeningGraphState) -> dict[str, Any]:
         resume_meta=state["resume_meta"],
         matching_result=state["matching_result"],
         risk_redline_hits=merged_redlines,
+        sanitized_text=state["sanitized_text"],
     )
     return {"summary_result": res}
 
@@ -124,4 +125,5 @@ async def run_screening_graph(
         "ai_summary": sum_res["ai_summary"],
         "recommend_reasons": sum_res["recommend_reasons"],
         "risk_points": sum_res["risk_points"],
+        "interview_questions": sum_res.get("interview_questions", []),
     }

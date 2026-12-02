@@ -74,6 +74,28 @@ class Settings(BaseSettings):
     enable_eval_lab: bool = True
     upload_dir: str = "uploads"
 
+    # QQ 邮箱 SMTP SSL 通知配置（未配授权码或 SMTP_DRY_RUN=true 时自动走安全沙盒预演模式）
+    company_name: str = "智筛 HireJudge 招聘团队"
+    qq_mail_user: str = ""
+    qq_mail_auth_code: str = ""
+    qq_mail_from_name: str = "智筛 HireJudge 招聘团队"
+    smtp_host: str = "smtp.qq.com"
+    smtp_port: int = 465
+    smtp_dry_run: bool = True
+
+    @property
+    def qq_mail_ready(self) -> bool:
+        """是否已配置有效 QQ 邮箱授权码且关闭沙盒预演模式。"""
+        user = (self.qq_mail_user or "").strip()
+        code = (self.qq_mail_auth_code or "").strip()
+        return (
+            not self.smtp_dry_run
+            and bool(user)
+            and "@" in user
+            and bool(code)
+            and not code.startswith("replace-")
+        )
+
     @field_validator("pii_vault_aes_key")
     @classmethod
     def validate_aes_key_bytes(cls, value: str) -> str:

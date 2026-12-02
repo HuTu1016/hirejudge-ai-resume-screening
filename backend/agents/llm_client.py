@@ -3,6 +3,7 @@ import json
 import logging
 import re
 import time
+from collections.abc import AsyncIterator
 from typing import Any
 from openai import AsyncOpenAI
 from core.config import ModelSlot, get_settings
@@ -355,3 +356,103 @@ async def call_llm_json(
         allow_rotation=True,
     )
     return res[1] if res is not None else None
+
+
+async def stream_llm_chat_with_model(
+    messages: list[dict[str, str]],
+    temperature: float = 0.2,
+    max_tokens: int = 1800,
+    preferred_model: str | None = None,
+) -> AsyncIterator[tuple[str, str]]:
+    """
+    跨平台免费模型池有序流式对话调用（供 Copilot SSE 实时输出）：
+    - 产出二元组事件：("slot", slot_id) 表示首包就绪，随后连续产出 ("delta", text_chunk)；
+    - 若某槽位在产出首包前触发额度耗尽或异常，自动熔断并无感切换至下一可用槽位；
+    - 若未配置任何 Key 则直接结束（由上层触发确定性降级）；
+    - 若全部免费模型均已耗尽则抛出 AllFreeModelsExhaustedError。
+    """
+    global _LAST_ACTIVE_SLOT
+
+    slots = get_settings().ordered_model_slots
+    if not slots:
+        logger.debug("No LLM API keys configured; Copilot streaming will use deterministic fallback.")
+        return
+
+    pool_ids = [s.slot_id for s in slots]
+    exhausted_map = await _sync_exhausted_from_redis()
+    if all(sid in exhausted_map for sid in pool_ids):
+        raise AllFreeModelsExhaustedError(pool_ids)
+
+    ordered_candidates: list[ModelSlot] = []
+    if preferred_model:
+        matched = _match_preferred_slot(slots, preferred_model)
+        if matched is not None:
+            ordered_candidates.append(matched)
+    for s in slots:
+        if all(existing.slot_id != s.slot_id for existing in ordered_candidates):
+            ordered_candidates.append(s)
+
+    candidates = [s for s in ordered_candidates if s.slot_id not in exhausted_map]
+    if not candidates:
+        raise AllFreeModelsExhaustedError(pool_ids)
+
+    for slot in candidates:
+        t0 = time.perf_counter()
+        client = _get_openai_client(slot)
+        yielded_any = False
+        try:
+            kwargs: dict[str, Any] = {
+                "model": slot.model,
+                "temperature": temperature,
+                "max_tokens": max_tokens,
+                "messages": messages,
+                "stream": True,
+            }
+            extra_body = slot.thinking_extra_body
+            if extra_body:
+                kwargs["extra_body"] = extra_body
+
+            stream = await client.chat.completions.create(**kwargs)
+            async for chunk in stream:
+                if not chunk.choices:
+                    continue
+                delta = chunk.choices[0].delta
+                text_piece = getattr(delta, "content", None) or ""
+                if not text_piece:
+                    continue
+                if not yielded_any:
+                    yielded_any = True
+                    _LAST_ACTIVE_SLOT = slot.slot_id
+                    yield ("slot", slot.slot_id)
+                yield ("delta", text_piece)
+
+            if yielded_any:
+                elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+                logger.info("LLM stream succeeded [slot=%s, latency_ms=%s]", slot.slot_id, elapsed_ms)
+                return
+        except Exception as exc:
+            elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+            if is_quota_exhausted_error(exc):
+                reason = str(exc)
+                await mark_model_exhausted(slot.slot_id, reason)
+                exhausted_map[slot.slot_id] = reason
+                logger.warning(
+                    "流式模型 [%s] 额度已耗尽（latency_ms=%s），切换下一槽位",
+                    slot.slot_id,
+                    elapsed_ms,
+                )
+            else:
+                logger.warning(
+                    "LLM stream failed [slot=%s, latency_ms=%s]: %s",
+                    slot.slot_id,
+                    elapsed_ms,
+                    exc,
+                )
+            # 若已向前端输出部分内容，则停止重试避免拼接断裂
+            if yielded_any:
+                return
+            continue
+
+    if all(sid in exhausted_map for sid in pool_ids):
+        raise AllFreeModelsExhaustedError(pool_ids)
+

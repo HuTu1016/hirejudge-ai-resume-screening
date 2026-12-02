@@ -343,20 +343,20 @@ async def process_single_batch_item(
             vec_literal,
         )
 
-    # 写入或更新 screenings 评估结果表
+    # 写入或更新 screenings 评估结果表（同步落盘 5 道多维度 P0 级面试题）
     await conn.execute(
         """
         INSERT INTO screenings (
             resume_id, job_id, model_mode, knockout_failed, failed_dealbreakers,
             has_prompt_injection, payload_sanitized_diff, ai_score, tier, status_badge,
             dimension_scores, dimension_breakdown, matched_skills, ai_summary,
-            recommend_reasons, risk_points, jury_status, model_disagreements
+            recommend_reasons, risk_points, jury_status, model_disagreements, interview_questions
         )
         VALUES (
             $1, $2, '1M', $3, $4::jsonb,
             $5, $6, $7, $8, $9,
             $10::jsonb, $11::jsonb, $12::jsonb, $13,
-            $14::jsonb, $15::jsonb, $16, $17::jsonb
+            $14::jsonb, $15::jsonb, $16, $17::jsonb, $18::jsonb
         )
         ON CONFLICT (resume_id, job_id) DO UPDATE SET
             knockout_failed = EXCLUDED.knockout_failed,
@@ -374,6 +374,7 @@ async def process_single_batch_item(
             ai_summary = EXCLUDED.ai_summary,
             recommend_reasons = EXCLUDED.recommend_reasons,
             risk_points = EXCLUDED.risk_points,
+            interview_questions = EXCLUDED.interview_questions,
             version = screenings.version + 1
         """,
         resume_id,
@@ -395,6 +396,7 @@ async def process_single_batch_item(
         json.dumps(graph_res["model_disagreements"], ensure_ascii=False)
         if graph_res["model_disagreements"] is not None
         else None,
+        json.dumps(graph_res.get("interview_questions", []), ensure_ascii=False),
     )
 
     final_stage = (

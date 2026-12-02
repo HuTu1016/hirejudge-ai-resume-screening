@@ -1,5 +1,6 @@
 from typing import Any
 
+from agents.interview_agent import generate_p0_interview_questions
 from agents.llm_client import call_llm_json, is_llm_configured
 from schemas.hirejudge import JobProfile
 
@@ -26,6 +27,7 @@ async def generate_explainable_summary(
     resume_meta: dict[str, Any],
     matching_result: dict[str, Any],
     risk_redline_hits: list[str],
+    sanitized_text: str = "",
 ) -> dict[str, Any]:
     """
     SummaryAgent（全行业通用）：将四维证据核验明细、命中能力与风控信号合成为：
@@ -136,9 +138,20 @@ async def generate_explainable_summary(
     if not risk_points:
         risk_points.append("未命中任何风控红线或硬门槛淘汰项；建议面试时结合核心业绩与项目证据 [E1] 开展深度实务追问。")
 
+    interview_questions = await generate_p0_interview_questions(
+        job=job,
+        sanitized_text=sanitized_text or "\n".join(str(s.get("description") or "") for s in resume_meta.get("sections", [])),
+        sections=resume_meta.get("sections", []),
+        matched_skills=matched_skills,
+        missing_skills=missing_skills,
+        risk_points=risk_points,
+        force_llm=False,  # 批处理主链路默认零额外延迟生成确定性锚定5题，支持抽屉内一键触发 LLM 深度刷新
+    )
+
     return {
         "ai_summary": ai_summary,
         "recommend_reasons": recommend_reasons,
         "risk_points": risk_points,
         "dimension_scores": dim_scores,
+        "interview_questions": interview_questions,
     }

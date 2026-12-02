@@ -20,6 +20,10 @@ TAG_BATCHES = "04-简历批处理与三模型仲裁"
 TAG_CANDIDATES = "05-候选人核验与解敏校准"
 TAG_SAFETY = "06-隐私脱敏红线与审计日志"
 TAG_EVAL = "07-九项量化门控评测实验室"
+TAG_EMAILS = "08-QQ邮箱通知与腾讯会议约面"
+TAG_TALENT_POOL = "09-企业人才库与跨岗向量复捞"
+TAG_OFFERS = "10-录用定薪审批与电子Offer"
+TAG_COPILOT = "11-AI招聘智能体问答副驾驶"
 
 API_TAGS_METADATA: list[dict[str, str]] = [
     {
@@ -49,6 +53,22 @@ API_TAGS_METADATA: list[dict[str, str]] = [
     {
         "name": TAG_EVAL,
         "description": "V1 / V2 / V3 九项量化门控（结构化契约、PII 零泄露、高校保留、原文证据核验、Spearman 相关性、硬门槛封顶、反事实公平性、越狱拦截与 P95 耗时）评测快照查询与触发执行。",
+    },
+    {
+        "name": TAG_EMAILS,
+        "description": "Human-in-the-Loop 人工手动触发的 QQ 邮箱通知系统：支持批量发送腾讯会议（个人版邀请智能解析 + .ics 日历附件）约面邀请、初筛/面试婉拒摘要邮件、面试通过通知，并内置幂等防重发与发件记录箱预览。",
+    },
+    {
+        "name": TAG_TALENT_POOL,
+        "description": "彻底消除淘汰简历吃灰：初筛/面试淘汰自动沉淀企业人才库，利用 PostgreSQL pgvector + BGE-512 向量相似度跨岗位智能推荐遗珠并支持一键复捞重评。",
+    },
+    {
+        "name": TAG_OFFERS,
+        "description": "告别手工改 Word 模板与人工催审批：录入录用定薪方案后由 python-docx 自动套模板生成电子 Offer、发起二级审批流、支持一键催审批邮件提醒，终审通过签发正式编号 .docx 电子 Offer 并由 HR 手动触发邮件发送。",
+    },
+    {
+        "name": TAG_COPILOT,
+        "description": "基于 LangGraph 五节点确定性编排与 SSE 流式输出的招聘智能体副驾驶：面试官盲筛模式支持单人简历深挖溯源 [E#]、多候选人横向 PK、岗位内混合找人与漏斗瓶颈诊断；HR 管理员额外解锁企业人才库语义捞人与 Human-in-the-Loop 发信/催办动作确认卡。",
     },
 ]
 

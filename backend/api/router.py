@@ -1,5 +1,17 @@
 from fastapi import APIRouter
-from api import auth, batches, candidates, eval as eval_api, health, jobs, safety
+from api import (
+    auth,
+    batches,
+    candidates,
+    copilot,
+    emails,
+    eval as eval_api,
+    health,
+    jobs,
+    offers,
+    safety,
+    talent_pool,
+)
 
 api_router = APIRouter(prefix="/api/v1")
 api_router.include_router(auth.router)
@@ -9,3 +21,7 @@ api_router.include_router(candidates.router)
 api_router.include_router(batches.router)
 api_router.include_router(safety.router)
 api_router.include_router(eval_api.router)
+api_router.include_router(emails.router)
+api_router.include_router(talent_pool.router)
+api_router.include_router(offers.router)
+api_router.include_router(copilot.router)

@@ -20,6 +20,22 @@ BatchMicroStage = Literal[
     "prompt_injection_locked",
     "timeout_failed",
 ]
+PipelineStage = Literal[
+    "screened",
+    "interview_invited",
+    "interview_passed",
+    "interview_rejected",
+    "offer_approval",
+    "offer_ready",
+    "offer_sent",
+]
+InterviewQuestionDimension = Literal[
+    "core_skill",
+    "project_deep_dive",
+    "architecture_boundary",
+    "quantified_impact",
+    "gap_and_risk",
+]
 
 
 class ErrorResponse(CamelModel):
@@ -347,6 +363,16 @@ class CandidateSummary(CamelModel):
         description="评估模型模式：`1M`（单主模型快速评估）或 `3M`（跨厂商三模型并发中位数仲裁）",
         examples=["1M"],
     )
+    pipeline_stage: PipelineStage = Field(
+        default="screened",
+        description="候选人招聘流转阶段：`screened`（初筛待处理）、`interview_invited`（已约面）、`interview_passed`（面试通过）、`interview_rejected`（淘汰入人才库）、`offer_approval`（Offer审批中）、`offer_ready`（Offer待发）、`offer_sent`（Offer已发）",
+        examples=["screened"],
+    )
+    has_interview_questions: bool = Field(
+        default=False,
+        description="是否已生成 5 道多维度 P0 级针对性面试题",
+        examples=[True],
+    )
 
 
 class FunnelStats(CamelModel):
@@ -394,9 +420,53 @@ class ModelDisagreement(CamelModel):
     score: float = Field(..., description="该模型独立给出的综合总分（0~100）", examples=[88.5])
 
 
-class CandidateDetail(CandidateSummary):
-    """候选人完整评估详情（含四维得分、原文证据引用链、脱敏章节、三模型分歧与管理员审计 Diff）。"""
+class InterviewQuestionItem(CamelModel):
+    """AI 针对候选人专业技能与项目经历生成的 P0 级多维度面试必问题。"""
 
+    id: str = Field(..., description="问题编号（如 P0-1 ~ P0-5）", examples=["P0-1"])
+    priority: Literal["P0", "P1"] = Field(default="P0", description="提问优先级，默认 P0 必问", examples=["P0"])
+    dimension: InterviewQuestionDimension = Field(
+        ...,
+        description="考察维度：`core_skill` / `project_deep_dive` / `architecture_boundary` / `quantified_impact` / `gap_and_risk`",
+        examples=["core_skill"],
+    )
+    dimension_label: str = Field(..., description="考察维度中文名称", examples=["专业技能与底层深度"])
+    question: str = Field(..., description="紧扣简历具体技能与项目经历的深度面试提问", examples=["请拆解你在高并发 RAG 检索项目中解决 P99 延迟抖动的根因定位过程。"])
+    target_evidence: str = Field(..., description="触发本问题的简历具体事实锚点", examples=["简历提及 FastAPI + pgvector 千万级检索 P99 降至 45ms"])
+    follow_ups: list[str] = Field(
+        default_factory=list,
+        description="2 条递进追问（防候选人背模板）",
+        examples=[["如果数据规模再增长 5 倍，HNSW 索引参数如何重调？", "当时放弃了哪两种备选方案？"]],
+    )
+    evaluation_rubric: str = Field(..., description="面试官判断参考（高分信号 vs 风险红旗）", examples=["高分信号：能清晰给出参数依据与压测曲线；风险红旗：仅停留在概念复述。"])
+
+
+class InterviewFeedbackRecord(CamelModel):
+    """面试官面后评价与结论记录。"""
+
+    decision: Literal["pass", "reject"] = Field(..., description="面试结论：`pass`（面试通过）或 `reject`（面试不通过/淘汰入人才库）", examples=["pass"])
+    score: int = Field(..., ge=1, le=100, description="面试综合评分（1~100）", examples=[88])
+    interviewer_name: str = Field(..., description="面试官姓名或角色", examples=["技术一面官-陈工"])
+    summary: str = Field(..., description="面试评价纪要（亮点、短板与录用/淘汰依据）", examples=["架构功底扎实，项目细节经得起深度追问，建议进入定薪录用环节。"])
+    recorded_at: str = Field(..., description="面试评价录入时间", examples=["2026-12-02 14:30:00+08:00"])
+
+
+class InterviewScheduleInfo(CamelModel):
+    """腾讯会议个人版约面日程信息。"""
+
+    provider: str = Field(default="tencent_meeting_personal", description="会议渠道标识", examples=["tencent_meeting_personal"])
+    meeting_code: str = Field(default="", description="腾讯会议 9/10 位会议号", examples=["123-456-789"])
+    join_url: str = Field(default="", description="腾讯会议入会链接", examples=["https://meeting.tencent.com/dm/demo123456"])
+    passcode: str = Field(default="", description="腾讯会议入会密码（无则为空）", examples=["8866"])
+    scheduled_at: str = Field(..., description="约定面试开始时间（如 `2026-12-03 15:00`）", examples=["2026-12-03 15:00"])
+    duration_minutes: int = Field(default=45, description="预计面试时长（分钟）", examples=[45])
+    interviewer_name: str = Field(default="面试官", description="面试官称呼", examples=["技术一面官"])
+
+
+class CandidateDetail(CandidateSummary):
+    """候选人完整评估详情（含四维得分、原文证据引用链、P0面试题、流程状态、乐观锁版本与管理员审计 Diff）。"""
+
+    version: int = Field(default=1, ge=1, description="评估记录乐观锁版本号（提交人工改分时透传至 expectedVersion 防止并发覆盖）", examples=[1])
     education_plaintext: str = Field(..., description="明文保留的学历层次与毕业信息", examples=["硕士 · 计算机科学与技术"])
     dimension_scores: DimensionWeights = Field(..., description="四维分项实得分（技能/项目/经历/学历，各维度 0~100 分）")
     recommend_reasons: list[RecommendReason] = Field(default_factory=list, description="带原文证据锚点的推荐理由列表")
@@ -414,6 +484,23 @@ class CandidateDetail(CandidateSummary):
         default=None,
         description="脱敏/反事实净化前后 Diff 审计摘要（**仅 HR 管理员视角返回，盲筛视角强制返回 null**）",
         examples=[None],
+    )
+    interview_questions: list[InterviewQuestionItem] = Field(
+        default_factory=list,
+        description="AI 基于候选人技能与项目生成的 5 道多维度 P0 级必问面试题",
+    )
+    interview_feedback: InterviewFeedbackRecord | None = Field(
+        default=None,
+        description="已录入的面试评价结论（未面试时为 null）",
+    )
+    interview_schedule: InterviewScheduleInfo | None = Field(
+        default=None,
+        description="最近一次腾讯会议约面日程信息（未约面时为 null）",
+    )
+    sent_email_types: list[str] = Field(
+        default_factory=list,
+        description="该候选人已成功/模拟发送过的邮件类型列表（用于前端提示防重复发信）",
+        examples=[["interview_invite"]],
     )
 
 
@@ -678,3 +765,280 @@ class EvalRunSnapshot(CamelModel):
     )
     overall_passed: bool = Field(..., description="九项量化门控是否全部达标通过", examples=[True])
     created_at: str = Field(..., description="评测快照落库时间", examples=["2026-12-01 10:20:00+00"])
+
+
+# =============================================================================
+# 招聘全生命周期闭环扩展 Schema（P0 面试题 / QQ 邮箱通知 / 人才库 / 电子 Offer）
+# =============================================================================
+
+
+class GenerateInterviewQuestionsResponse(CamelModel):
+    """AI 深度生成 5 道多维度 P0 级面试题响应体。"""
+
+    candidate_id: str = Field(..., description="候选人记录 UUID", examples=["a1b2c3d4-5678-4012-9abc-def012345678"])
+    generated_by: Literal["llm", "deterministic"] = Field(..., description="本次生成来源：`llm`（真实云端大模型）或 `deterministic`（离线锚定兜底）", examples=["llm"])
+    questions: list[InterviewQuestionItem] = Field(default_factory=list, description="5 道多维度 P0 级面试必问题列表")
+
+
+class SubmitInterviewFeedbackRequest(CamelModel):
+    """录入面试官面后评价与流转结论请求体。"""
+
+    decision: Literal["pass", "reject"] = Field(..., description="面试结论：`pass`（面试通过，可进入录用定薪）或 `reject`（面试淘汰，自动沉淀至企业人才库）", examples=["pass"])
+    score: int = Field(..., ge=1, le=100, description="面试评分（1~100）", examples=[88])
+    interviewer_name: str = Field(default="面试官", min_length=1, max_length=64, description="面试官姓名或角色", examples=["技术一面官-陈工"])
+    summary: str = Field(..., min_length=5, max_length=2000, description="面试评价纪要（至少 5 个字符，阐述亮点、疑点核验结果与结论理由）", examples=["候选人对 FastAPI 异步机制与向量检索调优回答深入，项目真实性核验通过。"])
+    talent_tags: list[str] = Field(default_factory=list, description="当淘汰入库时可选附加的人才库沉淀标签", examples=[["架构功底好", "暂不匹配当前预算"]])
+
+
+class BatchInterviewInviteRequest(CamelModel):
+    """HR 人工手动批量发送腾讯会议（个人版）约面邮件请求体。"""
+
+    candidate_ids: list[str] = Field(min_length=1, description="勾选发送约面邮件的候选人 UUID 列表", examples=[["a1b2c3d4-5678-4012-9abc-def012345678"]])
+    scheduled_at: str = Field(..., min_length=8, max_length=64, description="约面开始时间（如 `2026-12-03 15:00`）", examples=["2026-12-03 15:00"])
+    duration_minutes: int = Field(default=45, ge=15, le=240, description="预计面试时长（15~240 分钟）", examples=[45])
+    interviewer_name: str = Field(default="业务面试官", min_length=1, max_length=64, description="面试官称呼", examples=["技术一面官-王总"])
+    raw_invite_text: str = Field(default="", max_length=2000, description="可选：直接粘贴腾讯会议个人版客户端复制出的整段邀请文案，系统自动提取会议号、入会链接与密码", examples=["陈工邀请您参加腾讯会议\n点击链接入会：https://meeting.tencent.com/dm/demo8888\n#腾讯会议：123-456-789\n会议密码：6688"])
+    meeting_link: str = Field(default="", max_length=500, description="可选：手动填写的腾讯会议入会链接", examples=["https://meeting.tencent.com/dm/demo8888"])
+    meeting_code: str = Field(default="", max_length=40, description="可选：手动填写的腾讯会议号", examples=["123-456-789"])
+    meeting_password: str = Field(default="", max_length=32, description="可选：腾讯会议入会密码", examples=["6688"])
+    custom_note: str = Field(default="", max_length=1000, description="可选：附加给候选人的面试准备提示", examples=["请提前准备过往核心项目架构图并确保网络通畅"])
+    force_resend: bool = Field(default=False, description="若已发过约面邮件是否强制重新发送（默认 false 幂等跳过防重发）", examples=[False])
+
+
+class BatchRejectEmailRequest(CamelModel):
+    """HR 人工手动批量发送婉拒摘要邮件请求体（自动沉淀候选人至企业人才库防吃灰）。"""
+
+    candidate_ids: list[str] = Field(min_length=1, description="勾选发送婉拒邮件的候选人 UUID 列表", examples=[["a1b2c3d4-5678-4012-9abc-def012345678"]])
+    stage: Literal["screening", "interview"] = Field(default="screening", description="淘汰阶段：`screening`（初筛婉拒）或 `interview`（面试婉拒）", examples=["screening"])
+    summary_note: str = Field(default="", max_length=1000, description="可选自定义礼貌反馈摘要（为空时自动基于评估结果生成得体客观摘要）", examples=["本次岗位更侧重超大规模分布式集群实战，您的工程潜力我们已记入人才库"])
+    keep_in_talent_pool: bool = Field(default=True, description="是否同步沉淀进入企业人才库供后续新岗位跨岗激活（默认 true）", examples=[True])
+    talent_tags: list[str] = Field(default_factory=list, description="沉淀进人才库时的自定义标签", examples=[["潜质不错", "后续中级岗优先"]])
+    force_resend: bool = Field(default=False, description="是否忽略幂等保护强制重发（默认 false）", examples=[False])
+
+
+class BatchInterviewPassRequest(CamelModel):
+    """HR 人工手动批量发送面试通过结果通知邮件请求体。"""
+
+    candidate_ids: list[str] = Field(min_length=1, description="勾选发送面试通过通知的候选人 UUID 列表", examples=[["a1b2c3d4-5678-4012-9abc-def012345678"]])
+    feedback_note: str = Field(default="", max_length=1000, description="可选：附加给候选人的正向面试评语与后续定薪提示", examples=["面试团队非常认可您的系统架构经验，HR 将于 2 个工作日内与您沟通定薪细节"])
+    force_resend: bool = Field(default=False, description="是否忽略幂等保护强制重发（默认 false）", examples=[False])
+
+
+class BatchEmailItemResult(CamelModel):
+    """批量邮件发送单条候选人执行回执。"""
+
+    candidate_id: str = Field(..., description="候选人 UUID", examples=["a1b2c3d4-5678-4012-9abc-def012345678"])
+    candidate_code: str = Field(..., description="候选人匿名代号", examples=["CAND-001"])
+    recipient_masked: str = Field(..., description="脱敏后的收件人邮箱", examples=["li***@qq.com"])
+    status: Literal["sent", "simulated_sent", "skipped_duplicate", "skipped_no_email", "failed"] = Field(
+        ...,
+        description="执行状态：`sent`（QQ SMTP 真发）、`simulated_sent`（沙盒预演落库）、`skipped_duplicate`（幂等防重跳过）、`skipped_no_email`（简历无邮箱跳过）、`failed`（发信失败）",
+        examples=["simulated_sent"],
+    )
+    outbox_id: str | None = Field(default=None, description="落库的发件记录 UUID（跳过时为 null）", examples=["55667788-1122-4334-8556-aabbccddeeff"])
+    message: str = Field(default="", description="中文结果说明", examples=["已通过安全沙盒渲染并写入发件记录箱（可预览）"])
+
+
+class BatchEmailSendResponse(CamelModel):
+    """人工手动批量发送邮件汇总结果。"""
+
+    delivery_mode: Literal["smtp_qq", "simulated"] = Field(..., description="本次发信模式：`smtp_qq`（QQ 邮箱真发）或 `simulated`（沙盒预演）", examples=["simulated"])
+    total_requested: int = Field(..., ge=0, description="本次请求发送的候选人总数", examples=[2])
+    sent_count: int = Field(..., ge=0, description="成功投递/沙盒预演落库条数", examples=[2])
+    skipped_count: int = Field(..., ge=0, description="因幂等重复或无邮箱跳过的条数", examples=[0])
+    failed_count: int = Field(..., ge=0, description="发送失败条数", examples=[0])
+    results: list[BatchEmailItemResult] = Field(default_factory=list, description="逐条发送回执明细")
+
+
+class EmailOutboxItem(CamelModel):
+    """发件记录箱单条记录（脱敏展示，支持前端预览完整渲染邮件）。"""
+
+    id: str = Field(..., description="发件记录 UUID", examples=["55667788-1122-4334-8556-aabbccddeeff"])
+    job_id: str = Field(..., description="所属岗位 UUID", examples=["7d8a3f92-2c18-4f6a-9a3b-1234567890ab"])
+    resume_id: str | None = Field(default=None, description="关联候选人 UUID（催办审批邮件时可为 null）")
+    candidate_code: str | None = Field(default=None, description="候选人匿名代号", examples=["CAND-001"])
+    email_type: Literal["interview_invite", "screening_reject", "interview_pass", "interview_reject", "offer_letter", "approval_remind"] = Field(
+        ...,
+        description="邮件业务类型",
+        examples=["interview_invite"],
+    )
+    recipient_masked: str = Field(..., description="脱敏后的收件人邮箱", examples=["li***@qq.com"])
+    subject: str = Field(..., description="邮件主题", examples=["【面试邀请】高级 Python 后端工程师 — 智筛 HireJudge 招聘团队（腾讯会议）"])
+    body_html: str = Field(..., description="渲染后的完整 HTML 邮件内容（供发件箱安全预览）")
+    meeting_info: dict[str, object] | None = Field(default=None, description="约面邮件附带的腾讯会议信息")
+    attachment_name: str | None = Field(default=None, description="附带的文件名（如 `.ics` 日历或 `.docx` 电子 Offer）", examples=["interview_CAND-001.ics"])
+    delivery_mode: Literal["smtp_qq", "simulated"] = Field(..., description="投递通道模式", examples=["simulated"])
+    status: Literal["sent", "simulated_sent", "failed"] = Field(..., description="投递状态", examples=["simulated_sent"])
+    error_message: str | None = Field(default=None, description="发送失败错误原因")
+    operator_username: str = Field(..., description="人工触发发送的 HR 管理员账号", examples=["hr_admin"])
+    created_at: str = Field(..., description="发送时间戳", examples=["2026-12-02 12:30:00+00"])
+
+
+class TalentPoolItem(CamelModel):
+    """企业人才库沉淀档案条目（消除淘汰简历吃灰）。"""
+
+    id: str = Field(..., description="人才库记录 UUID", examples=["66778899-1122-4334-8556-aabbccddeeff"])
+    resume_id: str = Field(..., description="原简历记录 UUID", examples=["a1b2c3d4-5678-4012-9abc-def012345678"])
+    source_job_id: str = Field(..., description="原投递岗位 UUID", examples=["7d8a3f92-2c18-4f6a-9a3b-1234567890ab"])
+    source_job_title: str = Field(default="", description="原投递岗位名称", examples=["高级 Python 后端工程师"])
+    candidate_code: str = Field(..., description="原岗位匿名代号", examples=["CAND-003"])
+    school_plaintext: str = Field(..., description="院校与学历明文", examples=["上海交通大学 · 软件工程（本科）"])
+    matched_skills: list[str] = Field(default_factory=list, description="已识别的核心能力标签", examples=[["Python", "FastAPI", "Redis"]])
+    ai_summary: str = Field(..., description="AI 履历核心画像摘要")
+    last_score: float = Field(..., description="历史评估得分", examples=[74.5])
+    eliminated_stage: Literal["screening", "interview", "manual"] = Field(..., description="沉淀来源阶段：`screening` / `interview` / `manual`", examples=["screening"])
+    elimination_reason: str = Field(default="", description="淘汰/沉淀原因摘要")
+    tags: list[str] = Field(default_factory=list, description="人才库沉淀标签", examples=[["技术底座扎实", "适合中级后端岗"]])
+    status: Literal["active", "revived"] = Field(..., description="人才库状态：`active`（待激活）或 `revived`（已复捞至新岗位）", examples=["active"])
+    revived_to_job_id: str | None = Field(default=None, description="已复捞进入的目标岗位 UUID")
+    created_at: str = Field(..., description="沉淀入库时间")
+
+
+class TalentPoolRecommendItem(TalentPoolItem):
+    """跨岗位 pgvector 语义向量召回推荐条目。"""
+
+    similarity_score: float = Field(..., ge=0, le=100, description="与目标新岗位的语义向量匹配度（0~100 分，基于 pgvector BGE-512 余弦相似度）", examples=[86.4])
+    recommend_reason: str = Field(..., description="跨岗推荐理由（含命中新岗位能力交集）", examples=["与新岗位语义匹配度 86.4%，命中能力：Python、FastAPI、Redis"])
+
+
+class ReviveTalentRequest(CamelModel):
+    """从企业人才库一键复捞候选人至目标新岗位请求体。"""
+
+    target_job_id: str = Field(..., description="复捞进入的目标岗位 UUID", examples=["8e9b4a03-3d29-4a7b-8c4d-2345678901bc"])
+
+
+class ReviveTalentResponse(CamelModel):
+    """一键复捞人才至新岗位结果响应体。"""
+
+    entry_id: str = Field(..., description="原人才库记录 UUID")
+    target_job_id: str = Field(..., description="目标岗位 UUID")
+    new_candidate_id: str = Field(..., description="在新岗位新建档的候选人简历 UUID")
+    new_candidate_code: str = Field(..., description="在新岗位分配的匿名代号（如 CAND-004）", examples=["CAND-004"])
+    ai_score: float = Field(..., description="针对目标新岗位重新计算后的 AI 综合得分", examples=[84.2])
+    tier: RecommendationTier = Field(..., description="针对目标新岗位的新推荐档位", examples=["强烈推荐"])
+
+
+class OfferApprovalStepItem(CamelModel):
+    """Offer 二级审批流单个审批节点状态。"""
+
+    id: str = Field(..., description="审批节点 UUID")
+    step_order: int = Field(..., description="审批顺序（1=用人部门负责人，2=HRBP/薪酬负责人）", examples=[1])
+    approver_role: str = Field(..., description="审批角色名称", examples=["用人部门负责人"])
+    approver_name: str = Field(..., description="审批人姓名", examples=["张总监"])
+    approver_email_masked: str = Field(..., description="脱敏后的审批人邮箱", examples=["zh***@qq.com"])
+    status: Literal["waiting", "pending", "approved", "rejected"] = Field(..., description="节点状态：`waiting`（等待前序）、`pending`（当前待审）、`approved`（已通过）、`rejected`（已驳回）", examples=["pending"])
+    comment: str = Field(default="", description="审批意见")
+    acted_at: str | None = Field(default=None, description="审批处理时间戳")
+
+
+class CreateOfferRequest(CamelModel):
+    """录用定薪并自动套模板发起二级审批请求体。"""
+
+    job_title: str = Field(default="", max_length=160, description="录用岗位名称（为空自动取当前岗位标题）", examples=["高级 Python 后端与大模型智能体工程师"])
+    department: str = Field(default="", max_length=120, description="录用所属部门", examples=["AI 平台研发部"])
+    job_level: str = Field(default="P6", min_length=1, max_length=40, description="定级职级（如 P6 / P7 / 高级经理）", examples=["P7"])
+    base_salary_monthly: int = Field(..., ge=1000, le=500000, description="税前基本月薪（人民币元）", examples=[32000])
+    bonus_months: float = Field(default=2.0, ge=0, le=24, description="目标年终奖月数（用于自动估算年总包）", examples=[3.0])
+    probation_months: int = Field(default=3, ge=0, le=6, description="试用期月数（0~6 个月）", examples=[3])
+    probation_salary_ratio: int = Field(default=100, ge=80, le=100, description="试用期薪资发放比例（80%~100%）", examples=[100])
+    expected_onboard_date: str = Field(..., min_length=8, max_length=20, description="期望入职日期（YYYY-MM-DD）", examples=["2026-12-15"])
+    work_location: str = Field(default="上海 · 张江研发中心", min_length=1, max_length=120, description="工作地点", examples=["上海 · 张江研发中心"])
+    remarks: str = Field(default="", max_length=1000, description="补充薪酬约定（如签字费/餐补/股票期权说明）", examples=["包含每月 800 元餐补与年度体检福利"])
+    manager_approver_name: str = Field(default="用人部门负责人", min_length=1, max_length=64, description="第 1 级审批人姓名（用人部门负责人）", examples=["王架构总监"])
+    manager_approver_email: str = Field(default="manager@qq.com", max_length=160, description="第 1 级审批人通知邮箱（用于催审批）", examples=["manager@qq.com"])
+    hrbp_approver_name: str = Field(default="薪酬 HRBP 负责人", min_length=1, max_length=64, description="第 2 级审批人姓名（HRBP / 薪酬负责人）", examples=["李薪酬BP"])
+    hrbp_approver_email: str = Field(default="hrbp@qq.com", max_length=160, description="第 2 级审批人通知邮箱（用于催审批）", examples=["hrbp@qq.com"])
+
+
+class OfferActionRequest(CamelModel):
+    """Offer 审批同意或驳回请求体。"""
+
+    comment: str = Field(default="", max_length=500, description="审批意见（驳回时建议必填驳回原因与改薪建议）", examples=["同意按 P7 32k*15 薪录用，尽快推进发 Offer"])
+
+
+class OfferRecordItem(CamelModel):
+    """录用定薪审批与电子 Offer 完整档案。"""
+
+    id: str = Field(..., description="Offer 记录 UUID")
+    offer_number: str = Field(..., description="唯一电子 Offer 编号", examples=["HJ-OFFER-2026-0001"])
+    job_id: str = Field(..., description="所属岗位 UUID")
+    resume_id: str = Field(..., description="候选人简历 UUID")
+    candidate_code: str = Field(..., description="候选人匿名代号", examples=["CAND-001"])
+    job_title: str = Field(..., description="录用岗位名称")
+    department: str = Field(..., description="录用所属部门")
+    job_level: str = Field(..., description="定级职级", examples=["P7"])
+    base_salary_monthly: int = Field(..., description="税前基本月薪（元）", examples=[32000])
+    bonus_months: float = Field(..., description="目标年终月数", examples=[3.0])
+    annual_package_estimate: int = Field(..., description="自动计算的税前预估年总包（元）", examples=[480000])
+    probation_months: int = Field(..., description="试用期月数", examples=[3])
+    probation_salary_ratio: int = Field(..., description="试用期薪资比例（%）", examples=[100])
+    expected_onboard_date: str = Field(..., description="期望入职日期", examples=["2026-12-15"])
+    work_location: str = Field(..., description="工作地点")
+    remarks: str = Field(default="", description="补充条款说明")
+    status: Literal["pending_approval", "approved", "rejected", "sent"] = Field(..., description="Offer 流转状态：`pending_approval`（审批中）、`approved`（已签发待发送）、`rejected`（已驳回）、`sent`（已发送 Offer 邮件）", examples=["pending_approval"])
+    has_docx: bool = Field(default=False, description="服务端是否已生成可下载的 `.docx` 电子 Offer 文件", examples=[True])
+    rendered_html: str = Field(default="", description="同步生成的电子 Offer HTML 预览文本")
+    remind_count: int = Field(default=0, description="累计一键催审批次数", examples=[0])
+    last_reminded_at: str | None = Field(default=None, description="最近一次催审批时间戳")
+    approval_steps: list[OfferApprovalStepItem] = Field(default_factory=list, description="二级审批链节点进度明细")
+    created_at: str = Field(..., description="发起定薪审批时间戳")
+
+
+class OfferSendEmailResponse(CamelModel):
+    """手动发送正式电子 Offer 邮件回执。"""
+
+    offer_id: str = Field(..., description="Offer 记录 UUID")
+    offer_number: str = Field(..., description="Offer 编号", examples=["HJ-OFFER-2026-0001"])
+    recipient_masked: str = Field(..., description="脱敏后的候选人收件邮箱", examples=["li***@qq.com"])
+    delivery_mode: Literal["smtp_qq", "simulated"] = Field(..., description="投递模式", examples=["simulated"])
+    status: Literal["sent", "simulated_sent", "failed"] = Field(..., description="投递状态", examples=["simulated_sent"])
+    attachment_name: str = Field(..., description="附带的正式电子 Offer `.docx` 文件名", examples=["HJ-OFFER-2026-0001.docx"])
+    outbox_id: str | None = Field(default=None, description="落库的发件箱记录 UUID")
+    message: str = Field(..., description="中文投递说明")
+
+
+class CopilotChatRequest(CamelModel):
+    """招聘智能体问答副驾驶（SSE 流式对话）请求体。"""
+
+    session_id: str | None = Field(
+        default=None,
+        max_length=64,
+        description="可选会话 ID（首次为空由服务端生成，用于保留 Redis 近 6 轮按角色分区的短期上下文）",
+        examples=["cp_8a9b0c1d2e3f"],
+    )
+    message: str = Field(
+        ...,
+        min_length=1,
+        max_length=2000,
+        description="面试官或 HR 管理员输入的自然语言问题",
+        examples=["对比当前岗位前 3 名高分候选人的核心优势、岗位 Gap 与约面优先级"],
+    )
+    scope: Literal["candidate", "job", "global"] = Field(
+        default="job",
+        description="前端当前所处上下文域：`candidate`（核验抽屉单人深挖）、`job`（工作台当前岗位）、`global`（跨岗全局）",
+        examples=["job"],
+    )
+    job_id: str | None = Field(
+        default=None,
+        description="当前选中的招聘岗位 UUID",
+        examples=["7d8a3f92-2c18-4f6a-9a3b-1234567890ab"],
+    )
+    candidate_id: str | None = Field(
+        default=None,
+        description="若正在查看单人核验抽屉，传入当前候选人 UUID 以锁定单人证据深挖上下文",
+        examples=["a1b2c3d4-5678-4012-9abc-def012345678"],
+    )
+    selected_candidate_ids: list[str] = Field(
+        default_factory=list,
+        max_length=5,
+        description="工作台列表勾选的候选人 UUID 列表（最多 5 人，供一键横向 PK 对比或生成发信确认卡）",
+    )
+
+
+class CopilotSessionClearResponse(CamelModel):
+    """清空招聘智能体短期会话记忆响应体。"""
+
+    session_id: str = Field(..., description="已清空的会话 ID", examples=["cp_8a9b0c1d2e3f"])
+    cleared: bool = Field(default=True, description="是否清理完成", examples=[True])
+
+

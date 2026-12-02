@@ -1,5 +1,6 @@
 import asyncio
 import logging
+from pathlib import Path
 import asyncpg
 from core.config import get_settings
 from core.exceptions import HireJudgeError
@@ -8,6 +9,28 @@ logger = logging.getLogger(__name__)
 
 _pool: asyncpg.Pool | None = None
 _pool_loop: asyncio.AbstractEventLoop | None = None
+_migrations_applied: bool = False
+
+
+async def _apply_idempotent_migrations(pool: asyncpg.Pool) -> None:
+    """在连接池就绪后幂等执行 backend/db/migrations/*.sql，保证存量数据卷平滑升级。"""
+    global _migrations_applied
+    if _migrations_applied:
+        return
+    mig_dir = Path(__file__).resolve().parent / "migrations"
+    if not mig_dir.exists():
+        _migrations_applied = True
+        return
+    sql_files = sorted(mig_dir.glob("*.sql"))
+    if not sql_files:
+        _migrations_applied = True
+        return
+    async with pool.acquire() as conn:
+        for sql_file in sql_files:
+            sql_text = sql_file.read_text(encoding="utf-8")
+            await conn.execute(sql_text)
+            logger.info("Applied idempotent DB migration: %s", sql_file.name)
+    _migrations_applied = True
 
 
 def _needs_reinit() -> bool:
@@ -32,6 +55,7 @@ async def init_db_pool() -> asyncpg.Pool | None:
             max_size=10,
             timeout=5.0,
         )
+        await _apply_idempotent_migrations(_pool)
         logger.info("PostgreSQL asyncpg pool initialized.")
         return _pool
     except Exception as exc:

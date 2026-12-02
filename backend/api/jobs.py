@@ -281,7 +281,9 @@ async def get_candidate_feed(
             SELECT r.id, r.candidate_code, r.school_plaintext,
                    s.ai_summary, s.matched_skills, s.ai_score, s.override_score,
                    s.effective_score, s.tier, s.status_badge,
-                   s.has_prompt_injection, s.knockout_failed, s.model_mode
+                   s.has_prompt_injection, s.knockout_failed, s.model_mode,
+                   s.pipeline_stage,
+                   jsonb_array_length(COALESCE(s.interview_questions, '[]'::jsonb)) AS question_count
             FROM resumes r
             JOIN screenings s ON s.resume_id = r.id AND s.job_id = r.job_id
             WHERE r.job_id = $1 AND r.is_archived = FALSE
@@ -314,6 +316,8 @@ async def get_candidate_feed(
             has_prompt_injection=bool(r["has_prompt_injection"]),
             knockout_failed=bool(r["knockout_failed"]),
             model_mode=r["model_mode"],
+            pipeline_stage=r["pipeline_stage"] or "screened",
+            has_interview_questions=int(r["question_count"] or 0) > 0,
         )
         for r in cand_rows
     ]
