@@ -18,6 +18,7 @@ from core.exceptions import AllFreeModelsExhaustedError
 from core.security import decrypt_pii
 from db.cache import cache_client
 from db.pool import get_db_pool
+from pipeline.deep_review import maybe_run_deep_review
 from pipeline.embedder import embed_text_512
 from pipeline.parser import chunk_sanitized_resume, parse_resume_file
 from pipeline.pii_vault import VaultEntry, desensitize_resume_text
@@ -208,6 +209,8 @@ async def process_single_batch_item(
     )
 
     chunks = chunk_sanitized_resume(desens.sanitized_text)
+    model_mode_used = "1M"
+    review_trace: dict[str, Any] = {"triggered": False, "rulesHit": []}
     try:
         graph_res = await run_screening_graph(
             job=job_profile,
@@ -216,6 +219,24 @@ async def process_single_batch_item(
             risk_redline_hits=desens.risk_redline_hits,
             model_mode="1M",
         )
+        dr_out = await maybe_run_deep_review(
+            file_path=stored_path,
+            file_ext=ext,
+            job_profile=job_profile,
+            parse_res=parse_res,
+            desens=desens,
+            chunks=chunks,
+            graph_res=graph_res,
+            custom_mask_words=custom_mask_words,
+            redline_words=redline_words,
+            inline_3m=False,
+        )
+        parse_res = dr_out.parse_res
+        desens = dr_out.desens
+        chunks = dr_out.chunks
+        graph_res = dr_out.graph_res
+        model_mode_used = dr_out.model_mode
+        review_trace = dr_out.review_trace
     except AllFreeModelsExhaustedError as exc:
         await conn.execute(
             """
@@ -343,22 +364,25 @@ async def process_single_batch_item(
             vec_literal,
         )
 
-    # 写入或更新 screenings 评估结果表（同步落盘 5 道多维度 P0 级面试题）
+    # 写入或更新 screenings 评估结果表（同步落盘 5 道多维度 P0 级面试题与规则深审轨迹）
     await conn.execute(
         """
         INSERT INTO screenings (
             resume_id, job_id, model_mode, knockout_failed, failed_dealbreakers,
             has_prompt_injection, payload_sanitized_diff, ai_score, tier, status_badge,
             dimension_scores, dimension_breakdown, matched_skills, ai_summary,
-            recommend_reasons, risk_points, jury_status, model_disagreements, interview_questions
+            recommend_reasons, risk_points, jury_status, model_disagreements,
+            interview_questions, review_trace
         )
         VALUES (
-            $1, $2, '1M', $3, $4::jsonb,
+            $1, $2, $19, $3, $4::jsonb,
             $5, $6, $7, $8, $9,
             $10::jsonb, $11::jsonb, $12::jsonb, $13,
-            $14::jsonb, $15::jsonb, $16, $17::jsonb, $18::jsonb
+            $14::jsonb, $15::jsonb, $16, $17::jsonb,
+            $18::jsonb, $20::jsonb
         )
         ON CONFLICT (resume_id, job_id) DO UPDATE SET
+            model_mode = EXCLUDED.model_mode,
             knockout_failed = EXCLUDED.knockout_failed,
             failed_dealbreakers = EXCLUDED.failed_dealbreakers,
             has_prompt_injection = EXCLUDED.has_prompt_injection,
@@ -374,7 +398,10 @@ async def process_single_batch_item(
             ai_summary = EXCLUDED.ai_summary,
             recommend_reasons = EXCLUDED.recommend_reasons,
             risk_points = EXCLUDED.risk_points,
+            jury_status = EXCLUDED.jury_status,
+            model_disagreements = EXCLUDED.model_disagreements,
             interview_questions = EXCLUDED.interview_questions,
+            review_trace = EXCLUDED.review_trace,
             version = screenings.version + 1
         """,
         resume_id,
@@ -397,6 +424,8 @@ async def process_single_batch_item(
         if graph_res["model_disagreements"] is not None
         else None,
         json.dumps(graph_res.get("interview_questions", []), ensure_ascii=False),
+        model_mode_used,
+        json.dumps(review_trace, ensure_ascii=False),
     )
 
     final_stage = (
@@ -447,41 +476,76 @@ async def process_batch_task(batch_id: str | UUID, skip_resume_gate: bool = Fals
 
             done_count = 0
             quota_exhausted_err: AllFreeModelsExhaustedError | None = None
-            for idx, item in enumerate(items):
+            sem = asyncio.Semaphore(max(1, int(get_settings().batch_concurrency)))
+            progress_lock = asyncio.Lock()
+
+            pending_items: list[dict[str, Any]] = []
+            for item in items:
                 if item["stage"] in ("completed", "person_conflict", "prompt_injection_locked"):
                     done_count += 1
-                    continue
-                try:
-                    await process_single_batch_item(
-                        conn=conn,
-                        job_profile=job_profile,
-                        item_row=dict(item),
-                        custom_mask_words=custom_mask_words,
-                        redline_words=redline_words,
-                        skip_resume_gate=skip_resume_gate,
-                    )
-                except AllFreeModelsExhaustedError as exc:
-                    quota_exhausted_err = exc
-                    # 剩余未执行项一并标记额度不足，避免队列一直卡在运行中
-                    for rem in items[idx + 1 :]:
-                        if rem["stage"] not in ("completed", "person_conflict", "prompt_injection_locked"):
-                            await conn.execute(
-                                """
-                                UPDATE batch_task_items
-                                SET stage = 'timeout_failed', progress = 100, error_message = $2
-                                WHERE id = $1
-                                """,
-                                rem["id"],
-                                exc.detail,
+                else:
+                    pending_items.append(dict(item))
+
+            # 按文件内容哈希分为「首见唯一文件组（并发执行）」与「同批完全重复文件组（顺序执行以稳定触发冲突提示）」
+            seen_hashes: set[str] = set()
+            first_wave: list[dict[str, Any]] = []
+            second_wave: list[dict[str, Any]] = []
+            for it in pending_items:
+                p = Path(it.get("stored_file_path") or "")
+                fhash = hashlib.sha256(p.read_bytes()).hexdigest() if p.exists() else str(it["id"])
+                if fhash not in seen_hashes:
+                    seen_hashes.add(fhash)
+                    first_wave.append(it)
+                else:
+                    second_wave.append(it)
+
+            async def _run_one(it_dict: dict[str, Any]) -> None:
+                nonlocal done_count, quota_exhausted_err
+                if quota_exhausted_err is not None:
+                    return
+                async with sem:
+                    if quota_exhausted_err is not None:
+                        return
+                    async with pool.acquire() as item_conn:
+                        try:
+                            await process_single_batch_item(
+                                conn=item_conn,
+                                job_profile=job_profile,
+                                item_row=it_dict,
+                                custom_mask_words=custom_mask_words,
+                                redline_words=redline_words,
+                                skip_resume_gate=skip_resume_gate,
                             )
+                        except AllFreeModelsExhaustedError as exc:
+                            quota_exhausted_err = exc
+                            return
+                        async with progress_lock:
+                            done_count += 1
+                            await item_conn.execute(
+                                "UPDATE background_tasks SET done_items = $2 WHERE id = $1",
+                                bid,
+                                done_count,
+                            )
+                    await cache_client.delete(f"hirejudge:batch:{bid}:status")
+
+            if first_wave:
+                await asyncio.gather(*(_run_one(it) for it in first_wave))
+            for it in second_wave:
+                if quota_exhausted_err is not None:
                     break
-                done_count += 1
-                await conn.execute(
-                    "UPDATE background_tasks SET done_items = $2 WHERE id = $1",
-                    bid,
-                    done_count,
-                )
-                await cache_client.delete(f"hirejudge:batch:{bid}:status")
+                await _run_one(it)
+
+            if quota_exhausted_err is not None:
+                for rem in pending_items:
+                    await conn.execute(
+                        """
+                        UPDATE batch_task_items
+                        SET stage = 'timeout_failed', progress = 100, error_message = $2
+                        WHERE id = $1 AND stage NOT IN ('completed', 'person_conflict', 'prompt_injection_locked')
+                        """,
+                        rem["id"],
+                        quota_exhausted_err.detail,
+                    )
 
             if quota_exhausted_err is not None:
                 await conn.execute(

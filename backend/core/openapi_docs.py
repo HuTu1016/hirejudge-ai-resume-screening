@@ -24,6 +24,7 @@ TAG_EMAILS = "08-QQ邮箱通知与腾讯会议约面"
 TAG_TALENT_POOL = "09-企业人才库与跨岗向量复捞"
 TAG_OFFERS = "10-录用定薪审批与电子Offer"
 TAG_COPILOT = "11-AI招聘智能体问答副驾驶"
+TAG_AGENT = "12-通用多智能体总控与知识库"
 
 API_TAGS_METADATA: list[dict[str, str]] = [
     {
@@ -69,6 +70,10 @@ API_TAGS_METADATA: list[dict[str, str]] = [
     {
         "name": TAG_COPILOT,
         "description": "基于 LangGraph 五节点确定性编排与 SSE 流式输出的招聘智能体副驾驶：面试官盲筛模式支持单人简历深挖溯源 [E#]、多候选人横向 PK、岗位内混合找人与漏斗瓶颈诊断；HR 管理员额外解锁企业人才库语义捞人与 Human-in-the-Loop 发信/催办动作确认卡。",
+    },
+    {
+        "name": TAG_AGENT,
+        "description": "OmniSupervisor 通用多智能体系统与企业知识库接口：支持跨招聘与通用办公领域的 7 子智能体动态调度、原生 Tool Calling 多轮自纠、Request Review / Turbo 执行模式闸门、PostgreSQL 检查点挂起恢复、补偿式撤销账本、通用附件分析及企业制度向量知识库管理。",
     },
 ]
 
@@ -230,6 +235,7 @@ _ERROR_CATALOG: dict[int, tuple[str, str, str]] = {
     403: ("权限不足（当前处于盲筛视角或未携带管理员操作域头）", "仅 HR 管理员视角（需切入管理员视角并携带 X-Admin-Scope: true）可执行该操作", "FORBIDDEN_BLIND_ROLE"),
     404: ("目标资源不存在或路径 UUID 格式非法", "目标记录不存在", "NOT_FOUND"),
     409: ("业务状态冲突或并发版本冲突", "当前存在并发冲突或重复规则，请刷新后重试", "TASK_CONFLICT"),
+    413: ("上传文件体积超出上限", "单个上传文件大小不能超过 10MB", "FILE_TOO_LARGE"),
     422: ("业务规则校验失败或参数不合法", "请求参数或业务校验未通过", "VALIDATION_ERROR"),
     429: ("触发登录防暴力撞库限流保护", "登录失败次数过多，请 300 秒后再试", "TOO_MANY_LOGIN_ATTEMPTS"),
     503: ("PostgreSQL 数据库连接暂不可用", "PostgreSQL 数据库未连接，请先启动数据库服务", "DATABASE_UNAVAILABLE"),

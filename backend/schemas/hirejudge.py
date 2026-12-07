@@ -156,6 +156,21 @@ class LlmHealthStatus(CamelModel):
     )
 
 
+class AgentCheckpointerHealth(CamelModel):
+    """LangGraph 检查点持久化组件健康状态。"""
+
+    backend: str = Field(..., description="当前生效的检查点后端（`postgres_psycopg` 或 `memory_fallback`）")
+    persistent: bool = Field(..., description="是否具备跨进程重启持久化恢复能力")
+    error: str | None = Field(default=None, description="降级或告警说明")
+
+
+class AgentRuntimeHealthStatus(CamelModel):
+    """多智能体运行时健康状态摘要。"""
+
+    checkpointer: AgentCheckpointerHealth = Field(..., description="LangGraph 检查点后端状态")
+    registered_tools: int = Field(..., ge=0, description="当前注册中心已通过能力隔离校验的工具总数")
+
+
 class HealthCheckResponse(CamelModel):
     """全栈系统健康监控响应体。"""
 
@@ -170,6 +185,7 @@ class HealthCheckResponse(CamelModel):
     queue: QueueHealthStatus = Field(..., description="批处理持久化队列与 Worker 状态")
     embedding: EmbeddingHealthStatus = Field(..., description="本地 512 维语义向量引擎状态")
     llm: LlmHealthStatus = Field(..., description="跨平台多厂商大模型轮换池与熔断状态")
+    agent: AgentRuntimeHealthStatus | None = Field(default=None, description="通用多智能体运行时与检查点状态")
 
 
 class ResetQuotaCacheResponse(CamelModel):
@@ -463,6 +479,18 @@ class InterviewScheduleInfo(CamelModel):
     interviewer_name: str = Field(default="面试官", description="面试官称呼", examples=["技术一面官"])
 
 
+class ReviewTraceInfo(CamelModel):
+    """批处理确定性规则深审轨迹摘要。"""
+
+    triggered: bool = Field(default=False, description="是否触发了确定性规则深审")
+    rules_hit: list[str] = Field(default_factory=list, description="命中的深审规则列表")
+    score_before: float | None = Field(default=None, description="深审前初评总分")
+    score_after: float | None = Field(default=None, description="深审后核定总分")
+    tier_before: str | None = Field(default=None, description="深审前档位")
+    tier_after: str | None = Field(default=None, description="深审后档位")
+    final_model_mode: str | None = Field(default=None, description="深审后最终模型模式（1M / 3M）")
+
+
 class CandidateDetail(CandidateSummary):
     """候选人完整评估详情（含四维得分、原文证据引用链、P0面试题、流程状态、乐观锁版本与管理员审计 Diff）。"""
 
@@ -501,6 +529,10 @@ class CandidateDetail(CandidateSummary):
         default_factory=list,
         description="该候选人已成功/模拟发送过的邮件类型列表（用于前端提示防重复发信）",
         examples=[["interview_invite"]],
+    )
+    review_trace: ReviewTraceInfo | None = Field(
+        default=None,
+        description="批处理统一规则深审轨迹（未触发时 triggered=false 或为 null）",
     )
 
 

@@ -122,6 +122,17 @@ export interface CandidateDetail extends CandidateSummary {
   interviewFeedback?: InterviewFeedbackRecord | null
   interviewSchedule?: InterviewScheduleInfo | null
   sentEmailTypes?: string[]
+  reviewTrace?: ReviewTraceInfo | null
+}
+
+export interface ReviewTraceInfo {
+  triggered: boolean
+  rulesHit: string[]
+  scoreBefore?: number | null
+  scoreAfter?: number | null
+  tierBefore?: string | null
+  tierAfter?: string | null
+  finalModelMode?: string | null
 }
 
 export interface UnmaskedPiiPayload {
@@ -407,5 +418,91 @@ export interface CopilotDoneMeta {
   degraded: boolean
   latencyMs: number
   intent: string
+}
+
+export type ExecutionMode = 'review' | 'turbo'
+
+export interface ExecutionModeSnapshot {
+  mode: ExecutionMode
+  expiresAt: number | null
+  remainingSeconds: number
+}
+
+export interface AgentPlanItem {
+  id: string
+  title: string
+  status: 'pending' | 'in_progress' | 'done'
+}
+
+export interface AgentStepEvent {
+  agent: string
+  label?: string
+  phase: 'start' | 'end'
+  summary: string
+}
+
+export interface AgentToolCallEvent {
+  agent: string
+  tool: string
+  argsPreview: string
+}
+
+export interface AgentToolResultEvent {
+  agent: string
+  tool: string
+  ok: boolean
+  summary: string
+  latencyMs: number
+}
+
+export interface AgentApprovalRequest {
+  actionId: string
+  toolCallId?: string
+  action: string
+  label: string
+  risk: string
+  args: Record<string, unknown>
+  preview: Record<string, unknown>
+  editableFields: string[]
+  reasonHint?: string
+}
+
+export interface AgentActionExecuted {
+  action: string
+  label: string
+  result: Record<string, unknown>
+  ledgerId: string
+  undoable: boolean
+  undoUntil: string | null
+  undone?: boolean
+}
+
+export interface AgentDoneMeta {
+  threadId: string
+  runId?: string
+  status: 'completed' | 'awaiting_approval' | 'failed'
+  executionMode: ExecutionMode
+  modelSlot?: string | null
+  degraded?: boolean
+  steps: number
+  tokens: number
+  latencyMs: number
+}
+
+export interface AgentUploadedFile {
+  fileId: string
+  fileName: string
+  fileExt: string
+  sizeBytes: number
+}
+
+export interface KbDocumentItem {
+  id: string
+  title: string
+  category: string
+  sourceName: string
+  chunkCount: number
+  uploadedBy: string
+  createdAt: string
 }
 

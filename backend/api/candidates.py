@@ -19,6 +19,7 @@ from schemas.hirejudge import (
     ModelDisagreement,
     RecommendReason,
     ResumeSection,
+    ReviewTraceInfo,
     ScoreOverrideRequest,
     SubmitInterviewFeedbackRequest,
     UnmaskedPiiPayload,
@@ -91,7 +92,7 @@ async def get_candidate_detail(
                    s.ai_summary, s.matched_skills, s.ai_score, s.override_score,
                    s.tier, s.status_badge, s.has_prompt_injection, s.knockout_failed,
                    s.model_mode, s.dimension_scores, s.recommend_reasons, s.risk_points,
-                   s.model_disagreements, s.payload_sanitized_diff
+                   s.model_disagreements, s.payload_sanitized_diff, s.review_trace
             FROM resumes r
             JOIN screenings s ON s.resume_id = r.id AND s.job_id = r.job_id
             WHERE r.job_id = $1 AND r.id = $2
@@ -173,6 +174,11 @@ async def get_candidate_detail(
             else None
         ),
         sent_email_types=[str(r["email_type"]) for r in sent_rows],
+        review_trace=(
+            ReviewTraceInfo.model_validate(rt)
+            if isinstance((rt := _parse_json(row.get("review_trace"), None)), dict) and rt
+            else None
+        ),
     )
 
 

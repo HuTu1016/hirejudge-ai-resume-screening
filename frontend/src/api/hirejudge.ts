@@ -1,6 +1,14 @@
 import { apiRequest } from '@/api/client'
 import { getMemoryAdminToken } from '@/api/auth-token'
 import type {
+  AgentActionExecuted,
+  AgentApprovalRequest,
+  AgentDoneMeta,
+  AgentPlanItem,
+  AgentStepEvent,
+  AgentToolCallEvent,
+  AgentToolResultEvent,
+  AgentUploadedFile,
   BatchEmailSendResponse,
   BatchQueueItem,
   CandidateDetail,
@@ -13,9 +21,12 @@ import type {
   DimensionWeights,
   EmailOutboxItem,
   EvalRunSnapshot,
+  ExecutionMode,
+  ExecutionModeSnapshot,
   FunnelStats,
   InterviewQuestionItem,
   JobProfile,
+  KbDocumentItem,
   OfferRecordItem,
   OfferSendEmailResponse,
   ParsedJdDraft,
@@ -723,4 +734,217 @@ export function clearCopilotSessionApi(sessionId: string, ctx: AuthContext) {
       ...ctx,
     }
   )
+}
+
+export interface AgentStreamHandlers {
+  onStatus?: (phase: string, message: string) => void
+  onPlan?: (items: AgentPlanItem[]) => void
+  onAgentStep?: (step: AgentStepEvent) => void
+  onToolCall?: (call: AgentToolCallEvent) => void
+  onToolResult?: (res: AgentToolResultEvent) => void
+  onApprovalRequired?: (req: AgentApprovalRequest) => void
+  onActionExecuted?: (act: AgentActionExecuted) => void
+  onDelta?: (text: string) => void
+  onCitations?: (items: CopilotCitationItem[]) => void
+  onDone?: (meta: AgentDoneMeta) => void
+}
+
+async function consumeAgentSseResponse(res: Response, handlers: AgentStreamHandlers): Promise<void> {
+  if (!res.ok) {
+    let msg = `智能体请求失败（HTTP ${res.status}）`
+    try {
+      const errJson = (await res.json()) as { detail?: string }
+      if (errJson?.detail) msg = errJson.detail
+    } catch {
+      // ignore non-json
+    }
+    throw new Error(msg)
+  }
+  if (!res.body) {
+    throw new Error('服务端未返回有效流式响应体')
+  }
+
+  const reader = res.body.getReader()
+  const decoder = new TextDecoder('utf-8')
+  let buffer = ''
+
+  const dispatchFrame = (rawFrame: string) => {
+    const lines = rawFrame.split(/\r?\n/)
+    let eventName = 'message'
+    const dataLines: string[] = []
+    for (const line of lines) {
+      if (line.startsWith('event:')) {
+        eventName = line.slice(6).trim()
+      } else if (line.startsWith('data:')) {
+        dataLines.push(line.slice(5).trim())
+      }
+    }
+    if (dataLines.length === 0) return
+    try {
+      const parsed = JSON.parse(dataLines.join('\n')) as Record<string, unknown>
+      if (eventName === 'status') {
+        handlers.onStatus?.(String(parsed.phase ?? ''), String(parsed.message ?? ''))
+      } else if (eventName === 'plan') {
+        const items = Array.isArray(parsed.items) ? (parsed.items as AgentPlanItem[]) : []
+        handlers.onPlan?.(items)
+      } else if (eventName === 'agent_step') {
+        handlers.onAgentStep?.(parsed as unknown as AgentStepEvent)
+      } else if (eventName === 'tool_call') {
+        handlers.onToolCall?.(parsed as unknown as AgentToolCallEvent)
+      } else if (eventName === 'tool_result') {
+        handlers.onToolResult?.(parsed as unknown as AgentToolResultEvent)
+      } else if (eventName === 'approval_required') {
+        handlers.onApprovalRequired?.(parsed as unknown as AgentApprovalRequest)
+      } else if (eventName === 'action_executed') {
+        handlers.onActionExecuted?.(parsed as unknown as AgentActionExecuted)
+      } else if (eventName === 'delta') {
+        handlers.onDelta?.(String(parsed.text ?? ''))
+      } else if (eventName === 'citations') {
+        const items = Array.isArray(parsed.items) ? (parsed.items as CopilotCitationItem[]) : []
+        handlers.onCitations?.(items)
+      } else if (eventName === 'done') {
+        handlers.onDone?.(parsed as unknown as AgentDoneMeta)
+      }
+    } catch {
+      // ignore heartbeat frames
+    }
+  }
+
+  try {
+    while (true) {
+      const { value, done } = await reader.read()
+      if (done) break
+      buffer += decoder.decode(value, { stream: true })
+      const frames = buffer.split(/\r?\n\r?\n/)
+      buffer = frames.pop() ?? ''
+      for (const frame of frames) {
+        if (frame.trim()) dispatchFrame(frame)
+      }
+    }
+    if (buffer.trim()) dispatchFrame(buffer)
+  } finally {
+    reader.releaseLock()
+  }
+}
+
+export async function streamAgentChat(
+  body: {
+    threadId?: string | null
+    message: string
+    jobId?: string | null
+    candidateId?: string | null
+    selectedCandidateIds?: string[]
+    fileIds?: string[]
+  },
+  ctx: AuthContext,
+  handlers: AgentStreamHandlers
+): Promise<void> {
+  const isAdmin = ctx.roleMode === 'hr_admin'
+  const bearer = isAdmin ? getMemoryAdminToken() : null
+  const res = await fetch('/api/v1/agent/chat', {
+    method: 'POST',
+    signal: ctx.signal,
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'text/event-stream',
+      'X-View-Epoch': String(ctx.viewEpoch),
+      'X-Role-Mode': ctx.roleMode,
+      ...(isAdmin && bearer ? { Authorization: `Bearer ${bearer}`, 'X-Admin-Scope': 'true' } : {}),
+    },
+    body: JSON.stringify(body),
+  })
+  await consumeAgentSseResponse(res, handlers)
+}
+
+export async function resumeAgentRunStream(
+  threadId: string,
+  body: {
+    actionId: string
+    decision: 'approve' | 'reject' | 'edit'
+    editedArgs?: Record<string, unknown>
+  },
+  ctx: AuthContext,
+  handlers: AgentStreamHandlers
+): Promise<void> {
+  const isAdmin = ctx.roleMode === 'hr_admin'
+  const bearer = isAdmin ? getMemoryAdminToken() : null
+  const res = await fetch(`/api/v1/agent/runs/${encodeURIComponent(threadId)}/resume`, {
+    method: 'POST',
+    signal: ctx.signal,
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'text/event-stream',
+      'X-View-Epoch': String(ctx.viewEpoch),
+      'X-Role-Mode': ctx.roleMode,
+      ...(isAdmin && bearer ? { Authorization: `Bearer ${bearer}`, 'X-Admin-Scope': 'true' } : {}),
+    },
+    body: JSON.stringify(body),
+  })
+  await consumeAgentSseResponse(res, handlers)
+}
+
+export function undoAgentAction(ledgerId: string, ctx: AuthContext) {
+  return apiRequest<{ ledgerId: string; undone: boolean; originalAction: string }>(
+    `/api/v1/agent/actions/${encodeURIComponent(ledgerId)}/undo`,
+    {
+      method: 'POST',
+      adminOnly: true,
+      ...ctx,
+    }
+  )
+}
+
+export function fetchExecutionMode(ctx: AuthContext) {
+  return apiRequest<ExecutionModeSnapshot>('/api/v1/agent/execution-mode', {
+    method: 'GET',
+    adminOnly: ctx.roleMode === 'hr_admin',
+    ...ctx,
+  })
+}
+
+export function setExecutionMode(mode: ExecutionMode, jobId: string | null, ctx: AuthContext) {
+  return apiRequest<ExecutionModeSnapshot>('/api/v1/agent/execution-mode', {
+    method: 'PUT',
+    adminOnly: true,
+    body: JSON.stringify({ mode, jobId }),
+    ...ctx,
+  })
+}
+
+export function uploadAgentFile(file: File, ctx: AuthContext) {
+  const form = new FormData()
+  form.append('file', file, file.name)
+  return apiRequest<AgentUploadedFile>('/api/v1/agent/files', {
+    method: 'POST',
+    adminOnly: ctx.roleMode === 'hr_admin',
+    body: form,
+    ...ctx,
+  })
+}
+
+export function fetchKbDocuments(ctx: AuthContext) {
+  return apiRequest<KbDocumentItem[]>('/api/v1/kb/documents', {
+    method: 'GET',
+    ...ctx,
+  })
+}
+
+export function createKbDocument(
+  body: { title: string; contentText: string; category?: string },
+  ctx: AuthContext
+) {
+  return apiRequest<KbDocumentItem>('/api/v1/kb/documents', {
+    method: 'POST',
+    adminOnly: true,
+    body: JSON.stringify(body),
+    ...ctx,
+  })
+}
+
+export function deleteKbDocument(docId: string, ctx: AuthContext) {
+  return apiRequest<{ deleted: boolean }>(`/api/v1/kb/documents/${encodeURIComponent(docId)}`, {
+    method: 'DELETE',
+    adminOnly: true,
+    ...ctx,
+  })
 }

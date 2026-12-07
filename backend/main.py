@@ -4,6 +4,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from api.router import api_router
+from agents.runtime.checkpoint import close_agent_checkpointer, init_agent_checkpointer
 from core.config import get_settings
 from core.exceptions import register_exception_handlers
 from core.openapi_docs import API_TAGS_METADATA, mount_knife4j_docs
@@ -23,6 +24,7 @@ async def _background_model_warmup() -> None:
 async def lifespan(_app: FastAPI):
     await init_db_pool()
     await cache_client.init()
+    await init_agent_checkpointer()
     await start_batch_workers(run_recovery=True)
     warmup_task = asyncio.create_task(_background_model_warmup())
     try:
@@ -30,6 +32,7 @@ async def lifespan(_app: FastAPI):
     finally:
         warmup_task.cancel()
         await stop_batch_workers()
+        await close_agent_checkpointer()
         await cache_client.close()
         await close_db_pool()
 

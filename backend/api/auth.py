@@ -2,10 +2,12 @@ import time
 from fastapi import APIRouter, Header, Request
 from pydantic import BaseModel, Field
 
+from agents.runtime.policy import revoke_agent_state_for_jti
 from core.config import get_settings
 from core.exceptions import HireJudgeError
 from core.openapi_docs import TAG_AUTH, build_error_responses
 from core.security import (
+    _decode_jwt_unrevoked,
     create_admin_access_token,
     extract_bearer_token,
     revoke_admin_token,
@@ -213,5 +215,13 @@ async def admin_logout(
 ) -> dict[str, object]:
     """注销并立即将当前管理员 JWT 写入 Redis + 内存黑名单使其作废。"""
     token = extract_bearer_token(authorization)
+    jti: str | None = None
+    if token:
+        try:
+            jti = str(_decode_jwt_unrevoked(token).get("jti") or "") or None
+        except HireJudgeError:
+            jti = None
     revoked = await revoke_admin_token(token)
+    if jti:
+        await revoke_agent_state_for_jti(jti)
     return {"status": "ok", "revoked": revoked}

@@ -74,6 +74,19 @@ class Settings(BaseSettings):
     enable_eval_lab: bool = True
     upload_dir: str = "uploads"
 
+    # 多智能体运行时、执行权限闸门与规则深审配置
+    agent_max_steps: int = 8
+    agent_max_delegations: int = 6
+    agent_token_budget: int = 24000
+    agent_parallel_limit: int = 3
+    turbo_ttl_minutes: int = 30
+    turbo_allow_external: bool = True
+    undo_window_minutes: int = 10
+    web_search_provider: str = "auto"
+    tavily_api_key: str = ""
+    deep_review_score_band: str = "75,85"
+    deep_review_min_page_chars: int = 80
+
     # QQ 邮箱 SMTP SSL 通知配置（未配授权码或 SMTP_DRY_RUN=true 时自动走安全沙盒预演模式）
     company_name: str = "智筛 HireJudge 招聘团队"
     qq_mail_user: str = ""
@@ -113,6 +126,21 @@ class Settings(BaseSettings):
     @property
     def asyncpg_dsn(self) -> str:
         return self.database_url.replace("postgresql+asyncpg://", "postgresql://", 1)
+
+    @property
+    def psycopg_dsn(self) -> str:
+        return self.database_url.replace("postgresql+asyncpg://", "postgresql://", 1)
+
+    @property
+    def deep_review_band_tuple(self) -> tuple[float, float]:
+        parts = [p.strip() for p in (self.deep_review_score_band or "75,85").split(",") if p.strip()]
+        if len(parts) >= 2:
+            try:
+                lo, hi = float(parts[0]), float(parts[1])
+                return (min(lo, hi), max(lo, hi))
+            except ValueError:
+                pass
+        return (75.0, 85.0)
 
     @property
     def cors_origin_list(self) -> list[str]:

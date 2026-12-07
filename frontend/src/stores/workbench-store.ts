@@ -2,7 +2,7 @@ import { create } from 'zustand'
 import type { QueryClient } from '@tanstack/react-query'
 import { getMemoryAdminToken, setMemoryAdminToken } from '@/api/auth-token'
 import { logoutHrAdmin } from '@/api/hirejudge'
-import type { RecommendationTier, RoleMode } from '@/types/hirejudge'
+import type { ExecutionMode, RecommendationTier, RoleMode } from '@/types/hirejudge'
 
 export type WorkspaceView = 'agent' | 'screening' | 'pipeline' | 'queue' | 'talent_pool' | 'offers' | 'governance'
 export type OfferCenterTab = 'offers' | 'outbox'
@@ -64,6 +64,8 @@ export interface WorkbenchState {
   viewEpoch: number
   hasConfirmedAdminInSession: boolean
   adminUsername: string | null
+  executionMode: ExecutionMode
+  turboExpiresAt: number | null
   darkMode: boolean
   activeWorkspaceView: WorkspaceView
   offerCenterTab: OfferCenterTab
@@ -130,6 +132,7 @@ export interface WorkbenchState {
   setOverrideDirty: (dirty: boolean) => void
   showToast: (msg: string) => void
   registerObjectUrl: (url: string) => void
+  setExecutionModeState: (mode: ExecutionMode, expiresAt: number | null) => void
   confirmEnterAdmin: (accessToken: string, username: string) => void
   switchToBlindMode: (queryClient: QueryClient) => void
 }
@@ -145,6 +148,8 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   viewEpoch: 1,
   hasConfirmedAdminInSession: false,
   adminUsername: null,
+  executionMode: 'review',
+  turboExpiresAt: null,
   darkMode: readInitialDarkMode(),
   activeWorkspaceView: 'agent',
   offerCenterTab: 'offers',
@@ -348,12 +353,17 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   registerObjectUrl: (url) =>
     set((s) => ({ activeObjectUrls: [...s.activeObjectUrls, url] })),
 
+  setExecutionModeState: (mode, expiresAt) =>
+    set({ executionMode: mode, turboExpiresAt: mode === 'turbo' ? expiresAt : null }),
+
   confirmEnterAdmin: (accessToken, username) => {
     setMemoryAdminToken(accessToken)
     set((s) => ({
       role: 'hr_admin',
       hasConfirmedAdminInSession: true,
       adminUsername: username,
+      executionMode: 'review',
+      turboExpiresAt: null,
       viewEpoch: s.viewEpoch + 1,
     }))
     get().showToast(`已通过 JWT 认证进入 HR 管理员视角（${username}）`)
@@ -388,6 +398,8 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       role: 'interviewer_blind',
       hasConfirmedAdminInSession: false,
       adminUsername: null,
+      executionMode: 'review',
+      turboExpiresAt: null,
       viewEpoch: nextEpoch,
       adminAbortController: nextAbort,
       activeWorkspaceView: 'agent',

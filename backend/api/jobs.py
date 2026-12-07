@@ -1,15 +1,18 @@
 import io
 import json
+from typing import Literal
 from uuid import UUID
 from fastapi import APIRouter, Depends, Path as ApiPath
 from fastapi.responses import StreamingResponse
 from openpyxl import Workbook
+from pydantic import Field
 from agents.job_agent import parse_jd_to_job_draft
 from core.exceptions import HireJudgeError
 from core.openapi_docs import TAG_JOBS, build_error_responses
 from core.security import RequestContext, decrypt_pii, get_request_context, require_hr_admin
 from db.cache import cache_client
 from db.pool import get_db_pool
+from schemas.common import CamelModel
 from schemas.hirejudge import (
     CandidateFeedResponse,
     CandidateSummary,
@@ -631,3 +634,42 @@ async def export_candidates_excel(
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers={"Content-Disposition": 'attachment; filename="hirejudge_export.xlsx"'},
     )
+
+
+class JobStatusUpdateRequest(CamelModel):
+    status: Literal["active", "draft", "archived"] = Field(..., description="目标岗位状态")
+
+
+class JobStatusUpdateResponse(CamelModel):
+    id: str = Field(..., description="岗位 UUID")
+    title: str = Field(..., description="岗位名称")
+    status: Literal["active", "draft", "archived"] = Field(..., description="更新后的岗位状态")
+
+
+@router.post(
+    "/{job_id}/status",
+    summary="更新招聘岗位生命周期状态",
+    description="仅限 HR 管理员视角调用：将岗位状态在 `active`、`draft`、`archived` 之间切换（亦服务于智能体建岗撤销补偿）。",
+    response_model=JobStatusUpdateResponse,
+    responses=build_error_responses(401, 403, 404, 422),
+)
+async def update_job_status(
+    body: JobStatusUpdateRequest,
+    job_id: str = ApiPath(..., description="目标岗位 UUID"),
+    _ctx: RequestContext = Depends(require_hr_admin),
+) -> JobStatusUpdateResponse:
+    new_status = body.status
+    try:
+        jid = UUID(job_id.strip())
+    except ValueError as exc:
+        raise HireJudgeError(422, "非法的 job_id UUID 格式", "INVALID_UUID") from exc
+    pool = await get_db_pool()
+    async with pool.acquire() as conn:
+        row = await conn.fetchrow(
+            "UPDATE jobs SET status = $2 WHERE id = $1 RETURNING id::text AS id, title, status",
+            jid,
+            new_status,
+        )
+    if row is None:
+        raise HireJudgeError(404, "岗位不存在", "JOB_NOT_FOUND")
+    return JobStatusUpdateResponse(id=row["id"], title=row["title"], status=row["status"])

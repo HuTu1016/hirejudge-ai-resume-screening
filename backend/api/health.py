@@ -4,6 +4,9 @@ from agents.llm_client import (
     is_llm_configured,
     reset_exhausted_free_models,
 )
+from agents.runtime.checkpoint import get_checkpointer_status
+from agents.runtime.registry import REGISTRY
+import agents.supervisor  # noqa: F401 - 确保多智能体工具注册表已初始化
 from core.config import get_settings
 from core.openapi_docs import TAG_HEALTH, build_error_responses
 from core.security import RequestContext, require_hr_admin
@@ -54,6 +57,10 @@ async def health_check() -> dict[str, object]:
             "primaryModel": quota_status["activeModel"] or settings.primary_model,
             "juryModels": settings.jury_model_list,
             **quota_status,
+        },
+        "agent": {
+            "checkpointer": get_checkpointer_status(),
+            "registeredTools": len(REGISTRY),
         },
     }
 

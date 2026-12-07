@@ -1,5 +1,6 @@
 from fastapi import APIRouter
 from api import (
+    agent as agent_api,
     auth,
     batches,
     candidates,
@@ -25,3 +26,5 @@ api_router.include_router(emails.router)
 api_router.include_router(talent_pool.router)
 api_router.include_router(offers.router)
 api_router.include_router(copilot.router)
+api_router.include_router(agent_api.router)
+api_router.include_router(agent_api.kb_router)

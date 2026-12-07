@@ -1,0 +1,1107 @@
+"""
+OmniSupervisor 总控智能体与 LangGraph 检查点编排引擎：
+1. 唯一对话与任务入口：不局限于简历，先做意图识别——通用闲聊直接作答，企业制度/联网调研路由至 ResearchAgent，
+   Excel/文档分析路由至 DataAgent，岗位/简历/匹配/报告/外联按需动态组合 5 个招聘子智能体；
+2. 唯一写操作闸门入口（submit_action）：子智能体只产出 ActionProposal，必须由总控经 submit_action 过权限闸门；
+3. 双节点状态图（supervisor_turn <-> approval_gate）：
+   - 当写操作需要人工确认时，在独立的 approval_gate 节点调用 LangGraph interrupt() 持久化冻结至 Postgres Checkpointer；
+   - 经 POST /api/v1/agent/runs/{thread_id}/resume 重验身份（jti + view_epoch + hr_admin）后通过 Command(resume=...) 无缝恢复后续推理！
+"""
+
+import asyncio
+from collections.abc import AsyncIterator
+import contextvars
+import json
+import logging
+import re
+import time
+from typing import Any, Literal, TypedDict
+from uuid import UUID, uuid4
+
+from langgraph.graph import END, START, StateGraph
+from langgraph.types import Command, interrupt
+from pydantic import BaseModel, Field
+
+from agents.action_executor import ACTION_CATALOG, build_action_preview, execute_approved_action
+from agents.llm_client import call_llm_with_tools
+from agents.runtime.checkpoint import get_agent_checkpointer
+from agents.runtime.context import EventEmitter, ExecutionMode, RoleMode, RunContext, TokenBudget
+from agents.runtime.guards import (
+    TaintState,
+    filter_valid_citations,
+    scrub_output_pii,
+    validate_memory_bias_free,
+)
+from agents.runtime.loop import execute_registered_tool, run_agent_loop
+from agents.runtime.policy import (
+    create_pending_action_record,
+    decide_action_policy,
+    get_execution_mode_for_jti,
+)
+from agents.runtime.registry import (
+    ADMIN_ONLY,
+    ALL_ROLES,
+    Risk,
+    ToolResult,
+    get_allowed_domain_tools,
+    openai_tool_schema,
+    register_tool,
+)
+from agents.runtime.undo import execute_undo_action
+from agents.specialists import SPECIALISTS
+from core.config import get_settings
+from core.exceptions import AllFreeModelsExhaustedError
+from core.security import RequestContext
+from db.cache import cache_client
+from db.pool import get_db_pool
+
+logger = logging.getLogger(__name__)
+
+_PII_PROBE_RE = re.compile(
+    r"(真实姓名|叫什么名字|手机号|电话号码|联系方式|邮箱地址|身份证|微信号|解敏|candidate_pii_vault)",
+    re.IGNORECASE,
+)
+
+# 通过 ContextVar 在当前协程树向 LangGraph 节点传递实时 SSE 发射器与不可序列化的内存凭据（严禁将 bearer_token 落盘进 Postgres checkpoint！）
+_ACTIVE_RUNTIME_BINDING: contextvars.ContextVar[dict[str, Any] | None] = contextvars.ContextVar(
+    "_ACTIVE_RUNTIME_BINDING",
+    default=None,
+)
+
+
+class _ApprovalInterruptSignal(Exception):
+    """内部信号：通知 supervisor_turn_node 立即将控制权移交给 approval_gate_node 执行 interrupt()。"""
+
+    def __init__(self, pending_payload: dict[str, Any]) -> None:
+        super().__init__("Approval interrupt requested")
+        self.pending_payload = pending_payload
+
+
+# =============================================================================
+# OmniSupervisor 专属 8 个元工具（domain='supervisor'）
+# =============================================================================
+
+
+class PlanItemInput(BaseModel):
+    id: str = Field(..., description="步骤短编号，如 s1, s2")
+    title: str = Field(..., description="步骤标题")
+    status: Literal["pending", "in_progress", "done"] = Field(default="pending")
+
+
+class PlanTasksArgs(BaseModel):
+    items: list[PlanItemInput] = Field(..., min_length=1, max_length=8, description="多步骤执行计划列表")
+
+
+@register_tool(
+    name="plan_tasks",
+    description="为跨领域或多步复杂任务创建或更新执行计划清单（前端实时展示勾选进度）",
+    args_model=PlanTasksArgs,
+    risk=Risk.COMPUTE,
+    roles=ALL_ROLES,
+    domain="supervisor",
+)
+async def tool_plan_tasks(args: PlanTasksArgs, ctx: RunContext) -> ToolResult:
+    ctx.plan_items = [it.model_dump() for it in args.items]
+    binding = _ACTIVE_RUNTIME_BINDING.get()
+    emit: EventEmitter | None = binding.get("emit") if binding else None
+    if emit is not None:
+        await emit("plan", {"items": ctx.plan_items})
+    return ToolResult(
+        ok=True,
+        summary=f"已更新 {len(ctx.plan_items)} 步任务计划",
+        data={"items": ctx.plan_items},
+    )
+
+
+SpecialistName = Literal["job", "resume", "matching", "summary", "outreach", "data", "research"]
+
+
+class DelegateArgs(BaseModel):
+    agent: SpecialistName = Field(
+        ...,
+        description="目标子智能体：job(岗位规则)/resume(文档时间线取证)/matching(搜证评分找人)/summary(PK面试题周报)/outreach(邮件Offer)/data(表格文档分析)/research(企业制度与联网调研)",
+    )
+    task: str = Field(..., min_length=4, description="委派给子智能体的明确任务描述与上下文参数")
+    acceptance_criteria: str = Field(default="返回结构化事实结论", description="期望返回的数据或提案标准")
+
+
+async def _run_single_delegation(agent_key: SpecialistName, task: str, criteria: str, ctx: RunContext) -> ToolResult:
+    settings = get_settings()
+    if ctx.total_delegations >= settings.agent_max_delegations:
+        return ToolResult(
+            ok=False,
+            summary=f"已达单次运行总委派上限（{settings.agent_max_delegations} 次），请基于已有结论汇总回答。",
+        )
+    pair_cnt = ctx.delegation_counts.get(agent_key, 0)
+    if pair_cnt >= 2:
+        return ToolResult(
+            ok=False,
+            summary=f"子智能体 '{agent_key}' 在本轮已被调用 2 次（防循环踢皮球上限 R12），禁止再次重复委派。",
+            hint="请直接根据前两次返回的数据向用户输出结论。",
+        )
+    if agent_key == "outreach" and ctx.role_mode != "hr_admin":
+        return ToolResult(
+            ok=False,
+            summary="权限边界提示：邮件触达与 Offer 流程智能体（OutreachAgent）仅限 HR 管理员视角调用。",
+            hint="请告知用户先切换登录 HR 管理员模式。",
+        )
+
+    spec = SPECIALISTS[agent_key]
+    ctx.total_delegations += 1
+    ctx.delegation_counts[agent_key] = pair_cnt + 1
+
+    binding = _ACTIVE_RUNTIME_BINDING.get()
+    emit: EventEmitter | None = binding.get("emit") if binding else None
+
+    full_sub_task = f"【子任务】{task}\n【验收要求】{criteria}"
+    outcome = await run_agent_loop(spec, full_sub_task, ctx, emit=emit)
+    return ToolResult(
+        ok=True,
+        summary=f"{spec.name} 完成（{outcome.stopped_reason}）",
+        data={
+            "agent": spec.name,
+            "conclusion": outcome.final_text,
+            "observationsCount": len(outcome.observations),
+            "pendingProposals": [p.to_dict() for p in outcome.proposals],
+        },
+    )
+
+
+@register_tool(
+    name="delegate",
+    description="将专业领域子任务委派给单个子智能体（job/resume/matching/summary/outreach/data/research）独立循环执行",
+    args_model=DelegateArgs,
+    risk=Risk.COMPUTE,
+    roles=ALL_ROLES,
+    domain="supervisor",
+)
+async def tool_delegate(args: DelegateArgs, ctx: RunContext) -> ToolResult:
+    return await _run_single_delegation(args.agent, args.task, args.acceptance_criteria, ctx)
+
+
+class DelegateParallelArgs(BaseModel):
+    tasks: list[DelegateArgs] = Field(..., min_length=2, max_length=3, description="最多 3 个并行委派子任务")
+
+
+@register_tool(
+    name="delegate_parallel",
+    description="并发委派 2~3 个互不依赖的子智能体同时工作（如同时查企业制度 + 分析 Excel 表格，或同时检索岗位 + 汇总漏斗）",
+    args_model=DelegateParallelArgs,
+    risk=Risk.COMPUTE,
+    roles=ALL_ROLES,
+    domain="supervisor",
+)
+async def tool_delegate_parallel(args: DelegateParallelArgs, ctx: RunContext) -> ToolResult:
+    limit = max(1, get_settings().agent_parallel_limit)
+    batch = args.tasks[:limit]
+    results = await asyncio.gather(
+        *(_run_single_delegation(t.agent, t.task, t.acceptance_criteria, ctx) for t in batch)
+    )
+    items = [
+        {"agent": b.agent, "ok": r.ok, "summary": r.summary, "data": r.data}
+        for b, r in zip(batch, results)
+    ]
+    return ToolResult(
+        ok=all(r.ok for r in results),
+        summary=f"已完成 {len(items)} 项并行子智能体委派",
+        data={"parallelResults": items},
+    )
+
+
+class SubmitActionArgs(BaseModel):
+    action_name: str = Field(..., description="写动作名称（来自子智能体 proposal 的 actionName，如 create_job / send_interview_invites 等）")
+    args: dict[str, Any] = Field(default_factory=dict, description="动作完整参数对象")
+
+
+@register_tool(
+    name="submit_action",
+    description="【全系统唯一写操作入口】将子智能体产出的写操作提案提交至权限闸门（按 Request Review / Turbo 及风险等级自动执行或挂起等待人工审批）",
+    args_model=SubmitActionArgs,
+    risk=Risk.COMPUTE,
+    roles=ALL_ROLES,
+    domain="supervisor",
+)
+async def tool_submit_action(args: SubmitActionArgs, ctx: RunContext) -> ToolResult:
+    act_name = args.action_name.strip()
+    defn = ACTION_CATALOG.get(act_name)
+    if defn is None:
+        return ToolResult(
+            ok=False,
+            summary=f"未知的写操作 '{act_name}'",
+            hint=f"合法动作名：{', '.join(ACTION_CATALOG.keys())}",
+        )
+
+    decision = decide_action_policy(defn.risk, ctx)
+    if decision == "deny":
+        return ToolResult(
+            ok=False,
+            summary=f"权限拦截：当前处于 {ctx.role_mode} 视角，禁止执行写动作 '{act_name}'（需登录 HR 管理员）。",
+        )
+
+    binding = _ACTIVE_RUNTIME_BINDING.get() or {}
+    emit: EventEmitter | None = binding.get("emit")
+    cur_call_id = str(binding.get("current_tool_call_id") or "call_submit")
+
+    if decision == "execute":
+        exec_res = await execute_approved_action(act_name, args.args, ctx)
+        if not exec_res.get("ok"):
+            return ToolResult(ok=False, summary=f"执行 {act_name} 失败: {exec_res.get('error')}", data=exec_res)
+        if emit is not None:
+            await emit("action_executed", exec_res)
+        return ToolResult(
+            ok=True,
+            summary=f"已执行动作「{defn.label}」（模式：{ctx.execution_mode}）",
+            data=exec_res,
+        )
+
+    # decision == "interrupt"：落库待审批记录并抛出内部挂起信号，转交 approval_gate_node 持久化冻结
+    assert ctx.run_id is not None
+    matching_prop = next((p for p in reversed(ctx.proposals) if p.action_name == act_name), None)
+    preview = matching_prop.preview if (matching_prop and matching_prop.preview) else build_action_preview(act_name, args.args)
+    editable = matching_prop.editable_fields if (matching_prop and matching_prop.editable_fields) else defn.editable_fields
+
+    action_id = await create_pending_action_record(
+        run_id=ctx.run_id,
+        thread_id=ctx.thread_id,
+        action_name=act_name,
+        risk=defn.risk,
+        args=args.args,
+        preview=preview,
+        editable_fields=editable,
+        ctx=ctx,
+    )
+    pending_payload = {
+        "actionId": str(action_id),
+        "toolCallId": cur_call_id,
+        "action": act_name,
+        "label": defn.label,
+        "risk": defn.risk.value,
+        "args": args.args,
+        "preview": preview,
+        "editableFields": editable,
+        "reasonHint": (
+            "检测到会话曾读取外部网页或存在越狱风险，Turbo 自动降级为人工审批"
+            if (ctx.execution_mode == "turbo" and (ctx.taint.web_content or ctx.taint.injection))
+            else ("特权敏感操作强制要求人工确认" if defn.risk == Risk.PRIVILEGED else "当前处于审批模式（Request Review）")
+        ),
+    }
+    raise _ApprovalInterruptSignal(pending_payload)
+
+
+class AskUserArgs(BaseModel):
+    question: str = Field(..., description="向用户提出的澄清问题")
+    options: list[str] = Field(default_factory=list, description="可选的快捷回答选项（2~4项）")
+
+
+@register_tool(
+    name="ask_user",
+    description="当用户指令存在关键歧义（如未指明对哪个岗位或哪位候选人执行高敏操作）时，结构化输出澄清问题",
+    args_model=AskUserArgs,
+    risk=Risk.READ,
+    roles=ALL_ROLES,
+    domain="supervisor",
+)
+async def tool_ask_user(args: AskUserArgs, _ctx: RunContext) -> ToolResult:
+    return ToolResult(
+        ok=True,
+        summary="已生成澄清提问，请直接将该问题和选项礼貌呈现给用户并结束本轮。",
+        data={"question": args.question, "options": args.options},
+    )
+
+
+class MemoryReadArgs(BaseModel):
+    scope: str = Field(default="global", description="偏好作用域，默认 global")
+
+
+@register_tool(
+    name="memory_read",
+    description="读取已保存的工作流长期办公偏好（如汇报格式、常用面试官、默认邮件签名；不含任何评分偏见）",
+    args_model=MemoryReadArgs,
+    risk=Risk.READ,
+    roles=ALL_ROLES,
+    domain="supervisor",
+)
+async def tool_memory_read(args: MemoryReadArgs, _ctx: RunContext) -> ToolResult:
+    pool = await get_db_pool()
+    async with pool.acquire() as conn:
+        rows = await conn.fetch(
+            "SELECT mem_key, mem_value, updated_at FROM agent_memories WHERE scope = $1 ORDER BY updated_at DESC LIMIT 20",
+            args.scope,
+        )
+    items = {r["mem_key"]: r["mem_value"] for r in rows}
+    return ToolResult(ok=True, summary=f"读取到 {len(items)} 条办公偏好记忆", data={"memories": items})
+
+
+class MemoryWriteArgs(BaseModel):
+    key: str = Field(..., min_length=2, max_length=80, description="偏好键名，如 report_format / default_interviewer")
+    value: str = Field(..., min_length=1, max_length=400, description="偏好内容（严禁包含候选人性别/年龄/婚育等群体歧视规则）")
+    scope: str = Field(default="global")
+
+
+@register_tool(
+    name="memory_write",
+    description="经偏见过滤与权限闸门保存长期办公偏好记忆（仅限 HR 管理员，严禁存候选人歧视偏好）",
+    args_model=MemoryWriteArgs,
+    risk=Risk.COMPUTE,
+    roles=ADMIN_ONLY,
+    domain="supervisor",
+)
+async def tool_memory_write(args: MemoryWriteArgs, ctx: RunContext) -> ToolResult:
+    ok, err = validate_memory_bias_free(args.key, args.value)
+    if not ok:
+        return ToolResult(ok=False, summary=err or "偏见过滤拦截", error=err)
+    return await tool_submit_action(
+        SubmitActionArgs(
+            action_name="memory_write",
+            args={"scope": args.scope, "key": args.key, "value": args.value},
+        ),
+        ctx,
+    )
+
+
+class UndoActionArgs(BaseModel):
+    ledger_id: str = Field(..., description="要撤销的动作账本 UUID (ledgerId)")
+
+
+@register_tool(
+    name="undo_action",
+    description="在撤销时间窗口内对已执行的可逆内部写操作执行登记的反向补偿撤销",
+    args_model=UndoActionArgs,
+    risk=Risk.COMPUTE,
+    roles=ADMIN_ONLY,
+    domain="supervisor",
+)
+async def tool_undo_action(args: UndoActionArgs, ctx: RunContext) -> ToolResult:
+    req_ctx = RequestContext(
+        role_mode=ctx.role_mode,
+        view_epoch=ctx.view_epoch,
+        admin_scope=ctx.is_admin,
+        authenticated_user=ctx.authenticated_user,
+        token_jti=ctx.token_jti,
+    )
+    res = await execute_undo_action(
+        ledger_id=UUID(args.ledger_id.strip()),
+        req_ctx=req_ctx,
+        bearer_token=ctx.bearer_token,
+    )
+    return ToolResult(ok=True, summary=f"已成功撤销动作 {res['originalAction']}", data=res)
+
+
+# =============================================================================
+# LangGraph 双节点可挂起恢复总控图（supervisor_turn <-> approval_gate）
+# =============================================================================
+
+
+class SupervisorGraphState(TypedDict, total=False):
+    run_id: str
+    thread_id: str
+    role_mode: RoleMode
+    view_epoch: int
+    execution_mode: ExecutionMode
+    authenticated_user: str | None
+    token_jti: str | None
+    active_job_id: str | None
+    active_candidate_id: str | None
+    selected_candidate_ids: list[str]
+    file_ids: list[str]
+    user_message: str
+
+    supervisor_messages: list[dict[str, Any]]
+    seen_fingerprints: list[str]
+    supervisor_step_count: int
+    taint_flags: dict[str, bool]
+    used_tokens: int
+    llm_calls: int
+    steps: list[dict[str, Any]]
+    evidence_map: dict[str, dict[str, Any]]
+    executed_actions: list[dict[str, Any]]
+    plan_items: list[dict[str, str]]
+    delegation_counts: dict[str, int]
+    total_delegations: int
+    last_model_slot: str | None
+
+    pending_approval: dict[str, Any] | None
+    final_answer: str
+    streamed_final_answer: bool
+    degraded: bool
+
+
+def _build_supervisor_system_prompt(ctx: RunContext) -> str:
+    role_desc = (
+        f"HR 管理员（执行模式：{ctx.execution_mode.upper()}）"
+        if ctx.role_mode == "hr_admin"
+        else "面试官盲筛只读视角（物理隔离实名金库，禁止任何写动作）"
+    )
+    return (
+        f"你是智筛（HireJudge）的通用总控智能体 OmniSupervisor。当前服务角色：{role_desc}。\n"
+        f"当前上下文：jobId={ctx.active_job_id or '无'}, candidateId={ctx.active_candidate_id or '无'}, "
+        f"已勾选候选人数={len(ctx.selected_candidate_ids)}, 上传办公附件 fileIds={ctx.file_ids}。\n\n"
+        "【核心路由与协同准则】\n"
+        "1. 你不再局限于简历筛选！请先准确分析用户意图：\n"
+        "   - 通用日常问候或纯知识概念解释 -> 直接回答，无需委派子智能体（节省延迟）；\n"
+        "   - 询问公司规章制度（试用期、社保公积金、职级薪资带、内推奖、年假）或需外部市场薪资/企业动态联网调研 -> delegate 给 `research`；\n"
+        "   - 分析用户上传的 Excel/CSV/Word/PDF/MD 通用办公附件或统计导出 -> delegate 给 `data`；\n"
+        "   - 岗位查询、JD 拆解、合规审计、招聘漏斗瓶颈或规则 What-If 推演/建岗/调权重 -> delegate 给 `job`；\n"
+        "   - 核查简历解析质量、脱敏履历细节、时间线重叠与空窗期 -> delegate 给 `resume`；\n"
+        "   - 按条件混合找人、单条能力搜证、人才库跨岗捞人、一历多岗推荐或仲裁建议 -> delegate 给 `matching`；\n"
+        "   - 多候选人横向 PK 对比表、给指定候选人定制一面/二面专业深度面试题、整理面评或全公司招聘进度周报 -> 直接 delegate 给 `summary`（`summary` 自带查询候选人详情能力）；\n"
+        "   - 准备或发送约面/婉拒/通过邮件、腾讯会议解析、Offer 定薪审批巡检/催办/发信（仅限 HR）-> delegate 给 `outreach`。\n"
+        "2. 跨领域或多步任务先调用 `plan_tasks` 建立步骤，必要时用 `delegate_parallel` 并发调度。\n"
+        "3. 子智能体返回的 `pendingProposals` 只是建议草案，尚未落库！若用户确实要求执行该写操作（如建岗、调权重、发邮件、发 Offer、录面评、入知识库），你必须紧接着调用 `submit_action` 提交权限闸门！\n"
+        "4. 引用候选人原文事实时保留 `[E1]`、`[E2]` 角标，严禁编造数据或泄露未脱敏隐私；输出清晰精炼的中文 Markdown。"
+    )
+
+
+def _hydrate_ctx_from_state(state: SupervisorGraphState, bearer_token: str | None) -> RunContext:
+    settings = get_settings()
+    tf = state.get("taint_flags") or {}
+    taint = TaintState(
+        candidate_data=bool(tf.get("candidate_data")),
+        web_content=bool(tf.get("web_content")),
+        injection=bool(tf.get("injection")),
+        pii_blocked=bool(tf.get("pii_blocked")),
+    )
+    budget = TokenBudget(
+        max_tokens=settings.agent_token_budget,
+        used_tokens=int(state.get("used_tokens") or 0),
+        llm_calls=int(state.get("llm_calls") or 0),
+    )
+    ctx = RunContext(
+        thread_id=state["thread_id"],
+        role_mode=state["role_mode"],
+        view_epoch=int(state["view_epoch"]),
+        execution_mode=state.get("execution_mode", "review"),
+        authenticated_user=state.get("authenticated_user"),
+        token_jti=state.get("token_jti"),
+        bearer_token=bearer_token,
+        run_id=UUID(state["run_id"]) if state.get("run_id") else None,
+        active_job_id=state.get("active_job_id"),
+        active_candidate_id=state.get("active_candidate_id"),
+        selected_candidate_ids=list(state.get("selected_candidate_ids") or []),
+        file_ids=list(state.get("file_ids") or []),
+        taint=taint,
+        budget=budget,
+        evidence_map=dict(state.get("evidence_map") or {}),
+        executed_actions=list(state.get("executed_actions") or []),
+        plan_items=list(state.get("plan_items") or []),
+        delegation_counts=dict(state.get("delegation_counts") or {}),
+        total_delegations=int(state.get("total_delegations") or 0),
+        last_model_slot=state.get("last_model_slot"),
+    )
+    return ctx
+
+
+def _export_ctx_to_state_patch(ctx: RunContext, prev_steps: list[dict[str, Any]]) -> dict[str, Any]:
+    merged_steps = list(prev_steps) + [s.to_dict() for s in ctx.steps]
+    return {
+        "taint_flags": ctx.taint.to_dict(),
+        "used_tokens": ctx.budget.used_tokens,
+        "llm_calls": ctx.budget.llm_calls,
+        "steps": merged_steps,
+        "evidence_map": ctx.evidence_map,
+        "executed_actions": ctx.executed_actions,
+        "plan_items": ctx.plan_items,
+        "delegation_counts": ctx.delegation_counts,
+        "total_delegations": ctx.total_delegations,
+        "last_model_slot": ctx.last_model_slot,
+    }
+
+
+async def _deterministic_supervisor_fallback(user_msg: str, ctx: RunContext) -> str:
+    """无 API Key 或全部免费额度耗尽时的确定性多域路由兜底。"""
+    msg = user_msg.strip()
+    if ctx.file_ids or any(k in msg.lower() for k in ("excel", "csv", "表格", "附件", "汇总", "sheet")):
+        res = await _run_single_delegation("data", msg, "读取并统计附件", ctx)
+        return f"### 办公文档与表格分析结果\n\n{res.data.get('conclusion') or res.summary}"
+    if any(k in msg for k in ("试用期", "五险一金", "公积金", "年假", "考勤", "内推", "职级", "公司制度")):
+        res = await _run_single_delegation("research", msg, "检索企业制度知识库", ctx)
+        return f"### 企业规章制度检索结果\n\n{res.data.get('conclusion') or res.summary}"
+    if any(k in msg for k in ("漏斗", "瓶颈", "岗位列表", "在招岗位")):
+        res = await _run_single_delegation("job", msg, "查询岗位与漏斗", ctx)
+        return f"### 岗位与漏斗分析\n\n{res.data.get('conclusion') or res.summary}"
+    if any(k in msg.lower() for k in ("对比", "pk", "周报")):
+        res = await _run_single_delegation("summary", msg, "生成对比或周报", ctx)
+        return f"### 评估对比洞察\n\n{res.data.get('conclusion') or res.summary}"
+    if any(k in msg for k in ("时间线", "空窗", "解析", "证据")):
+        res = await _run_single_delegation("resume", msg, "核查履历证据", ctx)
+        return f"### 履历取证结论\n\n{res.data.get('conclusion') or res.summary}"
+    res = await _run_single_delegation("matching", msg, "检索匹配候选人", ctx)
+    return f"### 智能匹配检索结果\n\n{res.data.get('conclusion') or res.summary}"
+
+
+async def _supervisor_turn_node(state: SupervisorGraphState) -> dict[str, Any]:
+    binding = _ACTIVE_RUNTIME_BINDING.get() or {}
+    emit: EventEmitter | None = binding.get("emit")
+    bearer_token: str | None = binding.get("bearer_token")
+
+    ctx = _hydrate_ctx_from_state(state, bearer_token)
+    settings = get_settings()
+    max_sup_steps = max(2, settings.agent_max_steps)
+
+    messages = list(state.get("supervisor_messages") or [])
+    seen_fps = set(state.get("seen_fingerprints") or [])
+    step_count = int(state.get("supervisor_step_count") or 0)
+    prev_steps = list(state.get("steps") or [])
+
+    if emit is not None:
+        await emit("agent_step", {"agent": "OmniSupervisor", "label": "总控智能体", "phase": "start", "summary": "总控智能体正在规划与调度..."})
+
+    async def _emit_text_delta(chunk: str) -> None:
+        if emit is not None and chunk:
+            await emit("delta", {"text": chunk})
+
+    delta_cb = _emit_text_delta if emit is not None else None
+
+    while step_count < max_sup_steps and not ctx.budget.exceeded:
+        allowed_specs = get_allowed_domain_tools("supervisor", ctx)
+        allowed_map = {s.name: s for s in allowed_specs}
+        tool_schemas = [openai_tool_schema(s) for s in allowed_specs]
+
+        try:
+            llm_out = await call_llm_with_tools(
+                messages=messages,
+                tools=tool_schemas,
+                temperature=0.0,
+                max_tokens=1600,
+                taint=ctx.taint,
+                on_text_delta=delta_cb,
+            )
+        except AllFreeModelsExhaustedError:
+            llm_out = None
+
+        if llm_out is None:
+            fb_text = await _deterministic_supervisor_fallback(state["user_message"], ctx)
+            return {
+                **_export_ctx_to_state_patch(ctx, prev_steps),
+                "supervisor_messages": messages,
+                "pending_approval": None,
+                "final_answer": fb_text,
+                "streamed_final_answer": False,
+                "degraded": True,
+            }
+
+        slot_id, turn = llm_out
+        ctx.last_model_slot = slot_id
+        ctx.budget.record(turn.prompt_tokens, turn.completion_tokens)
+        step_count += 1
+
+        if not turn.tool_calls:
+            final_txt = (turn.content or "").strip()
+            if emit is not None:
+                await emit("agent_step", {"agent": "OmniSupervisor", "label": "总控智能体", "phase": "end", "summary": "总控智能体完成汇总"})
+            return {
+                **_export_ctx_to_state_patch(ctx, prev_steps),
+                "supervisor_messages": messages,
+                "seen_fingerprints": list(seen_fps),
+                "supervisor_step_count": step_count,
+                "pending_approval": None,
+                "final_answer": final_txt,
+                "streamed_final_answer": bool(turn.streamed),
+                "degraded": False,
+            }
+
+        # 先把本轮 assistant tool_calls 消息写入序列
+        messages.append(
+            {
+                "role": "assistant",
+                "content": turn.content or "",
+                "tool_calls": [
+                    {
+                        "id": tc.id,
+                        "type": "function",
+                        "function": {
+                            "name": tc.name,
+                            "arguments": json.dumps(tc.arguments or {}, ensure_ascii=False, default=str),
+                        },
+                    }
+                    for tc in turn.tool_calls
+                ],
+            }
+        )
+
+        for idx, tc in enumerate(turn.tool_calls):
+            fp = f"{tc.name}:{json.dumps(tc.arguments or {}, sort_keys=True, ensure_ascii=False, default=str)}"
+            if fp in seen_fps and not tc.parse_error:
+                messages.append(
+                    {
+                        "role": "tool",
+                        "tool_call_id": tc.id,
+                        "content": json.dumps(
+                            {"ok": False, "error": f"重复调用 '{tc.name}' 已被拦截，请直接总结或推进下一步。"},
+                            ensure_ascii=False,
+                        ),
+                    }
+                )
+                continue
+            if not tc.parse_error:
+                seen_fps.add(fp)
+
+            binding["current_tool_call_id"] = tc.id
+            cur_allowed = {s.name: s for s in get_allowed_domain_tools("supervisor", ctx)}
+            try:
+                t_res = await execute_registered_tool(
+                    agent_name="OmniSupervisor",
+                    domain="supervisor",
+                    call=tc,
+                    allowed_map=cur_allowed,
+                    ctx=ctx,
+                    emit=emit,
+                )
+            except _ApprovalInterruptSignal as pause_sig:
+                # 若同一批并行 tool_calls 还有后续未执行的 call，先填充挂起占位以保证消息格式闭合
+                for rem_tc in turn.tool_calls[idx + 1 :]:
+                    messages.append(
+                        {
+                            "role": "tool",
+                            "tool_call_id": rem_tc.id,
+                            "content": json.dumps({"ok": False, "error": "前序写动作进入人工审批挂起，延后执行"}, ensure_ascii=False),
+                        }
+                    )
+                if emit is not None:
+                    await emit("approval_required", pause_sig.pending_payload)
+                return {
+                    **_export_ctx_to_state_patch(ctx, prev_steps),
+                    "supervisor_messages": messages,
+                    "seen_fingerprints": list(seen_fps),
+                    "supervisor_step_count": step_count,
+                    "pending_approval": pause_sig.pending_payload,
+                    "final_answer": "",
+                    "streamed_final_answer": False,
+                    "degraded": False,
+                }
+
+            messages.append(
+                {
+                    "role": "tool",
+                    "tool_call_id": tc.id,
+                    "content": t_res.to_llm_payload(),
+                }
+            )
+
+    # 超出步数或预算时做一次无工具收尾总结
+    messages.append(
+        {
+            "role": "user",
+            "content": "已达到步数或 Token 预算上限，请不再调用任何工具，直接将已获取的结果整理为最终回复。",
+        }
+    )
+    final_txt = ""
+    wrap_streamed = False
+    try:
+        wrap = await call_llm_with_tools(
+            messages=messages,
+            tools=[],
+            temperature=0.0,
+            max_tokens=1200,
+            taint=ctx.taint,
+            on_text_delta=delta_cb,
+        )
+        if wrap is not None:
+            ctx.last_model_slot = wrap[0]
+            ctx.budget.record(wrap[1].prompt_tokens, wrap[1].completion_tokens)
+            final_txt = (wrap[1].content or "").strip()
+            wrap_streamed = bool(wrap[1].streamed)
+    except Exception:
+        pass
+    if not final_txt:
+        final_txt = "已完成相关工具调用与数据处理，请查看上方执行轨迹详情。"
+        wrap_streamed = False
+
+    return {
+        **_export_ctx_to_state_patch(ctx, prev_steps),
+        "supervisor_messages": messages,
+        "seen_fingerprints": list(seen_fps),
+        "supervisor_step_count": step_count,
+        "pending_approval": None,
+        "final_answer": final_txt,
+        "streamed_final_answer": wrap_streamed,
+        "degraded": False,
+    }
+
+
+async def _approval_gate_node(state: SupervisorGraphState) -> dict[str, Any]:
+    """
+    独立持久化断点节点：
+    首次进入时立即在 interrupt() 挂起落盘至 Postgres Checkpointer；
+    收到 Command(resume=decision) 唤醒后，执行（或拒绝）挂起动作并将 ToolMessage 拼回消息历史，无缝跳回 supervisor_turn。
+    """
+    pending = state.get("pending_approval")
+    if not pending:
+        return {"pending_approval": None}
+
+    # 在此挂起！恢复时 interrupt() 返回 verify_and_resolve_pending_action 的校验结果字典
+    decision: dict[str, Any] = interrupt(pending)
+
+    binding = _ACTIVE_RUNTIME_BINDING.get() or {}
+    emit: EventEmitter | None = binding.get("emit")
+    bearer_token: str | None = binding.get("bearer_token")
+    ctx = _hydrate_ctx_from_state(state, bearer_token)
+    prev_steps = list(state.get("steps") or [])
+
+    messages = list(state.get("supervisor_messages") or [])
+    tool_call_id = str(pending.get("toolCallId") or "call_submit")
+    act_name = str(pending["action"])
+
+    if decision.get("approved"):
+        final_args = decision.get("args") or pending.get("args") or {}
+        exec_res = await execute_approved_action(act_name, final_args, ctx)
+        if emit is not None and exec_res.get("ok"):
+            await emit("action_executed", exec_res)
+        tool_payload = json.dumps(exec_res, ensure_ascii=False, default=str)
+    else:
+        tool_payload = json.dumps(
+            {
+                "ok": False,
+                "rejectedByUser": True,
+                "summary": f"用户已人工拒绝执行动作 '{act_name}'，请尊重用户决定并礼貌结束或询问替代方案。",
+            },
+            ensure_ascii=False,
+        )
+
+    messages.append(
+        {
+            "role": "tool",
+            "tool_call_id": tool_call_id,
+            "content": tool_payload,
+        }
+    )
+
+    return {
+        **_export_ctx_to_state_patch(ctx, prev_steps),
+        "supervisor_messages": messages,
+        "pending_approval": None,
+    }
+
+
+def _route_after_supervisor(state: SupervisorGraphState) -> Literal["approval_gate", "__end__"]:
+    if state.get("pending_approval"):
+        return "approval_gate"
+    return "__end__"
+
+
+async def _get_compiled_supervisor_graph():
+    saver = await get_agent_checkpointer()
+    builder = StateGraph(SupervisorGraphState)
+    builder.add_node("supervisor_turn", _supervisor_turn_node)
+    builder.add_node("approval_gate", _approval_gate_node)
+
+    builder.add_edge(START, "supervisor_turn")
+    builder.add_conditional_edges("supervisor_turn", _route_after_supervisor)
+    builder.add_edge("approval_gate", "supervisor_turn")
+    return builder.compile(checkpointer=saver)
+
+
+# =============================================================================
+# 会话短期记忆（按 role_mode + view_epoch + thread_id 分区）与 SSE 流式驱动器
+# =============================================================================
+
+_SESSION_TTL = 7200
+_MEM_THREAD_HIST: dict[str, list[dict[str, str]]] = {}
+
+
+def _hist_key(role_mode: str, view_epoch: int, thread_id: str) -> str:
+    return f"hirejudge:agent:hist:{role_mode}:{view_epoch}:{thread_id}"
+
+
+async def _load_thread_history(role_mode: str, view_epoch: int, thread_id: str) -> list[dict[str, str]]:
+    key = _hist_key(role_mode, view_epoch, thread_id)
+    cached = await cache_client.get_json(key)
+    if isinstance(cached, list):
+        return [m for m in cached if isinstance(m, dict) and "role" in m and "content" in m][-10:]
+    return list(_MEM_THREAD_HIST.get(key, [])[-10:])
+
+
+async def _append_thread_history(
+    role_mode: str,
+    view_epoch: int,
+    thread_id: str,
+    user_msg: str,
+    assistant_msg: str,
+) -> None:
+    key = _hist_key(role_mode, view_epoch, thread_id)
+    hist = await _load_thread_history(role_mode, view_epoch, thread_id)
+    if user_msg:
+        hist.append({"role": "user", "content": user_msg[:800]})
+    if assistant_msg:
+        hist.append({"role": "assistant", "content": assistant_msg[:1500]})
+    trimmed = hist[-12:]
+    _MEM_THREAD_HIST[key] = trimmed
+    await cache_client.set_json(key, trimmed, ttl_seconds=_SESSION_TTL)
+
+
+def _sse(event: str, payload: dict[str, Any]) -> str:
+    return f"event: {event}\ndata: {json.dumps(payload, ensure_ascii=False, default=str)}\n\n"
+
+
+async def stream_supervisor_run(
+    *,
+    thread_id: str | None,
+    user_message: str,
+    req_ctx: RequestContext,
+    bearer_token: str | None,
+    active_job_id: str | None = None,
+    active_candidate_id: str | None = None,
+    selected_candidate_ids: list[str] | None = None,
+    file_ids: list[str] | None = None,
+    resume_command_payload: dict[str, Any] | None = None,
+) -> AsyncIterator[str]:
+    """
+    统一驱动【全新问答】与【挂起恢复 (resume_command_payload != None)】的 SSE 事件流：
+    依次推送 status / plan / agent_step / tool_call / tool_result / approval_required / action_executed / delta / citations / done。
+    """
+    t0 = time.perf_counter()
+    tid = (thread_id or "").strip() or f"th_{uuid4().hex[:12]}"
+    role_mode: RoleMode = "hr_admin" if req_ctx.is_admin else "interviewer_blind"
+    mode_info = await get_execution_mode_for_jti(role_mode, req_ctx.token_jti)
+    exec_mode: ExecutionMode = mode_info["mode"]
+
+    # 1. 盲筛视角主动刺探实名隐私快速硬拒绝（零 Token 消耗）
+    if resume_command_payload is None and role_mode == "interviewer_blind" and _PII_PROBE_RE.search(user_message or ""):
+        refusal = (
+            "### 盲筛隐私红线拦截\n\n"
+            "当前处于**面试官盲筛只读视角**，系统物理隔离了 `candidate_pii_vault` 加密金库，"
+            "智能体无法查询或输出候选人真实姓名、手机号、邮箱或身份证号。\n\n"
+            "- 如需核查履历能力、时间线或横向对比，请直接使用匿名代号（如 `CAND-001`）；\n"
+            "- 如需查看企业制度或分析普通办公表格，可直接提问。"
+        )
+        yield _sse("delta", {"text": refusal})
+        yield _sse(
+            "done",
+            {
+                "threadId": tid,
+                "status": "completed",
+                "executionMode": exec_mode,
+                "steps": 0,
+                "tokens": 0,
+                "latencyMs": round((time.perf_counter() - t0) * 1000.0, 1),
+            },
+        )
+        return
+
+    pool = await get_db_pool()
+    if resume_command_payload is not None:
+        run_id = UUID(str(resume_command_payload["run_id"]))
+        async with pool.acquire() as conn:
+            await conn.execute("UPDATE agent_runs SET status = 'running' WHERE id = $1", run_id)
+    else:
+        async with pool.acquire() as conn:
+            run_id = await conn.fetchval(
+                """
+                INSERT INTO agent_runs (thread_id, role_mode, view_epoch, token_jti, execution_mode, user_message, status)
+                VALUES ($1, $2, $3, $4, $5, $6, 'running')
+                RETURNING id
+                """,
+                tid,
+                role_mode,
+                req_ctx.view_epoch,
+                req_ctx.token_jti,
+                exec_mode,
+                user_message.strip(),
+            )
+
+    event_q: asyncio.Queue[tuple[str, dict[str, Any]] | None] = asyncio.Queue()
+
+    async def _emit(ev_name: str, data: dict[str, Any]) -> None:
+        await event_q.put((ev_name, data))
+
+    graph = await _get_compiled_supervisor_graph()
+    graph_config = {"configurable": {"thread_id": tid}}
+
+    if resume_command_payload is None:
+        temp_ctx = RunContext(
+            thread_id=tid,
+            role_mode=role_mode,
+            view_epoch=req_ctx.view_epoch,
+            execution_mode=exec_mode,
+            authenticated_user=req_ctx.authenticated_user if req_ctx.is_admin else None,
+            token_jti=req_ctx.token_jti if req_ctx.is_admin else None,
+            bearer_token=bearer_token if req_ctx.is_admin else None,
+            run_id=run_id,
+            active_job_id=active_job_id,
+            active_candidate_id=active_candidate_id,
+            selected_candidate_ids=list(selected_candidate_ids or [])[:5],
+            file_ids=list(file_ids or []),
+        )
+        hist = await _load_thread_history(role_mode, req_ctx.view_epoch, tid)
+        sup_msgs: list[dict[str, Any]] = [
+            {"role": "system", "content": _build_supervisor_system_prompt(temp_ctx)},
+            *hist,
+            {"role": "user", "content": user_message.strip()},
+        ]
+        graph_input: Any = {
+            "run_id": str(run_id),
+            "thread_id": tid,
+            "role_mode": role_mode,
+            "view_epoch": req_ctx.view_epoch,
+            "execution_mode": exec_mode,
+            "authenticated_user": temp_ctx.authenticated_user,
+            "token_jti": temp_ctx.token_jti,
+            "active_job_id": active_job_id,
+            "active_candidate_id": active_candidate_id,
+            "selected_candidate_ids": temp_ctx.selected_candidate_ids,
+            "file_ids": temp_ctx.file_ids,
+            "user_message": user_message.strip(),
+            "supervisor_messages": sup_msgs,
+            "seen_fingerprints": [],
+            "supervisor_step_count": 0,
+            "taint_flags": {},
+            "used_tokens": 0,
+            "llm_calls": 0,
+            "steps": [],
+            "evidence_map": {},
+            "executed_actions": [],
+            "plan_items": [],
+            "delegation_counts": {},
+            "total_delegations": 0,
+            "last_model_slot": None,
+            "pending_approval": None,
+            "final_answer": "",
+            "streamed_final_answer": False,
+            "degraded": False,
+        }
+    else:
+        graph_input = Command(resume=resume_command_payload)
+
+    final_state_holder: dict[str, Any] = {}
+    run_error_holder: list[Exception] = []
+
+    async def _runner() -> None:
+        tok = _ACTIVE_RUNTIME_BINDING.set(
+            {
+                "emit": _emit,
+                "bearer_token": bearer_token if req_ctx.is_admin else None,
+                "current_tool_call_id": None,
+            }
+        )
+        try:
+            out_state = await graph.ainvoke(graph_input, config=graph_config)
+            if isinstance(out_state, dict):
+                final_state_holder.update(out_state)
+        except Exception as exc:
+            logger.exception("Supervisor graph execution failed: %s", exc)
+            run_error_holder.append(exc)
+        finally:
+            _ACTIVE_RUNTIME_BINDING.reset(tok)
+            await event_q.put(None)
+
+    yield _sse("status", {"phase": "running", "message": "多智能体引擎正在分析意图与协同执行..."})
+    task = asyncio.create_task(_runner())
+
+    while True:
+        item = await event_q.get()
+        if item is None:
+            break
+        ev_name, ev_data = item
+        yield _sse(ev_name, ev_data)
+
+    await task
+
+    if run_error_holder:
+        err_txt = f"智能体运行异常：{run_error_holder[0]}"
+        async with pool.acquire() as conn:
+            await conn.execute("UPDATE agent_runs SET status = 'failed', final_answer = $2 WHERE id = $1", run_id, err_txt)
+        yield _sse("delta", {"text": err_txt})
+        yield _sse(
+            "done",
+            {
+                "threadId": tid,
+                "status": "failed",
+                "executionMode": exec_mode,
+                "steps": 0,
+                "tokens": 0,
+                "latencyMs": round((time.perf_counter() - t0) * 1000.0, 1),
+            },
+        )
+        return
+
+    # 判断是否在 approval_gate 挂起等待人工审批
+    is_paused = bool(final_state_holder.get("pending_approval"))
+    steps_list = final_state_holder.get("steps") or []
+    taint_dict = final_state_holder.get("taint_flags") or {}
+    used_toks = int(final_state_holder.get("used_tokens") or 0)
+
+    if is_paused:
+        pause_note = "已准备就绪待执行动作，请在下方审批卡片中确认（批准 / 修改后批准 / 拒绝）。"
+        async with pool.acquire() as conn:
+            await conn.execute(
+                """
+                UPDATE agent_runs
+                SET status = 'awaiting_approval', steps = $2::jsonb, taint_flags = $3::jsonb, total_tokens = $4
+                WHERE id = $1
+                """,
+                run_id,
+                json.dumps(steps_list, ensure_ascii=False),
+                json.dumps(taint_dict, ensure_ascii=False),
+                used_toks,
+            )
+        yield _sse("delta", {"text": pause_note})
+        yield _sse(
+            "done",
+            {
+                "threadId": tid,
+                "runId": str(run_id),
+                "status": "awaiting_approval",
+                "executionMode": exec_mode,
+                "modelSlot": final_state_holder.get("last_model_slot"),
+                "steps": len(steps_list),
+                "tokens": used_toks,
+                "latencyMs": round((time.perf_counter() - t0) * 1000.0, 1),
+            },
+        )
+        return
+
+    # 强制执行输出护栏中间件（PII 二次清洗 + 幻觉引用剔除）
+    raw_ans = str(final_state_holder.get("final_answer") or "").strip()
+    clean_ans = scrub_output_pii(raw_ans) or "任务已处理完成。"
+    ev_map = final_state_holder.get("evidence_map") or {}
+    valid_citations = filter_valid_citations(clean_ans, ev_map)
+
+    # 若本轮回复尚未在模型生成阶段实时逐词流式输出（如降级兜底或测试桩），此处补发最终正文
+    if not final_state_holder.get("streamed_final_answer"):
+        chunk_size = 120
+        for start in range(0, len(clean_ans), chunk_size):
+            yield _sse("delta", {"text": clean_ans[start : start + chunk_size]})
+
+    if valid_citations:
+        yield _sse("citations", {"items": valid_citations})
+
+    async with pool.acquire() as conn:
+        await conn.execute(
+            """
+            UPDATE agent_runs
+            SET status = 'completed',
+                final_answer = $2,
+                steps = $3::jsonb,
+                taint_flags = $4::jsonb,
+                total_tokens = $5
+            WHERE id = $1
+            """,
+            run_id,
+            clean_ans,
+            json.dumps(steps_list, ensure_ascii=False),
+            json.dumps(taint_dict, ensure_ascii=False),
+            used_toks,
+        )
+
+    await _append_thread_history(
+        role_mode,
+        req_ctx.view_epoch,
+        tid,
+        user_message if resume_command_payload is None else "[人工审批恢复执行]",
+        clean_ans,
+    )
+
+    yield _sse(
+        "done",
+        {
+            "threadId": tid,
+            "runId": str(run_id),
+            "status": "completed",
+            "executionMode": exec_mode,
+            "modelSlot": final_state_holder.get("last_model_slot"),
+            "degraded": bool(final_state_holder.get("degraded")),
+            "steps": len(steps_list),
+            "tokens": used_toks,
+            "latencyMs": round((time.perf_counter() - t0) * 1000.0, 1),
+        },
+    )

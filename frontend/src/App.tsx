@@ -3,12 +3,14 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   fetchCandidateDetail,
   fetchCandidateFeed,
+  fetchExecutionMode,
   fetchJobs,
   recalculateJobWeights,
+  setExecutionMode,
   uploadResumeBatch,
 } from '@/api/hirejudge'
 import { useWorkbenchStore, type WorkspaceView } from '@/stores/workbench-store'
-import { Archive, Columns2, FileText, Inbox, Menu, MessageSquare, Plus, Shield, Clock } from 'lucide-react'
+import { Archive, Columns2, FileText, Inbox, Menu, MessageSquare, Plus, Shield, Clock, Zap } from 'lucide-react'
 import { useWorkbenchHotkeys } from '@/hooks/use-workbench-hotkeys'
 import type { DimensionWeights, RecommendationTier } from '@/types/hirejudge'
 import { JdWeightSidebar } from '@/components/workbench/JdWeightSidebar'
@@ -34,6 +36,8 @@ export default function App() {
   const {
     role,
     viewEpoch,
+    executionMode,
+    turboExpiresAt,
     activeWorkspaceView,
     offerCenterTab,
     activeJobId,
@@ -54,6 +58,7 @@ export default function App() {
     setActiveWorkspaceView,
     setOfferCenterTab,
     setJobCreateDialogOpen,
+    setExecutionModeState,
     switchToBlindMode,
   } = useWorkbenchStore()
 
@@ -61,10 +66,13 @@ export default function App() {
   const fileInputRef = React.useRef<HTMLInputElement>(null)
   const [navOpen, setNavOpen] = React.useState(false)
   const [authOpen, setAuthOpen] = React.useState(false)
+  const [turboConfirmOpen, setTurboConfirmOpen] = React.useState(false)
+  const [switchingMode, setSwitchingMode] = React.useState(false)
+  const [nowSec, setNowSec] = React.useState(() => Math.floor(Date.now() / 1000))
   const [rulesOpen, setRulesOpen] = React.useState(false)
   const [newChat, setNewChat] = React.useState(0)
   const [threadRequest, setThreadRequest] = React.useState<{ id: string } | null>(null)
-  const [recent, setRecent] = React.useState<{ epoch: number; threads: { id: string; title: string }[]; active: string | null } | null>(null)
+  const [recent, setRecent] = React.useState<{ epoch: number; threads: { id: string; title: string; streaming?: boolean }[]; active: string | null } | null>(null)
   const [mail, setMail] = React.useState<{ epoch: number; mode: BatchEmailMode; jobId: string; ids: string[] } | null>(null)
   const [upload, setUpload] = React.useState<{ jobId: string; count: number; check?: PrecheckResult; error?: string } | null>(null)
   const [uploading, setUploading] = React.useState(false)
@@ -236,9 +244,57 @@ export default function App() {
   }
 
   const refreshFeedAndDetail = React.useCallback(() => {
+    void queryClient.invalidateQueries({ queryKey: ['jobs'] })
     void queryClient.invalidateQueries({ queryKey: ['candidateFeed'] })
     void queryClient.invalidateQueries({ queryKey: ['candidateDetail'] })
   }, [queryClient])
+
+  React.useEffect(() => {
+    if (!hr) return
+    let cancelled = false
+    void fetchExecutionMode({ roleMode: role, viewEpoch })
+      .then((snap) => {
+        if (!cancelled) setExecutionModeState(snap.mode, snap.expiresAt)
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [hr, role, viewEpoch, setExecutionModeState])
+
+  React.useEffect(() => {
+    if (!hr || executionMode !== 'turbo') return
+    const timer = window.setInterval(() => {
+      const cur = Math.floor(Date.now() / 1000)
+      setNowSec(cur)
+      if (turboExpiresAt && cur >= turboExpiresAt) {
+        setExecutionModeState('review', null)
+        showToast('Turbo 模式已满 30 分钟，自动回落至审批模式')
+      }
+    }, 10_000)
+    return () => window.clearInterval(timer)
+  }, [hr, executionMode, turboExpiresAt, setExecutionModeState, showToast])
+
+  async function applyExecutionMode(nextMode: 'review' | 'turbo') {
+    if (!hr || switchingMode) return
+    setSwitchingMode(true)
+    try {
+      const snap = await setExecutionMode(nextMode, selectedJobId, { roleMode: role, viewEpoch })
+      setNowSec(Math.floor(Date.now() / 1000))
+      setExecutionModeState(snap.mode, snap.expiresAt)
+      setTurboConfirmOpen(false)
+      showToast(snap.mode === 'turbo' ? '已开启 Turbo 自动执行模式（30 分钟有效）' : '已切回人工审批模式（Request Review）')
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '切换执行模式失败')
+    } finally {
+      setSwitchingMode(false)
+    }
+  }
+
+  const turboRemainingMin =
+    executionMode === 'turbo' && turboExpiresAt
+      ? Math.max(1, Math.ceil((turboExpiresAt - nowSec) / 60))
+      : null
 
   const feedIsLoading =
     jobsQuery.isLoading || (Boolean(selectedJobId) && feedQuery.isLoading)
@@ -248,7 +304,7 @@ export default function App() {
     (feedQuery.error as Error | undefined)?.message ??
     null
 
-  const updateRecent = React.useCallback((threads: { id: string; title: string }[], active: string | null) => {
+  const updateRecent = React.useCallback((threads: { id: string; title: string; streaming?: boolean }[], active: string | null) => {
     setRecent({ epoch: viewEpoch, threads, active })
   }, [viewEpoch])
 
@@ -316,7 +372,7 @@ export default function App() {
     { view: 'governance', title: '安全与评测', icon: Shield },
   ] as const
   const sectionName = activeWorkspaceView === 'queue' ? '上传队列' : activeWorkspaceView === 'offers' && offerCenterTab === 'offers' ? 'Offer 审批' : menu.find((item) => item.view === activeWorkspaceView)?.title ?? '招聘智能体'
-  const recentThreads = recent?.epoch === viewEpoch ? recent.threads.slice(0, 5) : []
+  const recentThreads = recent?.epoch === viewEpoch ? recent.threads.slice(0, 8) : []
 
   return (
     <div className="hj">
@@ -330,14 +386,49 @@ export default function App() {
           <div className="rail-group"><div className="rail-job-heading"><span className="rail-label">岗位</span>{hr && <button className="link" aria-label="新建岗位" onClick={() => setJobCreateDialogOpen(true)}><Plus size={16} aria-hidden /></button>}</div>
             {jobs.length ? jobs.map((job, index) => <button className="nav-button" key={job.id} aria-current={activeWorkspaceView === 'screening' && activeJob?.id === job.id ? 'true' : undefined} onClick={() => navigate(activeWorkspaceView === 'pipeline' ? 'pipeline' : 'screening', job.id)}><span className={'job-dot ' + (index % 3 === 1 ? 'design' : index % 3 === 2 ? 'product' : '')} aria-hidden /><span className="label">{job.title}</span></button>) : <p className="rail-label">{jobsQuery.isLoading ? '正在加载…' : jobsQuery.isError ? <button className="link" onClick={() => void jobsQuery.refetch()}>岗位加载失败 · 重试</button> : '暂无岗位'}</p>}
           </div>
-          <div className="rail-group"><span className="rail-label">近期会话</span>{recentThreads.length ? recentThreads.map((thread) => <button className="nav-button recent" key={thread.id} aria-current={activeWorkspaceView === 'agent' && recent?.active === thread.id ? 'true' : undefined} onClick={() => { if (navigate('agent')) setThreadRequest({ id: thread.id }) }}><MessageSquare className="icon" aria-hidden /><span className="label">{thread.title}</span></button>) : <p className="rail-label">会话开始后显示</p>}</div>
+          <div className="rail-group"><span className="rail-label">近期会话</span>{recentThreads.length ? recentThreads.map((thread) => <button className="nav-button recent" key={thread.id} aria-current={activeWorkspaceView === 'agent' && recent?.active === thread.id ? 'true' : undefined} onClick={() => { if (navigate('agent')) setThreadRequest({ id: thread.id }) }}><MessageSquare className="icon" aria-hidden /><span className="label">{thread.title}</span>{thread.streaming && <span className="ml-auto inline-flex h-2 w-2 shrink-0 rounded-full bg-emerald-500 animate-pulse" aria-label="后台运行中" title="后台并行执行中" />}</button>) : <p className="rail-label">会话开始后显示</p>}</div>
         </div>
         <div className="rail-foot"><button className="nav-button" aria-current={activeWorkspaceView === 'queue' ? 'page' : undefined} onClick={() => navigate('queue')}><Clock className="icon" aria-hidden /><span className="label">上传队列</span>{queueActiveCount > 0 && <span className="end">{queueActiveCount} 项待处理</span>}</button></div>
       </aside>
       <div className="workspace">
-        <header className="top"><div className="breadcrumb"><button className="square nav-toggle" aria-label="切换导航" aria-controls="hj-rail" aria-expanded={navOpen} onClick={() => setNavOpen(!navOpen)}><Menu className="icon" aria-hidden /></button><span className="prefix">工作台</span><span className="slash" aria-hidden>/</span><span className="current">{sectionName}</span></div><button className="role-button" onClick={() => setAuthOpen(true)}><span className={hr ? 'role-dot admin' : 'role-dot'} aria-hidden />{hr ? 'HR 管理员' : '面试官盲筛'}<span aria-hidden>⌄</span></button></header>
+        <header className="top">
+          <div className="breadcrumb">
+            <button className="square nav-toggle" aria-label="切换导航" aria-controls="hj-rail" aria-expanded={navOpen} onClick={() => setNavOpen(!navOpen)}><Menu className="icon" aria-hidden /></button>
+            <span className="prefix">工作台</span><span className="slash" aria-hidden>/</span><span className="current">{sectionName}</span>
+          </div>
+          <div className="flex items-center gap-2">
+            {hr && (
+              <div className="inline-flex items-center rounded-full border border-border-subtle bg-surface p-0.5 text-xs" role="group" aria-label="智能体写操作执行模式">
+                <button
+                  type="button"
+                  aria-pressed={executionMode === 'review'}
+                  disabled={switchingMode}
+                  onClick={() => { if (executionMode !== 'review') void applyExecutionMode('review') }}
+                  className={executionMode === 'review' ? 'rounded-full bg-elevated-muted px-2.5 py-1 font-medium text-ink-primary' : 'rounded-full px-2.5 py-1 text-ink-secondary hover:text-ink-primary'}
+                >
+                  审批模式
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={executionMode === 'turbo'}
+                  disabled={switchingMode}
+                  onClick={() => { if (executionMode !== 'turbo') setTurboConfirmOpen(true) }}
+                  className={executionMode === 'turbo' ? 'inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2.5 py-1 font-semibold text-amber-700' : 'inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-ink-secondary hover:text-ink-primary'}
+                >
+                  <Zap size={12} aria-hidden />
+                  <span>{turboRemainingMin ? `Turbo · ${turboRemainingMin}m` : 'Turbo'}</span>
+                </button>
+              </div>
+            )}
+            <button className="role-button" onClick={() => setAuthOpen(true)}>
+              <span className={hr ? 'role-dot admin' : 'role-dot'} aria-hidden />
+              {hr ? 'HR 管理员' : '面试官盲筛'}
+              <span aria-hidden>⌄</span>
+            </button>
+          </div>
+        </header>
         <main id="hj-main" tabIndex={-1}>
-          <CopilotPanel key={viewEpoch} visible={activeWorkspaceView === 'agent'} jobs={jobs} activeCandidateCode={detailQuery.data?.maskedName ?? null} newChat={newChat} requestedThread={threadRequest} onThreads={updateRecent} onUpload={(files, id) => void stageFiles(files, id)} onOfferAction={() => { if (navigate('offers')) setOfferCenterTab('offers') }} />
+          <CopilotPanel key={viewEpoch} visible={activeWorkspaceView === 'agent'} jobs={jobs} activeCandidateCode={detailQuery.data?.maskedName ?? null} newChat={newChat} requestedThread={threadRequest} onThreads={updateRecent} onUpload={(files, id) => void stageFiles(files, id)} onOfferAction={() => { if (navigate('offers')) setOfferCenterTab('offers') }} onDataMutated={refreshFeedAndDetail} />
           {(activeWorkspaceView === 'screening' || activeWorkspaceView === 'pipeline') && <CandidateWorkspace key={selectedJobId + '-' + viewEpoch} searchInputRef={searchInputRef} pipeline={activeWorkspaceView === 'pipeline'} job={activeJob} people={candidates} funnel={funnel} quarantined={quarantined} loading={feedIsLoading} error={feedIsError ? feedErrorMessage ?? '候选人加载失败。' : null} onRetry={() => { void jobsQuery.refetch(); if (selectedJobId) void feedQuery.refetch() }} onUpload={() => fileInputRef.current?.click()} onRules={() => setRulesOpen(true)} onEmail={(mode, people) => { if (selectedJobId) setMail({ epoch: viewEpoch, mode, jobId: selectedJobId, ids: people.map((person) => person.id) }) }} />}
           <section className="page queue-page" hidden={activeWorkspaceView !== 'queue'}>
             <header className="page-head"><div><p className="kicker">工作台</p><h1>上传队列</h1><p>查看每份简历的解析、脱敏和评分进度。</p></div>{hr && <button className="button primary" onClick={() => fileInputRef.current?.click()}>上传简历</button>}</header>
@@ -365,6 +456,27 @@ export default function App() {
       <Dialog open={authOpen} onOpenChange={setAuthOpen}><DialogContent><DialogHeader><DialogTitle>切换视角</DialogTitle></DialogHeader>
         {hr ? <button className="rounded-md border border-border-subtle p-3 text-left" onClick={() => { if (overrideDirty) return showToast('请先保存或放弃当前校准草稿。'); switchToBlindMode(queryClient); setAuthOpen(false); setThreadRequest(null) }}>切换至面试官盲筛</button> : <AdminLoginPopoverBody onCancel={() => setAuthOpen(false)} onSuccess={() => setAuthOpen(false)} />}
       </DialogContent></Dialog>
+      <Dialog open={turboConfirmOpen} onOpenChange={setTurboConfirmOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>开启 Turbo 自动执行模式？</DialogTitle>
+            <DialogDescription>
+              开启后，智能体执行内部写操作（建岗、调权重、录面评）及常规邮件/Offer 发送将不再逐次弹窗，直接落地执行。
+            </DialogDescription>
+          </DialogHeader>
+          <ul className="list-disc space-y-1.5 pl-5 text-xs text-ink-secondary">
+            <li>内部可逆写操作支持在对话卡片内 <strong>10 分钟一键撤销</strong>；</li>
+            <li><strong>安全红线保留</strong>：解锁实名、导出含实名 Excel、人工改分等特权动作，以及读取外部网页或疑似越狱后的外发动作，仍强制弹出人工确认；</li>
+            <li>默认 30 分钟后或切回盲筛视角时自动关闭，操作全程记入不可篡改审计表。</li>
+          </ul>
+          <div className="mt-3 flex justify-end gap-2">
+            <button type="button" className="rounded-md border border-border-subtle px-3 py-1.5 text-xs" onClick={() => setTurboConfirmOpen(false)}>保持审批模式</button>
+            <button type="button" disabled={switchingMode} className="rounded-md bg-amber-600 px-3.5 py-1.5 text-xs font-medium text-white disabled:opacity-50" onClick={() => void applyExecutionMode('turbo')}>
+              {switchingMode ? '正在开启…' : '确认开启 Turbo'}
+            </button>
+          </div>
+        </DialogContent>
+      </Dialog>
       <Dialog open={rulesOpen} onOpenChange={setRulesOpen}><DialogContent className="max-w-[min(94vw,600px)]"><DialogHeader><DialogTitle>岗位筛选规则</DialogTitle></DialogHeader><div className="max-h-[72dvh] overflow-auto"><JdWeightSidebar embedded jobs={jobs} activeJob={activeJob} hasAnyOverrides={hasAnyOverrides} isRecalculating={isRecalculating} onSelectJob={setActiveJobId} onRecalculate={handleRecalculateWeights} /></div></DialogContent></Dialog>
       {mail?.epoch === viewEpoch && hr && <BatchEmailDialog open mode={mail.mode} jobId={mail.jobId} jobTitle={activeJob?.title ?? ''} selectedCandidates={mail.jobId === selectedJobId ? candidates.filter((person) => mail.ids.includes(person.id)) : []} onOpenChange={(open) => { if (!open) setMail(null) }} onCompleted={refreshFeedAndDetail} />}
 

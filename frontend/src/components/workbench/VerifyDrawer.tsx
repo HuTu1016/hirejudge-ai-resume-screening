@@ -480,6 +480,14 @@ export function VerifyDrawer({
                     {PIPELINE_STAGE_LABELS[candidateDetail.pipelineStage] ?? candidateDetail.pipelineStage}
                   </Badge>
                 )}
+                {candidateDetail.reviewTrace?.triggered && (
+                  <Badge
+                    variant="calibrated"
+                    title={`确定性深审触发：${candidateDetail.reviewTrace.rulesHit.join(' / ')}（${candidateDetail.reviewTrace.scoreBefore ?? '-'} → ${candidateDetail.reviewTrace.scoreAfter ?? '-'}）`}
+                  >
+                    已深审
+                  </Badge>
+                )}
               </>
             )}
           </div>

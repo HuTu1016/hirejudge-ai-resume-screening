@@ -29,7 +29,7 @@ if (-not (Test-Path "$RootDir\backend\.env")) {
 }
 
 Write-Host "=== [3/4] 启动 FastAPI 后端服务 (http://127.0.0.1:8000) ===" -ForegroundColor Cyan
-Start-Process powershell -ArgumentList "-NoExit", "-Command", "Set-Location '$RootDir\backend'; uv run uvicorn main:app --host 127.0.0.1 --port 8000"
+Start-Process powershell -ArgumentList "-NoExit", "-Command", "Set-Location '$RootDir\backend'; uv run uvicorn main:app --host 127.0.0.1 --port 8000 --loop core.loops:selector_loop_factory"
 
 Write-Host "=== [4/4] 启动 React 18 前端工作台 (http://127.0.0.1:5173) ===" -ForegroundColor Cyan
 Start-Process powershell -ArgumentList "-NoExit", "-Command", "Set-Location '$RootDir\frontend'; npm run dev -- --host 127.0.0.1 --port 5173"
