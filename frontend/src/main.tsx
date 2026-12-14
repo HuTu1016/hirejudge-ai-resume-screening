@@ -4,8 +4,8 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import './index.css'
 
-// 默认进入正式招聘工作区，产品展示页仍可通过 /landing 打开。
-const isWorkbench = !window.location.pathname.startsWith('/landing')
+// 根路径 / 与 /landing 展示智筛 HireJudge 官方落地页，/workbench 进入完整多智能体招聘工作台。
+const isWorkbench = window.location.pathname.startsWith('/workbench')
 const RootPage = isWorkbench
   ? lazy(() => import('./App'))
   : lazy(() => import('./components/landing/StoryHudAndLanding'))
