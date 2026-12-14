@@ -108,7 +108,7 @@ export function CandidateWorkspace({ pipeline, job, people, funnel, quarantined,
   const nextLabel: Record<string, string> = { screened: '准备约面', interview_invited: '录入面试反馈', interview_passed: '发起定薪', offer_approval: '查看审批', offer_ready: '前往发送', offer_sent: '查看结果' }
 
   return <div className="page"><header className="page-head"><div><p className="kicker">{pipeline ? job?.title ?? '工作区' : '岗位与候选人'}</p><h1>{heading}</h1>{job && <p>{pipeline ? '查看候选人阶段和当前可以推进的下一步。' : job.capabilities.join(' / ')}</p>}</div>
-    {job && <div className="actions">{pipeline ? hr && <button className="button" onClick={() => store.setOfferCenterDialogOpen(true)}>Offer 审批</button> : <><button className="button" onClick={onRules}>岗位规则</button>{hr && <button className="button primary" onClick={onUpload}>上传简历</button>}</>}</div>}
+    {job && <div className="actions">{pipeline ? <button className="button" onClick={() => store.setOfferCenterDialogOpen(true)}>Offer 审批</button> : <><button className="button" onClick={onRules}>岗位规则</button><button className="button primary" onClick={onUpload}>上传简历</button></>}</div>}
   </header>
     {loading ? <p role="status" className="empty">正在加载岗位与候选人…</p> : error ? <div className="empty" role="alert">{error} <button className="button" onClick={onRetry}>重试</button></div> : !job ? <div className="empty">暂无招聘岗位。{hr && <button className="button" onClick={() => store.setJobCreateDialogOpen(true)}>新建岗位</button>}</div> : pipeline ? <div className="pipeline">{columns.map((column) => {
       const items = people.filter((person) => column.stages.includes(stageOf(person)))

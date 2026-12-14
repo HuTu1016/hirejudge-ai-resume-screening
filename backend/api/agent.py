@@ -8,22 +8,33 @@
 - GET / POST / DELETE /api/v1/kb/documents：企业规章制度向量知识库管理。
 """
 
+import json
 from pathlib import Path
 import time
 from typing import Any, Literal
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, Depends, File, Header, Path as ApiPath, Request, UploadFile
+from fastapi import APIRouter, Depends, File, Header, Path as ApiPath, Query, Request, UploadFile
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import Field
 
+from agents.action_executor import ACTION_CATALOG
+from agents.runtime.guards import validate_memory_bias_free
 from agents.runtime.policy import (
     get_execution_mode_for_jti,
     set_execution_mode_for_ctx,
     verify_and_resolve_pending_action,
 )
 from agents.runtime.undo import execute_undo_action
-from agents.supervisor import stream_supervisor_run
+from agents.supervisor import clear_thread_history_cache, stream_supervisor_run
+from agents.thread_meta import (
+    RESERVED_MEMORY_SCOPES,
+    delete_thread_title,
+    load_pinned_thread_ids,
+    load_thread_titles,
+    save_pinned_thread_ids,
+    save_thread_title,
+)
 from agents.tools.research_tools import _ensure_default_kb_seeded, ingest_kb_document_to_db
 from core.config import get_settings
 from core.exceptions import HireJudgeError
@@ -98,6 +109,108 @@ class AgentFileUploadResponse(CamelModel):
     size_bytes: int = Field(..., description="字节大小")
 
 
+class AgentFileListItem(CamelModel):
+    file_id: str = Field(..., description="附件句柄 UUID")
+    file_name: str = Field(..., description="原始文件名")
+    file_ext: str = Field(..., description="文件后缀")
+    size_bytes: int = Field(..., description="字节大小")
+    role_mode: str = Field(..., description="归属角色视角")
+    download_url: str = Field(..., description="下载地址")
+    created_at: str = Field(..., description="创建时间 ISO8601")
+
+
+class AgentThreadSummaryItem(CamelModel):
+    thread_id: str = Field(..., description="会话线程 ID")
+    title: str = Field(..., description="会话标题（首条提问摘要）")
+    last_message_preview: str = Field(default="", description="最近一轮回复摘要")
+    turn_count: int = Field(default=0, description="对话轮数")
+    status: str = Field(default="completed", description="最近运行状态")
+    has_pending_approval: bool = Field(default=False, description="是否存在待审批写操作")
+    pinned: bool = Field(default=False, description="是否已置顶")
+    created_at: str = Field(..., description="创建时间 ISO8601")
+    updated_at: str = Field(..., description="最后活跃时间 ISO8601")
+
+
+class AgentThreadPinRequest(CamelModel):
+    pinned: bool = Field(..., description="true 置顶聊天，false 取消置顶")
+
+
+class AgentThreadRenameRequest(CamelModel):
+    title: str = Field(..., min_length=1, max_length=60, description="新的会话标题")
+
+
+class AgentThreadTraceItem(CamelModel):
+    kind: Literal["agent", "tool"] = Field(default="tool")
+    agent: str
+    name: str
+    summary: str
+    args_preview: str | None = None
+    ok: bool | None = None
+    latency_ms: float | None = None
+
+
+class AgentThreadApprovalItem(CamelModel):
+    action_id: str
+    action: str
+    label: str
+    risk: str
+    args: dict[str, Any] = Field(default_factory=dict)
+    preview: dict[str, Any] = Field(default_factory=dict)
+    editable_fields: list[str] = Field(default_factory=list)
+    reason_hint: str = ""
+    status: str = "pending"
+    actionable: bool = False
+
+
+class AgentThreadExecutedItem(CamelModel):
+    ledger_id: str
+    action: str
+    label: str
+    undoable: bool = False
+    undo_until: str | None = None
+    undone: bool = False
+    result: dict[str, Any] = Field(default_factory=dict)
+
+
+class AgentThreadTurnItem(CamelModel):
+    run_id: str
+    question: str
+    brief: str = ""
+    thinking: str = ""
+    content: str
+    status: str
+    trace: list[AgentThreadTraceItem] = Field(default_factory=list)
+    approvals: list[AgentThreadApprovalItem] = Field(default_factory=list)
+    executed: list[AgentThreadExecutedItem] = Field(default_factory=list)
+    duration_ms: float | None = None
+    created_at: str
+    updated_at: str
+
+
+class AgentThreadDetailResponse(CamelModel):
+    thread_id: str
+    title: str
+    role_mode: str
+    created_at: str
+    updated_at: str
+    turns: list[AgentThreadTurnItem] = Field(default_factory=list)
+
+
+class AgentMemoryItem(CamelModel):
+    id: str = Field(..., description="偏好记忆 UUID")
+    scope: str = Field(..., description="作用范围")
+    mem_key: str = Field(..., description="偏好键名")
+    mem_value: str = Field(..., description="偏好内容")
+    updated_by: str = Field(..., description="更新人")
+    updated_at: str = Field(..., description="更新时间 ISO8601")
+
+
+class AgentMemoryUpsertRequest(CamelModel):
+    scope: str = Field(default="global", min_length=1, max_length=64, description="作用范围（默认 global）")
+    mem_key: str = Field(..., min_length=1, max_length=120, description="偏好键名")
+    mem_value: str = Field(..., min_length=1, max_length=2000, description="偏好内容（严禁包含人口学偏见或明文 PII）")
+
+
 class KbDocumentItem(CamelModel):
     id: str = Field(..., description="知识库文档 UUID")
     title: str = Field(..., description="制度或手册标题")
@@ -105,7 +218,20 @@ class KbDocumentItem(CamelModel):
     source_name: str = Field(..., description="来源名称")
     chunk_count: int = Field(..., description="512 维向量切片数量")
     uploaded_by: str = Field(..., description="上传人")
+    content_preview: str = Field(default="", description="正文摘要预览")
+    content_text: str = Field(default="", description="文档正文全文")
     created_at: str = Field(..., description="创建时间 ISO8601")
+
+
+def _parse_jsonb(val: Any, default: Any) -> Any:
+    if val is None:
+        return default
+    if isinstance(val, str):
+        try:
+            return json.loads(val)
+        except Exception:
+            return default
+    return val
 
 
 class KbDocumentCreateRequest(CamelModel):
@@ -322,6 +448,508 @@ async def upload_agent_file_endpoint(
 
 
 @router.get(
+    "/threads",
+    summary="获取当前视角下的历史会话列表（按最新活跃时间倒序）",
+    description="基于 PostgreSQL `agent_runs` 严格按当前 `role_mode` 隔离返回历史会话列表，页面刷新或服务重启后可完整恢复。",
+    response_model=list[AgentThreadSummaryItem],
+)
+async def list_agent_threads_endpoint(
+    limit: int = Query(default=30, ge=1, le=100, description="最多返回的会话条数"),
+    ctx: RequestContext = Depends(get_request_context),
+) -> list[AgentThreadSummaryItem]:
+    role_mode = "hr_admin" if ctx.is_admin else "interviewer_blind"
+    pool = await get_db_pool()
+    async with pool.acquire() as conn:
+        rows = await conn.fetch(
+            """
+            WITH grouped AS (
+                SELECT
+                    thread_id,
+                    COUNT(*)::int AS turn_count,
+                    MIN(created_at) AS first_created_at,
+                    MAX(updated_at) AS last_updated_at
+                FROM agent_runs
+                WHERE role_mode = $1
+                GROUP BY thread_id
+            ),
+            first_msg AS (
+                SELECT DISTINCT ON (thread_id)
+                    thread_id,
+                    user_message
+                FROM agent_runs
+                WHERE role_mode = $1
+                ORDER BY thread_id, created_at ASC
+            ),
+            last_run AS (
+                SELECT DISTINCT ON (thread_id)
+                    thread_id,
+                    status,
+                    final_answer
+                FROM agent_runs
+                WHERE role_mode = $1
+                ORDER BY thread_id, created_at DESC
+            ),
+            pending AS (
+                SELECT thread_id, COUNT(*)::int AS pending_cnt
+                FROM agent_pending_actions
+                WHERE status = 'pending'
+                GROUP BY thread_id
+            )
+            SELECT
+                g.thread_id,
+                f.user_message AS first_question,
+                l.final_answer AS last_answer,
+                l.status AS last_status,
+                g.turn_count,
+                g.first_created_at,
+                g.last_updated_at,
+                COALESCE(p.pending_cnt, 0) > 0 AS has_pending
+            FROM grouped g
+            JOIN first_msg f ON f.thread_id = g.thread_id
+            JOIN last_run l ON l.thread_id = g.thread_id
+            LEFT JOIN pending p ON p.thread_id = g.thread_id
+            ORDER BY g.last_updated_at DESC
+            LIMIT $2
+            """,
+            role_mode,
+            limit,
+        )
+        pinned_ids = await load_pinned_thread_ids(conn, role_mode)
+        titles_map = await load_thread_titles(conn, role_mode)
+
+    pinned_order = {tid: idx for idx, tid in enumerate(pinned_ids)}
+    items: list[AgentThreadSummaryItem] = []
+    for r in rows:
+        tid = str(r["thread_id"])
+        saved_meta = titles_map.get(tid)
+        if saved_meta and saved_meta.get("title"):
+            title = str(saved_meta["title"])
+        else:
+            raw_title = " ".join(str(r["first_question"] or "未命名会话").split())
+            title = raw_title[:36] + ("…" if len(raw_title) > 36 else "")
+        preview = " ".join(str(r["last_answer"] or "").split())[:90]
+        items.append(
+            AgentThreadSummaryItem(
+                thread_id=tid,
+                title=title or "未命名会话",
+                last_message_preview=preview,
+                turn_count=int(r["turn_count"] or 0),
+                status=str(r["last_status"] or "completed"),
+                has_pending_approval=bool(r["has_pending"]),
+                pinned=tid in pinned_order,
+                created_at=r["first_created_at"].isoformat(),
+                updated_at=r["last_updated_at"].isoformat(),
+            )
+        )
+    # 置顶会话优先（按置顶先后倒序），其余保持最近活跃倒序
+    pinned_items = sorted(
+        [it for it in items if it.pinned],
+        key=lambda it: pinned_order.get(it.thread_id, 9999),
+    )
+    normal_items = [it for it in items if not it.pinned]
+    return pinned_items + normal_items
+
+
+@router.patch(
+    "/threads/{thread_id}/pin",
+    summary="置顶或取消置顶历史会话（按当前视角隔离持久化）",
+    description="仅允许操作当前 `role_mode` 归属的历史会话；置顶状态持久化至 PostgreSQL，刷新页面后依然生效。",
+    responses=build_error_responses(404),
+)
+async def pin_agent_thread_endpoint(
+    body: AgentThreadPinRequest,
+    thread_id: str = ApiPath(..., min_length=2, max_length=64, description="会话线程 ID"),
+    ctx: RequestContext = Depends(get_request_context),
+) -> dict[str, object]:
+    role_mode = "hr_admin" if ctx.is_admin else "interviewer_blind"
+    pool = await get_db_pool()
+    async with pool.acquire() as conn:
+        exists = await conn.fetchval(
+            "SELECT 1 FROM agent_runs WHERE thread_id = $1 AND role_mode = $2 LIMIT 1",
+            thread_id,
+            role_mode,
+        )
+        if not exists:
+            raise HireJudgeError(404, "历史会话不存在或无权操作", "THREAD_NOT_FOUND")
+        pinned_ids = await load_pinned_thread_ids(conn, role_mode)
+        pinned_ids = [tid for tid in pinned_ids if tid != thread_id]
+        if body.pinned:
+            pinned_ids.insert(0, thread_id)
+        await save_pinned_thread_ids(conn, role_mode, pinned_ids)
+    return {"threadId": thread_id, "pinned": body.pinned}
+
+
+@router.patch(
+    "/threads/{thread_id}/title",
+    summary="手动重命名指定历史会话（按当前视角隔离持久化）",
+    description="仅允许修改当前 `role_mode` 归属的历史会话标题，标记为手动标题后不会被异步自动命名覆盖。",
+    responses=build_error_responses(404, 422),
+)
+async def rename_agent_thread_endpoint(
+    body: AgentThreadRenameRequest,
+    thread_id: str = ApiPath(..., min_length=2, max_length=64, description="会话线程 ID"),
+    ctx: RequestContext = Depends(get_request_context),
+) -> dict[str, object]:
+    cleaned = " ".join(body.title.split()).strip()
+    if not cleaned:
+        raise HireJudgeError(422, "会话标题不能为空", "INVALID_THREAD_TITLE")
+    role_mode = "hr_admin" if ctx.is_admin else "interviewer_blind"
+    pool = await get_db_pool()
+    async with pool.acquire() as conn:
+        exists = await conn.fetchval(
+            "SELECT 1 FROM agent_runs WHERE thread_id = $1 AND role_mode = $2 LIMIT 1",
+            thread_id,
+            role_mode,
+        )
+        if not exists:
+            raise HireJudgeError(404, "历史会话不存在或无权操作", "THREAD_NOT_FOUND")
+        _, final_title = await save_thread_title(conn, role_mode, thread_id, cleaned, manual=True)
+    return {"threadId": thread_id, "title": final_title}
+
+
+@router.get(
+    "/threads/{thread_id}",
+    summary="获取指定历史会话的完整对话轮次、工具轨迹、审批与执行记录",
+    description="严格校验当前 `role_mode` 归属（防越权读取跨视角会话），用于刷新页面或切换历史会话时完整还原对话流。",
+    response_model=AgentThreadDetailResponse,
+    responses=build_error_responses(404),
+)
+async def get_agent_thread_detail_endpoint(
+    thread_id: str = ApiPath(..., min_length=2, max_length=64, description="会话线程 ID"),
+    ctx: RequestContext = Depends(get_request_context),
+) -> AgentThreadDetailResponse:
+    role_mode = "hr_admin" if ctx.is_admin else "interviewer_blind"
+    pool = await get_db_pool()
+    async with pool.acquire() as conn:
+        runs = await conn.fetch(
+            """
+            SELECT id, user_message, final_answer, status, steps, created_at, updated_at
+            FROM agent_runs
+            WHERE thread_id = $1 AND role_mode = $2
+            ORDER BY created_at ASC
+            """,
+            thread_id,
+            role_mode,
+        )
+        if not runs:
+            raise HireJudgeError(404, "历史会话不存在或无权访问", "THREAD_NOT_FOUND")
+
+        run_ids = [r["id"] for r in runs]
+        pending_rows = await conn.fetch(
+            """
+            SELECT id, run_id, action_name, risk_level, args, preview, editable_fields,
+                   bound_jti, bound_view_epoch, status
+            FROM agent_pending_actions
+            WHERE run_id = ANY($1::uuid[])
+            ORDER BY created_at ASC
+            """,
+            run_ids,
+        )
+        ledger_rows = await conn.fetch(
+            """
+            SELECT id, run_id, action_name, result, compensation, undo_deadline, undone
+            FROM agent_action_ledger
+            WHERE run_id = ANY($1::uuid[])
+            ORDER BY created_at ASC
+            """,
+            run_ids,
+        )
+        titles_map = await load_thread_titles(conn, role_mode)
+
+    pending_by_run: dict[str, list[AgentThreadApprovalItem]] = {}
+    for p in pending_rows:
+        act_name = str(p["action_name"])
+        defn = ACTION_CATALOG.get(act_name)
+        status_val = str(p["status"] or "pending")
+        actionable = (
+            status_val == "pending"
+            and ctx.is_admin
+            and (not p["bound_jti"] or p["bound_jti"] == ctx.token_jti)
+            and int(p["bound_view_epoch"] or 1) == ctx.view_epoch
+        )
+        pending_by_run.setdefault(str(p["run_id"]), []).append(
+            AgentThreadApprovalItem(
+                action_id=str(p["id"]),
+                action=act_name,
+                label=defn.label if defn else act_name,
+                risk=str(p["risk_level"] or "write_internal"),
+                args=_parse_jsonb(p["args"], {}),
+                preview=_parse_jsonb(p["preview"], {}),
+                editable_fields=_parse_jsonb(p["editable_fields"], []),
+                reason_hint=(
+                    "请确认是否继续执行该动作。"
+                    if actionable
+                    else ("挂起令牌已过期或切换过视角，请重新发起指令。" if status_val == "pending" else "")
+                ),
+                status=status_val,
+                actionable=actionable,
+            )
+        )
+
+    ledger_by_run: dict[str, list[AgentThreadExecutedItem]] = {}
+    for lrow in ledger_rows:
+        act_name = str(lrow["action_name"])
+        defn = ACTION_CATALOG.get(act_name)
+        comp = _parse_jsonb(lrow["compensation"], None)
+        ledger_by_run.setdefault(str(lrow["run_id"]), []).append(
+            AgentThreadExecutedItem(
+                ledger_id=str(lrow["id"]),
+                action=act_name,
+                label=defn.label if defn else act_name,
+                undoable=bool(comp) and lrow["undo_deadline"] is not None,
+                undo_until=lrow["undo_deadline"].isoformat() if lrow["undo_deadline"] else None,
+                undone=bool(lrow["undone"]),
+                result=_parse_jsonb(lrow["result"], {}),
+            )
+        )
+
+    turns: list[AgentThreadTurnItem] = []
+    for r in runs:
+        rid = str(r["id"])
+        raw_steps = _parse_jsonb(r["steps"], [])
+        trace_items: list[AgentThreadTraceItem] = []
+        turn_brief = ""
+        turn_thinking = ""
+        if isinstance(raw_steps, list):
+            for st in raw_steps:
+                if not isinstance(st, dict):
+                    continue
+                if st.get("kind") == "meta":
+                    turn_brief = str(st.get("brief") or turn_brief)
+                    turn_thinking = str(st.get("thinking") or turn_thinking)
+                    continue
+                trace_items.append(
+                    AgentThreadTraceItem(
+                        kind="tool",
+                        agent=str(st.get("agent") or "OmniSupervisor"),
+                        name=str(st.get("tool") or st.get("name") or "step"),
+                        summary=str(st.get("summary") or ""),
+                        args_preview=str(st["argsPreview"]) if st.get("argsPreview") else None,
+                        ok=st.get("ok") if isinstance(st.get("ok"), bool) else None,
+                        latency_ms=float(st["latencyMs"]) if isinstance(st.get("latencyMs"), (int, float)) else None,
+                    )
+                )
+        dur_ms: float | None = None
+        if r["created_at"] and r["updated_at"]:
+            delta = (r["updated_at"] - r["created_at"]).total_seconds() * 1000.0
+            if delta >= 100:
+                dur_ms = round(delta, 1)
+
+        content = str(r["final_answer"] or "")
+        if not content and str(r["status"]) == "awaiting_approval":
+            content = "已准备就绪待执行动作，请在下方审批卡片中确认。"
+        elif not content and str(r["status"]) == "running":
+            content = "（该轮对话此前已中断，可继续发送消息续聊）"
+
+        turns.append(
+            AgentThreadTurnItem(
+                run_id=rid,
+                question=str(r["user_message"] or ""),
+                brief=turn_brief,
+                thinking=turn_thinking,
+                content=content,
+                status=str(r["status"] or "completed"),
+                trace=trace_items,
+                approvals=pending_by_run.get(rid, []),
+                executed=ledger_by_run.get(rid, []),
+                duration_ms=dur_ms,
+                created_at=r["created_at"].isoformat(),
+                updated_at=r["updated_at"].isoformat(),
+            )
+        )
+
+    saved_meta = titles_map.get(thread_id)
+    if saved_meta and saved_meta.get("title"):
+        title = str(saved_meta["title"])
+    else:
+        first_q = " ".join(str(runs[0]["user_message"] or "未命名会话").split())
+        title = first_q[:36] + ("…" if len(first_q) > 36 else "")
+    return AgentThreadDetailResponse(
+        thread_id=thread_id,
+        title=title or "未命名会话",
+        role_mode=role_mode,
+        created_at=runs[0]["created_at"].isoformat(),
+        updated_at=runs[-1]["updated_at"].isoformat(),
+        turns=turns,
+    )
+
+
+@router.delete(
+    "/threads/{thread_id}",
+    summary="删除指定历史会话（仅允许删除当前视角归属会话）",
+    description="删除 `agent_runs` 历史记录（级联清理挂起审批、保留审计账本）并同步清空短期记忆缓存。",
+    responses=build_error_responses(404),
+)
+async def delete_agent_thread_endpoint(
+    thread_id: str = ApiPath(..., min_length=2, max_length=64, description="待删除会话线程 ID"),
+    ctx: RequestContext = Depends(get_request_context),
+) -> dict[str, object]:
+    role_mode = "hr_admin" if ctx.is_admin else "interviewer_blind"
+    pool = await get_db_pool()
+    async with pool.acquire() as conn:
+        res = await conn.execute(
+            "DELETE FROM agent_runs WHERE thread_id = $1 AND role_mode = $2",
+            thread_id,
+            role_mode,
+        )
+        if res != "DELETE 0":
+            pinned_ids = await load_pinned_thread_ids(conn, role_mode)
+            if thread_id in pinned_ids:
+                await save_pinned_thread_ids(
+                    conn, role_mode, [tid for tid in pinned_ids if tid != thread_id]
+                )
+            await delete_thread_title(conn, role_mode, thread_id)
+    if res == "DELETE 0":
+        raise HireJudgeError(404, "历史会话不存在或无权删除", "THREAD_NOT_FOUND")
+    await clear_thread_history_cache(role_mode, ctx.view_epoch, thread_id)
+    return {"deleted": True, "threadId": thread_id}
+
+
+@router.get(
+    "/files",
+    summary="获取通用办公附件与 DataAgent 导出文件列表",
+    description="按当前视角隔离列出已上传或导出的办公文件记录；盲筛视角自动隐藏 HR 专属及解敏导出文件。",
+    response_model=list[AgentFileListItem],
+)
+async def list_agent_files_endpoint(
+    limit: int = Query(default=40, ge=1, le=100),
+    ctx: RequestContext = Depends(get_request_context),
+) -> list[AgentFileListItem]:
+    pool = await get_db_pool()
+    async with pool.acquire() as conn:
+        if ctx.is_admin:
+            rows = await conn.fetch(
+                """
+                SELECT id::text AS id, original_name, file_ext, size_bytes, role_mode, created_at
+                FROM agent_files
+                ORDER BY created_at DESC
+                LIMIT $1
+                """,
+                limit,
+            )
+        else:
+            rows = await conn.fetch(
+                """
+                SELECT id::text AS id, original_name, file_ext, size_bytes, role_mode, created_at
+                FROM agent_files
+                WHERE role_mode = 'interviewer_blind'
+                  AND stored_path NOT ILIKE '%unmasked%'
+                ORDER BY created_at DESC
+                LIMIT $1
+                """,
+                limit,
+            )
+    return [
+        AgentFileListItem(
+            file_id=r["id"],
+            file_name=r["original_name"],
+            file_ext=r["file_ext"],
+            size_bytes=int(r["size_bytes"] or 0),
+            role_mode=str(r["role_mode"]),
+            download_url=f"/api/v1/agent/files/{r['id']}/download",
+            created_at=r["created_at"].isoformat(),
+        )
+        for r in rows
+    ]
+
+
+@router.get(
+    "/memories",
+    summary="获取智能体长期工作偏好记忆列表",
+    description="查询长期办公偏好配置（如报告风格、常用排期规则、邮件落款等；严禁参与候选人简历评分）。",
+    response_model=list[AgentMemoryItem],
+)
+async def list_agent_memories_endpoint(
+    _ctx: RequestContext = Depends(get_request_context),
+) -> list[AgentMemoryItem]:
+    pool = await get_db_pool()
+    async with pool.acquire() as conn:
+        rows = await conn.fetch(
+            """
+            SELECT id::text AS id, scope, mem_key, mem_value, updated_by, updated_at
+            FROM agent_memories
+            WHERE scope <> ALL($1::text[])
+            ORDER BY updated_at DESC
+            """,
+            list(RESERVED_MEMORY_SCOPES),
+        )
+    return [
+        AgentMemoryItem(
+            id=r["id"],
+            scope=r["scope"],
+            mem_key=r["mem_key"],
+            mem_value=r["mem_value"],
+            updated_by=r["updated_by"],
+            updated_at=r["updated_at"].isoformat(),
+        )
+        for r in rows
+    ]
+
+
+@router.put(
+    "/memories",
+    summary="新增或更新智能体长期工作偏好记忆（带偏见与 PII 防护）",
+    description="仅限 HR 管理员调用：经 R9 公平性偏见过滤器与 PII 扫描校验后持久化至 `agent_memories`。",
+    response_model=AgentMemoryItem,
+    responses=build_error_responses(401, 403, 422),
+)
+async def upsert_agent_memory_endpoint(
+    body: AgentMemoryUpsertRequest,
+    ctx: RequestContext = Depends(require_hr_admin),
+) -> AgentMemoryItem:
+    if body.scope.strip() in RESERVED_MEMORY_SCOPES:
+        raise HireJudgeError(422, "该作用域为系统保留字段，请使用其他作用域名称", "RESERVED_SCOPE")
+    ok, reason = validate_memory_bias_free(body.mem_key.strip(), body.mem_value.strip())
+    if not ok:
+        raise HireJudgeError(422, reason or "偏好内容未通过合规偏见校验", "MEMORY_POLICY_BLOCKED")
+
+    pool = await get_db_pool()
+    async with pool.acquire() as conn:
+        row = await conn.fetchrow(
+            """
+            INSERT INTO agent_memories (scope, mem_key, mem_value, updated_by)
+            VALUES ($1, $2, $3, $4)
+            ON CONFLICT (scope, mem_key)
+            DO UPDATE SET mem_value = EXCLUDED.mem_value, updated_by = EXCLUDED.updated_by, updated_at = NOW()
+            RETURNING id::text AS id, scope, mem_key, mem_value, updated_by, updated_at
+            """,
+            body.scope.strip(),
+            body.mem_key.strip(),
+            body.mem_value.strip(),
+            ctx.authenticated_user or "hr_admin",
+        )
+    return AgentMemoryItem(
+        id=row["id"],
+        scope=row["scope"],
+        mem_key=row["mem_key"],
+        mem_value=row["mem_value"],
+        updated_by=row["updated_by"],
+        updated_at=row["updated_at"].isoformat(),
+    )
+
+
+@router.delete(
+    "/memories/{memory_id}",
+    summary="删除指定的智能体长期偏好记忆",
+    responses=build_error_responses(401, 403, 404, 422),
+)
+async def delete_agent_memory_endpoint(
+    memory_id: str = ApiPath(..., description="偏好记忆 UUID"),
+    _ctx: RequestContext = Depends(require_hr_admin),
+) -> dict[str, object]:
+    try:
+        mid = UUID(memory_id.strip())
+    except ValueError as exc:
+        raise HireJudgeError(422, "非法的 memoryId UUID", "INVALID_UUID") from exc
+    pool = await get_db_pool()
+    async with pool.acquire() as conn:
+        res = await conn.execute("DELETE FROM agent_memories WHERE id = $1", mid)
+    if res == "DELETE 0":
+        raise HireJudgeError(404, "偏好记忆不存在", "MEMORY_NOT_FOUND")
+    return {"deleted": True, "id": str(mid)}
+
+
+@router.get(
     "/files/{file_id}/download",
     summary="下载 DataAgent 生成或导出的办公结果文件",
     description="按 `fileId` 下载已生成的 `.xlsx`、`.csv` 或 `.md` 分析结果文件。",
@@ -369,7 +997,7 @@ async def list_kb_documents_endpoint(
     pool = await get_db_pool()
     async with pool.acquire() as conn:
         rows = await conn.fetch(
-            "SELECT id::text AS id, title, category, source_name, chunk_count, uploaded_by, created_at FROM kb_documents ORDER BY created_at DESC"
+            "SELECT id::text AS id, title, category, source_name, chunk_count, uploaded_by, content_text, created_at FROM kb_documents ORDER BY created_at DESC"
         )
     return [
         KbDocumentItem(
@@ -379,6 +1007,8 @@ async def list_kb_documents_endpoint(
             source_name=r["source_name"],
             chunk_count=int(r["chunk_count"] or 0),
             uploaded_by=r["uploaded_by"],
+            content_preview=" ".join(str(r["content_text"] or "").split())[:240],
+            content_text=str(r["content_text"] or ""),
             created_at=r["created_at"].isoformat(),
         )
         for r in rows
@@ -413,6 +1043,8 @@ async def create_kb_document_endpoint(
         source_name=r["source_name"],
         chunk_count=int(r["chunk_count"] or 0),
         uploaded_by=r["uploaded_by"],
+        content_preview=" ".join(str(r["content_text"] or "").split())[:240],
+        content_text=str(r["content_text"] or ""),
         created_at=r["created_at"].isoformat(),
     )
 

@@ -74,6 +74,31 @@ type InspectorTab = 'evidence' | 'questions' | 'interview' | 'override'
 
 const TIER_OPTIONS: RecommendationTier[] = ['强烈推荐', '建议复核', '不予推荐']
 
+const DRAWER_WIDTH_STORAGE_KEY = 'hj_verify_drawer_width'
+const DEFAULT_DRAWER_WIDTH = 640
+const MIN_DRAWER_WIDTH = 460
+const MAX_DRAWER_WIDTH = 1320
+const SPLIT_LAYOUT_BREAKPOINT = 960
+
+function computeMaxDrawerWidth(): number {
+  if (typeof window === 'undefined') return MAX_DRAWER_WIDTH
+  return Math.max(MIN_DRAWER_WIDTH, Math.min(MAX_DRAWER_WIDTH, window.innerWidth - 48))
+}
+
+function readSavedDrawerWidth(): number {
+  if (typeof window === 'undefined') return DEFAULT_DRAWER_WIDTH
+  try {
+    const raw = window.localStorage.getItem(DRAWER_WIDTH_STORAGE_KEY)
+    const parsed = raw ? Number(raw) : NaN
+    if (Number.isFinite(parsed) && parsed >= MIN_DRAWER_WIDTH) {
+      return Math.min(parsed, computeMaxDrawerWidth())
+    }
+  } catch {
+    // 忽略隐私模式或存储受限错误
+  }
+  return Math.min(DEFAULT_DRAWER_WIDTH, computeMaxDrawerWidth())
+}
+
 const PIPELINE_STAGE_LABELS: Record<string, string> = {
   screened: '初筛完成',
   interview_invited: '已约面',
@@ -145,6 +170,116 @@ export function VerifyDrawer({
   const [feedbackInterviewer, setFeedbackInterviewer] = React.useState('业务面试官')
   const [feedbackSummary, setFeedbackSummary] = React.useState('')
   const [discardDialogOpen, setDiscardDialogOpen] = React.useState(false)
+
+  // 可拖拽侧边栏宽度状态（支持持久化与视口自适应上限）
+  const [drawerWidth, setDrawerWidth] = React.useState<number>(() => readSavedDrawerWidth())
+  const [maxDrawerWidth, setMaxDrawerWidth] = React.useState<number>(() => computeMaxDrawerWidth())
+  const [isResizing, setIsResizing] = React.useState(false)
+  const resizeOriginRef = React.useRef<{ startX: number; startWidth: number } | null>(null)
+
+  React.useEffect(() => {
+    const handleWindowResize = () => {
+      const nextMax = computeMaxDrawerWidth()
+      setMaxDrawerWidth(nextMax)
+      setDrawerWidth((prev) => Math.min(prev, nextMax))
+    }
+    window.addEventListener('resize', handleWindowResize)
+    return () => window.removeEventListener('resize', handleWindowResize)
+  }, [])
+
+  React.useEffect(() => {
+    if (!isResizing) return
+    const prevCursor = document.body.style.cursor
+    const prevUserSelect = document.body.style.userSelect
+    document.body.style.cursor = 'col-resize'
+    document.body.style.userSelect = 'none'
+    return () => {
+      document.body.style.cursor = prevCursor
+      document.body.style.userSelect = prevUserSelect
+    }
+  }, [isResizing])
+
+  const persistDrawerWidth = React.useCallback((width: number) => {
+    try {
+      window.localStorage.setItem(DRAWER_WIDTH_STORAGE_KEY, String(Math.round(width)))
+    } catch {
+      // 忽略存储受限错误
+    }
+  }, [])
+
+  const handleResizePointerDown = React.useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      if (e.button !== 0) return
+      e.preventDefault()
+      e.currentTarget.setPointerCapture(e.pointerId)
+      resizeOriginRef.current = { startX: e.clientX, startWidth: drawerWidth }
+      setIsResizing(true)
+    },
+    [drawerWidth]
+  )
+
+  const handleResizePointerMove = React.useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      const origin = resizeOriginRef.current
+      if (!origin) return
+      const deltaX = origin.startX - e.clientX
+      const limit = computeMaxDrawerWidth()
+      const nextWidth = Math.max(MIN_DRAWER_WIDTH, Math.min(limit, Math.round(origin.startWidth + deltaX)))
+      setDrawerWidth(nextWidth)
+    },
+    []
+  )
+
+  const finishResize = React.useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      if (!resizeOriginRef.current) return
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId)
+      }
+      const deltaX = resizeOriginRef.current.startX - e.clientX
+      const limit = computeMaxDrawerWidth()
+      const finalWidth = Math.max(
+        MIN_DRAWER_WIDTH,
+        Math.min(limit, Math.round(resizeOriginRef.current.startWidth + deltaX))
+      )
+      resizeOriginRef.current = null
+      setIsResizing(false)
+      setDrawerWidth(finalWidth)
+      persistDrawerWidth(finalWidth)
+    },
+    [persistDrawerWidth]
+  )
+
+  const handleResizeKeyDown = React.useCallback(
+    (e: React.KeyboardEvent<HTMLDivElement>) => {
+      const step = e.shiftKey ? 80 : 32
+      if (e.key === 'ArrowLeft') {
+        e.preventDefault()
+        setDrawerWidth((prev) => {
+          const next = Math.min(computeMaxDrawerWidth(), prev + step)
+          persistDrawerWidth(next)
+          return next
+        })
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault()
+        setDrawerWidth((prev) => {
+          const next = Math.max(MIN_DRAWER_WIDTH, prev - step)
+          persistDrawerWidth(next)
+          return next
+        })
+      }
+    },
+    [persistDrawerWidth]
+  )
+
+  const handleResizeReset = React.useCallback(() => {
+    const next = Math.min(DEFAULT_DRAWER_WIDTH, computeMaxDrawerWidth())
+    setDrawerWidth(next)
+    persistDrawerWidth(next)
+  }, [persistDrawerWidth])
+
+  const effectiveDrawerWidth = Math.min(drawerWidth, maxDrawerWidth)
+  const isSplitLayout = effectiveDrawerWidth >= SPLIT_LAYOUT_BREAKPOINT
 
   const isAdmin = role === 'hr_admin'
 
@@ -457,8 +592,51 @@ export function VerifyDrawer({
         role="dialog"
         aria-modal="true"
         aria-label="候选人证据核验"
-        className="drawer-motion fixed inset-y-0 right-0 z-50 flex w-full max-w-[560px] flex-col overflow-hidden border-l border-border-subtle bg-surface shadow-drawer"
+        style={{ width: `min(100vw, ${effectiveDrawerWidth}px)` }}
+        className={cn(
+          'drawer-motion fixed inset-y-0 right-0 z-50 flex flex-col border-l border-border-subtle bg-surface shadow-drawer',
+          isResizing && 'select-none'
+        )}
       >
+        {/* 左边缘拖拽拉伸热区（悬浮变蓝线与双箭头光标，双击恢复默认宽度） */}
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="左右拖拽调整核验侧边栏宽度（双击恢复默认宽度）"
+          aria-valuemin={MIN_DRAWER_WIDTH}
+          aria-valuemax={maxDrawerWidth}
+          aria-valuenow={effectiveDrawerWidth}
+          tabIndex={0}
+          title="左右拖拽调整宽度 · 双击恢复默认"
+          onPointerDown={handleResizePointerDown}
+          onPointerMove={handleResizePointerMove}
+          onPointerUp={finishResize}
+          onPointerCancel={finishResize}
+          onDoubleClick={handleResizeReset}
+          onKeyDown={handleResizeKeyDown}
+          className="group absolute inset-y-0 -left-1.5 z-30 flex w-3 cursor-col-resize touch-none items-center justify-center focus:outline-none"
+        >
+          <span
+            aria-hidden="true"
+            className={cn(
+              'h-full w-[2px] rounded-full transition-colors duration-150',
+              isResizing
+                ? 'bg-accent'
+                : 'bg-transparent group-hover:bg-accent/70 group-focus-visible:bg-accent'
+            )}
+          />
+          <span
+            aria-hidden="true"
+            className={cn(
+              'pointer-events-none absolute top-1/2 h-10 w-1 -translate-y-1/2 rounded-full transition-opacity duration-150',
+              isResizing
+                ? 'bg-accent opacity-100'
+                : 'bg-ink-muted/60 opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100'
+            )}
+          />
+        </div>
+
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
         {/* 毛玻璃抽屉顶部栏 */}
         <header className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border-subtle bg-surface px-5 py-3">
           <div className="flex min-w-0 items-center gap-2.5">
@@ -493,25 +671,27 @@ export function VerifyDrawer({
           </div>
 
           <div className="flex items-center gap-1.5">
-            {/* 窄屏单栏切换 */}
-            <div className="apple-segmented mr-1 flex">
-              <button
-                type="button"
-                aria-selected={drawerTab === 'right'}
-                onClick={() => setDrawerTab('right')}
-                className="apple-segmented-item px-2.5 py-1 text-xs font-medium text-ink-secondary"
-              >
-                核验面板
-              </button>
-              <button
-                type="button"
-                aria-selected={drawerTab === 'left'}
-                onClick={() => setDrawerTab('left')}
-                className="apple-segmented-item px-2.5 py-1 text-xs font-medium text-ink-secondary"
-              >
-                简历原文
-              </button>
-            </div>
+            {/* 窄宽模式单栏切换（拉宽至 ≥960px 自动切换双栏并排对比） */}
+            {!isSplitLayout && (
+              <div className="apple-segmented mr-1 flex">
+                <button
+                  type="button"
+                  aria-selected={drawerTab === 'right'}
+                  onClick={() => setDrawerTab('right')}
+                  className="apple-segmented-item px-2.5 py-1 text-xs font-medium text-ink-secondary"
+                >
+                  核验面板
+                </button>
+                <button
+                  type="button"
+                  aria-selected={drawerTab === 'left'}
+                  onClick={() => setDrawerTab('left')}
+                  className="apple-segmented-item px-2.5 py-1 text-xs font-medium text-ink-secondary"
+                >
+                  简历原文
+                </button>
+              </div>
+            )}
 
             <Button
               variant="default"
@@ -610,24 +790,33 @@ export function VerifyDrawer({
             </div>
           </div>
         ) : (
-          <div className="flex min-h-0 flex-1 flex-col">
-            {/* 左栏 45%：高对比纸面脱敏简历正文 + 证据锚点轨道 */}
+          <div
+            className={cn(
+              'min-h-0 flex-1',
+              isSplitLayout
+                ? 'grid grid-cols-[44%_1fr] divide-x divide-border-subtle overflow-hidden'
+                : 'flex flex-col'
+            )}
+          >
+            {/* 左栏 44%：高对比纸面脱敏简历正文 + 证据锚点轨道 */}
             <section
               ref={containerRef}
               data-pane-scroll="left"
               aria-label="简历原文与证据锚点"
               className={cn(
                 'min-h-0 flex-1 overflow-y-auto overscroll-contain bg-canvas p-5',
-                drawerTab !== 'left' && 'hidden'
+                !isSplitLayout && drawerTab !== 'left' && 'hidden'
               )}
             >
-              <div className="sticky top-0 z-10 mb-3 flex items-center justify-between bg-canvas/95 py-1.5 backdrop-blur-sm">
-                <Button variant="default" size="sm" onClick={() => setDrawerTab('right')}>
-                  <ArrowLeft className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
-                  <span>返回核验结论</span>
-                </Button>
-                <span className="font-mono text-[11px] text-ink-muted">点击片段回溯结论</span>
-              </div>
+              {!isSplitLayout && (
+                <div className="sticky top-0 z-10 mb-3 flex items-center justify-between bg-canvas/95 py-1.5 backdrop-blur-sm">
+                  <Button variant="default" size="sm" onClick={() => setDrawerTab('right')}>
+                    <ArrowLeft className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
+                    <span>返回核验结论</span>
+                  </Button>
+                  <span className="font-mono text-[11px] text-ink-muted">点击片段回溯结论</span>
+                </div>
+              )}
 
               {/* 身份盲筛/按需解敏槽位 */}
               <div
@@ -751,12 +940,12 @@ export function VerifyDrawer({
               </div>
             </section>
 
-            {/* 右栏 55%：4 个清晰 Apple 分段 Tab */}
+            {/* 右栏 56%：4 个清晰 Apple 分段 Tab */}
             <section
               aria-label="候选人核验、面试与校准面板"
               className={cn(
                 'flex min-h-0 flex-1 flex-col bg-surface',
-                drawerTab !== 'right' && 'hidden'
+                !isSplitLayout && drawerTab !== 'right' && 'hidden'
               )}
             >
               {/* 顶部摘要 + Apple 分段 Tab 条 */}
@@ -1336,6 +1525,7 @@ export function VerifyDrawer({
             </section>
           </div>
         )}
+        </div>
       </aside>
 
       <Dialog open={discardDialogOpen} onOpenChange={setDiscardDialogOpen}>

@@ -450,6 +450,7 @@ export interface AgentToolCallEvent {
 export interface AgentToolResultEvent {
   agent: string
   tool: string
+  argsPreview?: string
   ok: boolean
   summary: string
   latencyMs: number
@@ -496,6 +497,94 @@ export interface AgentUploadedFile {
   sizeBytes: number
 }
 
+export interface AgentFileListItem {
+  fileId: string
+  fileName: string
+  fileExt: string
+  sizeBytes: number
+  roleMode: string
+  downloadUrl: string
+  createdAt: string
+}
+
+export interface AgentThreadSummary {
+  threadId: string
+  title: string
+  lastMessagePreview: string
+  turnCount: number
+  status: string
+  hasPendingApproval: boolean
+  pinned?: boolean
+  createdAt: string
+  updatedAt: string
+}
+
+export interface AgentThreadTraceItem {
+  kind: 'agent' | 'tool'
+  agent: string
+  name: string
+  summary: string
+  argsPreview?: string | null
+  ok?: boolean | null
+  latencyMs?: number | null
+}
+
+export interface AgentThreadApprovalItem {
+  actionId: string
+  action: string
+  label: string
+  risk: string
+  args: Record<string, unknown>
+  preview: Record<string, unknown>
+  editableFields: string[]
+  reasonHint?: string
+  status: string
+  actionable: boolean
+}
+
+export interface AgentThreadExecutedItem {
+  ledgerId: string
+  action: string
+  label: string
+  undoable: boolean
+  undoUntil: string | null
+  undone: boolean
+  result: Record<string, unknown>
+}
+
+export interface AgentThreadTurn {
+  runId: string
+  question: string
+  brief?: string
+  thinking?: string
+  content: string
+  status: string
+  trace: AgentThreadTraceItem[]
+  approvals: AgentThreadApprovalItem[]
+  executed: AgentThreadExecutedItem[]
+  durationMs?: number | null
+  createdAt: string
+  updatedAt: string
+}
+
+export interface AgentThreadDetail {
+  threadId: string
+  title: string
+  roleMode: string
+  createdAt: string
+  updatedAt: string
+  turns: AgentThreadTurn[]
+}
+
+export interface AgentMemoryItem {
+  id: string
+  scope: string
+  memKey: string
+  memValue: string
+  updatedBy: string
+  updatedAt: string
+}
+
 export interface KbDocumentItem {
   id: string
   title: string
@@ -503,6 +592,8 @@ export interface KbDocumentItem {
   sourceName: string
   chunkCount: number
   uploadedBy: string
+  contentPreview?: string
+  contentText?: string
   createdAt: string
 }
 

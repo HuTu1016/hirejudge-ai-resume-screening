@@ -23,7 +23,8 @@ from langgraph.types import Command, interrupt
 from pydantic import BaseModel, Field
 
 from agents.action_executor import ACTION_CATALOG, build_action_preview, execute_approved_action
-from agents.llm_client import call_llm_with_tools
+from agents.llm_client import call_llm_with_tools, generate_thread_title_llm
+from agents.thread_meta import load_thread_titles, sanitize_thread_title, save_thread_title
 from agents.runtime.checkpoint import get_agent_checkpointer
 from agents.runtime.context import EventEmitter, ExecutionMode, RoleMode, RunContext, TokenBudget
 from agents.runtime.guards import (
@@ -422,8 +423,77 @@ class SupervisorGraphState(TypedDict, total=False):
 
     pending_approval: dict[str, Any] | None
     final_answer: str
+    turn_brief: str
+    turn_thinking: str
     streamed_final_answer: bool
     degraded: bool
+
+
+_SPECIALIST_BRIEF_MAP: dict[str, tuple[str, str]] = {
+    "job": ("岗位规则与漏斗智能体（JobAgent）", "岗位诊断结论、指标明细与可执行优化建议"),
+    "resume": ("简历取证智能体（ResumeAgent）", "脱敏履历核查结果、时间线核验与原文证据"),
+    "matching": ("人才匹配智能体（MatchingAgent）", "高匹配候选人清单、打分依据与原文角标引用"),
+    "summary": ("总结与面试智能体（SummaryAgent）", "结构化对比表、定制面试题或招聘进度总结"),
+    "outreach": ("沟通触达智能体（OutreachAgent）", "邮件/Offer 草案预览与待确认执行方案"),
+    "data": ("文档与表格分析智能体（DataAgent）", "统计分析结果、结构化摘要与可下载数据成品"),
+    "research": ("制度与调研智能体（ResearchAgent）", "企业规章制度依据或最新市场调研结论"),
+}
+
+
+def _synthesize_tool_brief(user_message: str, tool_calls: list[Any]) -> str:
+    """根据本轮调度意图生成 1 句话开场任务摘要（说明要做什么 + 输出什么）。"""
+    agent_keys: list[str] = []
+    tool_names: list[str] = []
+    for tc in tool_calls:
+        name = str(getattr(tc, "name", "") or "")
+        args = getattr(tc, "arguments", None) or {}
+        tool_names.append(name)
+        if name == "delegate" and isinstance(args.get("agent"), str):
+            agent_keys.append(args["agent"])
+        elif name == "delegate_parallel" and isinstance(args.get("tasks"), list):
+            for t in args["tasks"]:
+                if isinstance(t, dict) and isinstance(t.get("agent"), str):
+                    agent_keys.append(t["agent"])
+
+    if agent_keys:
+        uniq = list(dict.fromkeys(agent_keys))
+        if len(uniq) == 1 and uniq[0] in _SPECIALIST_BRIEF_MAP:
+            label, output_desc = _SPECIALIST_BRIEF_MAP[uniq[0]]
+            return f"我将调度「{label}」处理您的任务，并为您输出{output_desc}。"
+        labels = [
+            _SPECIALIST_BRIEF_MAP[k][0].split("（")[0]
+            for k in uniq
+            if k in _SPECIALIST_BRIEF_MAP
+        ]
+        if labels:
+            return f"我将协同调度{'、'.join(labels[:3])}并行检索与分析，为您汇总输出完整的结构化结论。"
+
+    if "submit_action" in tool_names:
+        return "我将提交对应写操作至权限审批闸门校验，并为您展示执行结果或审批确认卡片。"
+    if "ask_user" in tool_names:
+        return "我注意到当前需求存在待确认的上下文，将先向您澄清关键目标，再继续推进后续输出。"
+    if "plan_tasks" in tool_names:
+        return "我将先拆解多步执行计划并按步骤调度相关智能体，最终为您输出完整分析报告。"
+    return "我将调用相关智能体与工具核查所需信息，为您输出清晰准确的结构化结论。"
+
+
+def _synthesize_direct_brief(user_message: str, final_text: str) -> str:
+    """为无需调用外部工具的直答回合生成简洁开场任务摘要（要做什么 + 输出什么）。"""
+    q = (user_message or "").strip()
+    a = (final_text or "").strip()
+    lower_qa = (q + " " + a[:400]).lower()
+    if "```html" in a.lower() or "<!doctype html" in a.lower() or "html" in q.lower():
+        return "我将直接为您生成完整的 HTML 页面代码，并在下方提供可交互的实时渲染预览与源码下载。"
+    if "```markdown" in a.lower() or "```md" in a.lower() or any(k in q for k in ("文档", "模板", "报告", "周报", "方案", "简历")):
+        return "我将围绕您的需求直接起草结构化内容，并在下方输出清晰易读的文档与预览结果。"
+    if len(q) <= 12 and any(k in q for k in ("你好", "嗨", "hi", "hello", "在吗", "早上好", "下午好")):
+        return "我将简明回应您的问候，并列出当前工作区可直接协助处理的招聘与办公任务。"
+    if "```" in lower_qa:
+        return "我将直接分析您的需求，为您输出可直接复用与复制的完整代码及说明。"
+    topic = q.replace("\n", " ").strip()
+    if len(topic) > 28:
+        topic = topic[:28] + "…"
+    return f"我将围绕「{topic}」进行直接分析与整理，为您输出清晰精炼的结论与建议。"
 
 
 def _build_supervisor_system_prompt(ctx: RunContext) -> str:
@@ -448,7 +518,8 @@ def _build_supervisor_system_prompt(ctx: RunContext) -> str:
         "   - 准备或发送约面/婉拒/通过邮件、腾讯会议解析、Offer 定薪审批巡检/催办/发信（仅限 HR）-> delegate 给 `outreach`。\n"
         "2. 跨领域或多步任务先调用 `plan_tasks` 建立步骤，必要时用 `delegate_parallel` 并发调度。\n"
         "3. 子智能体返回的 `pendingProposals` 只是建议草案，尚未落库！若用户确实要求执行该写操作（如建岗、调权重、发邮件、发 Offer、录面评、入知识库），你必须紧接着调用 `submit_action` 提交权限闸门！\n"
-        "4. 引用候选人原文事实时保留 `[E1]`、`[E2]` 角标，严禁编造数据或泄露未脱敏隐私；输出清晰精炼的中文 Markdown。"
+        "4. 引用候选人原文事实时保留 `[E1]`、`[E2]` 角标，严禁编造数据或泄露未脱敏隐私；输出清晰精炼的中文 Markdown。\n"
+        "5. 若用户要求生成网页、简历页面或独立文档，请务必使用标准 Markdown 代码块包裹完整源码（如 ```html ... ``` 或 ```markdown ... ```），以便前端自动提供实时预览与下载。"
     )
 
 
@@ -542,15 +613,41 @@ async def _supervisor_turn_node(state: SupervisorGraphState) -> dict[str, Any]:
     seen_fps = set(state.get("seen_fingerprints") or [])
     step_count = int(state.get("supervisor_step_count") or 0)
     prev_steps = list(state.get("steps") or [])
+    turn_brief = str(state.get("turn_brief") or "")
+    thinking_chunks: list[str] = [str(state.get("turn_thinking"))] if state.get("turn_thinking") else []
 
     if emit is not None:
         await emit("agent_step", {"agent": "OmniSupervisor", "label": "总控智能体", "phase": "start", "summary": "总控智能体正在规划与调度..."})
+
+    async def _emit_brief_once(text: str) -> None:
+        nonlocal turn_brief
+        cleaned = " ".join((text or "").split()).strip()
+        if not cleaned or turn_brief:
+            return
+        turn_brief = cleaned[:220]
+        if emit is not None:
+            await emit("brief", {"text": turn_brief})
+
+    async def _emit_thinking_delta(chunk: str) -> None:
+        if chunk:
+            thinking_chunks.append(chunk)
+            if emit is not None:
+                await emit("thinking", {"agent": "OmniSupervisor", "text": chunk})
 
     async def _emit_text_delta(chunk: str) -> None:
         if emit is not None and chunk:
             await emit("delta", {"text": chunk})
 
+    async def _on_tool_calls_started(interim_text: str) -> None:
+        # 若模型在发起 tool_call 前先流出了简短开场说明，将其提升为开场摘要并清空正文缓冲，彻底杜绝重复拼接
+        if emit is not None:
+            await emit("reset_delta", {})
+        cleaned = " ".join((interim_text or "").split()).strip()
+        if 8 <= len(cleaned) <= 220:
+            await _emit_brief_once(cleaned)
+
     delta_cb = _emit_text_delta if emit is not None else None
+    thinking_cb = _emit_thinking_delta if emit is not None else None
 
     while step_count < max_sup_steps and not ctx.budget.exceeded:
         allowed_specs = get_allowed_domain_tools("supervisor", ctx)
@@ -562,20 +659,27 @@ async def _supervisor_turn_node(state: SupervisorGraphState) -> dict[str, Any]:
                 messages=messages,
                 tools=tool_schemas,
                 temperature=0.0,
-                max_tokens=1600,
+                max_tokens=2400,
                 taint=ctx.taint,
+                enable_thinking=True,
                 on_text_delta=delta_cb,
+                on_thinking_delta=thinking_cb,
+                on_tool_calls_started=_on_tool_calls_started,
             )
         except AllFreeModelsExhaustedError:
             llm_out = None
 
         if llm_out is None:
+            fb_brief = _synthesize_direct_brief(state["user_message"], "")
+            await _emit_brief_once(fb_brief)
             fb_text = await _deterministic_supervisor_fallback(state["user_message"], ctx)
             return {
                 **_export_ctx_to_state_patch(ctx, prev_steps),
                 "supervisor_messages": messages,
                 "pending_approval": None,
                 "final_answer": fb_text,
+                "turn_brief": turn_brief,
+                "turn_thinking": "".join(thinking_chunks)[:4000],
                 "streamed_final_answer": False,
                 "degraded": True,
             }
@@ -584,9 +688,13 @@ async def _supervisor_turn_node(state: SupervisorGraphState) -> dict[str, Any]:
         ctx.last_model_slot = slot_id
         ctx.budget.record(turn.prompt_tokens, turn.completion_tokens)
         step_count += 1
+        if turn.reasoning and not thinking_chunks:
+            await _emit_thinking_delta(turn.reasoning)
 
         if not turn.tool_calls:
             final_txt = (turn.content or "").strip()
+            if not turn_brief:
+                await _emit_brief_once(_synthesize_direct_brief(state["user_message"], final_txt))
             if emit is not None:
                 await emit("agent_step", {"agent": "OmniSupervisor", "label": "总控智能体", "phase": "end", "summary": "总控智能体完成汇总"})
             return {
@@ -596,9 +704,19 @@ async def _supervisor_turn_node(state: SupervisorGraphState) -> dict[str, Any]:
                 "supervisor_step_count": step_count,
                 "pending_approval": None,
                 "final_answer": final_txt,
+                "turn_brief": turn_brief,
+                "turn_thinking": "".join(thinking_chunks)[:4000],
                 "streamed_final_answer": bool(turn.streamed),
                 "degraded": False,
             }
+
+        # 本轮触发工具/子智能体调用：先确保开场摘要已展示在思考链路之上
+        if not turn_brief:
+            pre_text = " ".join((turn.content or "").split()).strip()
+            if 8 <= len(pre_text) <= 220:
+                await _emit_brief_once(pre_text)
+            else:
+                await _emit_brief_once(_synthesize_tool_brief(state["user_message"], turn.tool_calls))
 
         # 先把本轮 assistant tool_calls 消息写入序列
         messages.append(
@@ -666,6 +784,8 @@ async def _supervisor_turn_node(state: SupervisorGraphState) -> dict[str, Any]:
                     "supervisor_step_count": step_count,
                     "pending_approval": pause_sig.pending_payload,
                     "final_answer": "",
+                    "turn_brief": turn_brief,
+                    "turn_thinking": "".join(thinking_chunks)[:4000],
                     "streamed_final_answer": False,
                     "degraded": False,
                 }
@@ -714,6 +834,8 @@ async def _supervisor_turn_node(state: SupervisorGraphState) -> dict[str, Any]:
         "supervisor_step_count": step_count,
         "pending_approval": None,
         "final_answer": final_txt,
+        "turn_brief": turn_brief,
+        "turn_thinking": "".join(thinking_chunks)[:4000],
         "streamed_final_answer": wrap_streamed,
         "degraded": False,
     }
@@ -806,9 +928,55 @@ def _hist_key(role_mode: str, view_epoch: int, thread_id: str) -> str:
 async def _load_thread_history(role_mode: str, view_epoch: int, thread_id: str) -> list[dict[str, str]]:
     key = _hist_key(role_mode, view_epoch, thread_id)
     cached = await cache_client.get_json(key)
-    if isinstance(cached, list):
+    if isinstance(cached, list) and cached:
         return [m for m in cached if isinstance(m, dict) and "role" in m and "content" in m][-10:]
-    return list(_MEM_THREAD_HIST.get(key, [])[-10:])
+    mem = _MEM_THREAD_HIST.get(key)
+    if mem:
+        return list(mem[-10:])
+
+    # Redis 过期、重启或页面刷新后，从 PostgreSQL agent_runs 自动回补同视角历史上下文
+    try:
+        pool = await get_db_pool()
+        async with pool.acquire() as conn:
+            rows = await conn.fetch(
+                """
+                SELECT user_message, final_answer
+                FROM agent_runs
+                WHERE thread_id = $1
+                  AND role_mode = $2
+                  AND status = 'completed'
+                  AND final_answer <> ''
+                ORDER BY created_at DESC
+                LIMIT 6
+                """,
+                thread_id,
+                role_mode,
+            )
+        rebuilt: list[dict[str, str]] = []
+        for r in reversed(rows):
+            u = str(r["user_message"] or "").strip()
+            a = str(r["final_answer"] or "").strip()
+            if u:
+                rebuilt.append({"role": "user", "content": u[:800]})
+            if a:
+                rebuilt.append({"role": "assistant", "content": a[:1500]})
+        trimmed = rebuilt[-10:]
+        if trimmed:
+            _MEM_THREAD_HIST[key] = trimmed
+            await cache_client.set_json(key, trimmed, ttl_seconds=_SESSION_TTL)
+        return trimmed
+    except Exception:
+        return []
+
+
+async def clear_thread_history_cache(role_mode: str, view_epoch: int, thread_id: str) -> None:
+    """删除历史会话时同步清理该线程在进程内存与 Redis 中的短期上下文缓存。"""
+    prefix = f"hirejudge:agent:hist:{role_mode}:"
+    suffix = f":{thread_id}"
+    for k in list(_MEM_THREAD_HIST.keys()):
+        if k.startswith(prefix) and k.endswith(suffix):
+            _MEM_THREAD_HIST.pop(k, None)
+    await cache_client.delete(_hist_key(role_mode, view_epoch, thread_id))
 
 
 async def _append_thread_history(
@@ -956,6 +1124,8 @@ async def stream_supervisor_run(
             "last_model_slot": None,
             "pending_approval": None,
             "final_answer": "",
+            "turn_brief": "",
+            "turn_thinking": "",
             "streamed_final_answer": False,
             "degraded": False,
         }
@@ -1016,7 +1186,18 @@ async def stream_supervisor_run(
 
     # 判断是否在 approval_gate 挂起等待人工审批
     is_paused = bool(final_state_holder.get("pending_approval"))
-    steps_list = final_state_holder.get("steps") or []
+    steps_list = list(final_state_holder.get("steps") or [])
+    turn_brief_val = str(final_state_holder.get("turn_brief") or "").strip()
+    turn_thinking_val = str(final_state_holder.get("turn_thinking") or "").strip()
+    persisted_steps = list(steps_list)
+    if turn_brief_val or turn_thinking_val:
+        persisted_steps.append(
+            {
+                "kind": "meta",
+                "brief": turn_brief_val[:300],
+                "thinking": turn_thinking_val[:4000],
+            }
+        )
     taint_dict = final_state_holder.get("taint_flags") or {}
     used_toks = int(final_state_holder.get("used_tokens") or 0)
 
@@ -1030,7 +1211,7 @@ async def stream_supervisor_run(
                 WHERE id = $1
                 """,
                 run_id,
-                json.dumps(steps_list, ensure_ascii=False),
+                json.dumps(persisted_steps, ensure_ascii=False),
                 json.dumps(taint_dict, ensure_ascii=False),
                 used_toks,
             )
@@ -1065,6 +1246,7 @@ async def stream_supervisor_run(
     if valid_citations:
         yield _sse("citations", {"items": valid_citations})
 
+    should_generate_title = False
     async with pool.acquire() as conn:
         await conn.execute(
             """
@@ -1078,10 +1260,14 @@ async def stream_supervisor_run(
             """,
             run_id,
             clean_ans,
-            json.dumps(steps_list, ensure_ascii=False),
+            json.dumps(persisted_steps, ensure_ascii=False),
             json.dumps(taint_dict, ensure_ascii=False),
             used_toks,
         )
+        if resume_command_payload is None:
+            titles_map = await load_thread_titles(conn, role_mode)
+            if tid not in titles_map:
+                should_generate_title = True
 
     await _append_thread_history(
         role_mode,
@@ -1089,6 +1275,26 @@ async def stream_supervisor_run(
         tid,
         user_message if resume_command_payload is None else "[人工审批恢复执行]",
         clean_ans,
+    )
+
+    # 在发送 done 之前先异步启动轻量模型标题生成任务（不阻塞正文完成，同时在 done 后推送 title 帧）
+    async def _bg_generate_and_save_title() -> str | None:
+        try:
+            raw_title = await generate_thread_title_llm(user_message, clean_ans)
+            if not raw_title:
+                return None
+            clean_t = sanitize_thread_title(raw_title, fallback=user_message[:24])
+            async with pool.acquire() as tconn:
+                written, final_t = await save_thread_title(
+                    tconn, role_mode, tid, clean_t, manual=False
+                )
+            return final_t if written else None
+        except Exception as exc:
+            logger.debug("Background title task failed for %s: %s", tid, exc)
+            return None
+
+    title_task: asyncio.Task[str | None] | None = (
+        asyncio.create_task(_bg_generate_and_save_title()) if should_generate_title else None
     )
 
     yield _sse(
@@ -1105,3 +1311,14 @@ async def stream_supervisor_run(
             "latencyMs": round((time.perf_counter() - t0) * 1000.0, 1),
         },
     )
+
+    # done 已送达前端（输入框即时解锁），顺带等待最多 6.5s 将异步生成的标题平滑推送给前端
+    if title_task is not None:
+        try:
+            gen_title = await asyncio.wait_for(asyncio.shield(title_task), timeout=6.5)
+            if gen_title:
+                yield _sse("title", {"threadId": tid, "title": gen_title})
+        except asyncio.TimeoutError:
+            pass
+        except Exception:
+            pass

@@ -136,23 +136,29 @@ async def list_jobs() -> list[JobProfile]:
             "SELECT * FROM jobs WHERE status != 'archived' ORDER BY updated_at DESC"
         )
         if not rows:
-            for item in _DEFAULT_JOBS:
-                await conn.execute(
-                    """
-                    INSERT INTO jobs (title, department, description, structured_criteria, hard_filters, scoring_weights, redline_keywords)
-                    VALUES ($1, $2, $3, $4::jsonb, $5::jsonb, $6::jsonb, $7::jsonb)
-                    """,
-                    item["title"],
-                    item["department"],
-                    item["description"],
-                    json.dumps(item["structured_criteria"], ensure_ascii=False),
-                    json.dumps(item["hard_filters"], ensure_ascii=False),
-                    json.dumps(item["scoring_weights"], ensure_ascii=False),
-                    json.dumps(item["redline_keywords"], ensure_ascii=False),
+            async with conn.transaction():
+                await conn.execute("SELECT pg_advisory_xact_lock(948271)")
+                rows = await conn.fetch(
+                    "SELECT * FROM jobs WHERE status != 'archived' ORDER BY updated_at DESC"
                 )
-            rows = await conn.fetch(
-                "SELECT * FROM jobs WHERE status != 'archived' ORDER BY updated_at ASC"
-            )
+                if not rows:
+                    for item in _DEFAULT_JOBS:
+                        await conn.execute(
+                            """
+                            INSERT INTO jobs (title, department, description, structured_criteria, hard_filters, scoring_weights, redline_keywords)
+                            VALUES ($1, $2, $3, $4::jsonb, $5::jsonb, $6::jsonb, $7::jsonb)
+                            """,
+                            item["title"],
+                            item["department"],
+                            item["description"],
+                            json.dumps(item["structured_criteria"], ensure_ascii=False),
+                            json.dumps(item["hard_filters"], ensure_ascii=False),
+                            json.dumps(item["scoring_weights"], ensure_ascii=False),
+                            json.dumps(item["redline_keywords"], ensure_ascii=False),
+                        )
+                    rows = await conn.fetch(
+                        "SELECT * FROM jobs WHERE status != 'archived' ORDER BY updated_at ASC"
+                    )
     return [_row_to_job_profile(dict(r)) for r in rows]
 
 

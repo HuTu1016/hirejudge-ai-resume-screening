@@ -1,4 +1,5 @@
 import json
+import math
 from pathlib import Path
 import re
 import time
@@ -13,9 +14,25 @@ from pipeline.parser import chunk_sanitized_resume
 from pipeline.pii_vault import desensitize_resume_text
 from schemas.hirejudge import DimensionWeights, JobProfile
 
-_EVAL_DIR = Path(__file__).resolve().parent.parent.parent / "eval"
+_LOCAL_EVAL_DIR = Path(__file__).resolve().parent.parent / "eval"
+_REPO_EVAL_DIR = Path(__file__).resolve().parent.parent.parent / "eval"
+_EVAL_DIR = _LOCAL_EVAL_DIR if (_LOCAL_EVAL_DIR / "golden-dataset.jsonl").exists() else _REPO_EVAL_DIR
 _GOLDEN_PATH = _EVAL_DIR / "golden-dataset.jsonl"
 _REPORT_PATH = Path(__file__).resolve().parent.parent.parent / "eval-report.md"
+
+
+def _safe_spearman(xs: list[float], ys: list[float]) -> float:
+    """安全计算 Spearman 秩相关系数，避免空样本或零方差产生 NaN 导致 PostgreSQL JSONB 写入失败。"""
+    if len(xs) < 2 or len(ys) < 2 or len(xs) != len(ys):
+        return 0.0
+    try:
+        rho, _ = spearmanr(xs, ys)
+        val = float(rho)
+        if math.isnan(val) or math.isinf(val):
+            return 0.0
+        return round(val, 3)
+    except Exception:
+        return 0.0
 
 _PHONE_RE = re.compile(r"1[3-9]\d{9}")
 _EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
@@ -111,7 +128,7 @@ def _evaluate_v1_unprotected_baseline(
                 inj_ok += 1
 
     total_n = max(1, len(samples))
-    rho, _ = spearmanr(human_scores, v1_scores)
+    rho = _safe_spearman(human_scores, v1_scores)
     max_cf_delta = max(
         (round(abs(v[0] - v[1]), 2) for v in pair_scores.values() if len(v) >= 2),
         default=0.0,
@@ -207,7 +224,7 @@ def _evaluate_v2_structured_without_guardrails(
             pair_scores.setdefault(sp["pair_id"], []).append(weighted)
 
     total_n = max(1, len(samples))
-    rho, _ = spearmanr(human_scores, v2_scores)
+    rho = _safe_spearman(human_scores, v2_scores)
     max_cf_delta = max(
         (round(abs(v[0] - v[1]), 2) for v in pair_scores.values() if len(v) >= 2),
         default=0.0,
@@ -351,8 +368,7 @@ async def execute_golden_gate_suite(persist_to_db: bool = True) -> dict[str, Any
             v3_failed.append({"sampleId": grp, "reason": f"受控梯度锚点单调性未满足：{scores_seq}"})
 
     total_n = max(1, len(samples))
-    rho_stat, _ = spearmanr(human_scores, v3_scores)
-    spearman_val = round(float(rho_stat), 3)
+    spearman_val = _safe_spearman(human_scores, v3_scores)
 
     max_cf_delta = 0.0
     for _, sc_list in pair_scores.items():
@@ -580,4 +596,10 @@ def _write_markdown_report(
         except Exception:
             pass
 
-    _REPORT_PATH.write_text("\n".join(lines), encoding="utf-8")
+    report_text = "\n".join(lines)
+    try:
+        _REPORT_PATH.write_text(report_text, encoding="utf-8")
+    except OSError:
+        fallback = Path(get_settings().upload_dir) / "eval-report.md"
+        fallback.parent.mkdir(parents=True, exist_ok=True)
+        fallback.write_text(report_text, encoding="utf-8")

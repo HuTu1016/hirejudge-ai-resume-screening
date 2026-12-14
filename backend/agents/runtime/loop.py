@@ -178,6 +178,7 @@ async def _record_and_emit_result(
             {
                 "agent": agent_name,
                 "tool": tool_name,
+                "argsPreview": args_prev,
                 "ok": res.ok,
                 "summary": res.summary,
                 "latencyMs": ms,

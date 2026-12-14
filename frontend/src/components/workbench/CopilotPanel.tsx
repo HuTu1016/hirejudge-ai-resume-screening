@@ -1,28 +1,50 @@
 import * as React from 'react'
 import {
+  AlertCircle,
   ArrowUp,
+  ArrowUpRight,
   BookOpen,
+  Bot,
+  Brain,
   Check,
   CheckCircle2,
   ChevronRight,
+  Code2,
   Columns2,
+  Copy,
   Download,
+  ExternalLink,
+  Eye,
   FileSpreadsheet,
+  FileText,
+  FileUp,
+  Folder,
   Globe,
+  Hand,
+  Laptop,
   Paperclip,
   Plus,
   RotateCcw,
   ShieldAlert,
+  ShieldCheck,
   Square,
+  Terminal,
   X,
+  Zap,
 } from 'lucide-react'
 import {
+  deleteAgentThread,
+  fetchAgentThreadDetail,
+  fetchAgentThreads,
   fetchCandidateDetail,
+  renameAgentThread,
   resumeAgentRunStream,
   streamAgentChat,
+  togglePinAgentThread,
   undoAgentAction,
   uploadAgentFile,
 } from '@/api/hirejudge'
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { useWorkbenchStore } from '@/stores/workbench-store'
 import { cn } from '@/lib/utils'
 import type {
@@ -33,6 +55,36 @@ import type {
   CopilotCitationItem,
   JobProfile,
 } from '@/types/hirejudge'
+
+/** 将总耗时换算为易读中文时长（ms / 秒 / 分秒 / 小时分）。 */
+function formatDuration(ms?: number): string | null {
+  if (ms === undefined || ms === null || !Number.isFinite(ms) || ms <= 0) return null
+  if (ms < 1000) return `${Math.max(1, Math.round(ms))}ms`
+  if (ms < 60_000) return `${(ms / 1000).toFixed(1)} 秒`
+  if (ms < 3_600_000) {
+    const mins = Math.floor(ms / 60_000)
+    const secs = Math.round((ms % 60_000) / 1000)
+    return secs > 0 ? `${mins} 分 ${secs} 秒` : `${mins} 分`
+  }
+  const hours = Math.floor(ms / 3_600_000)
+  const mins = Math.round((ms % 3_600_000) / 60_000)
+  return mins > 0 ? `${hours} 小时 ${mins} 分` : `${hours} 小时`
+}
+
+/** 图3：将单步思考/工具耗时换算为紧凑易读单位（ms / s / m / h）。 */
+function formatStepLatency(ms?: number): string | null {
+  if (ms === undefined || ms === null || !Number.isFinite(ms) || ms < 0) return null
+  if (ms < 1000) return `${Math.round(ms)}ms`
+  if (ms < 60_000) return `${(ms / 1000).toFixed(1)}s`
+  if (ms < 3_600_000) {
+    const mins = Math.floor(ms / 60_000)
+    const secs = Math.round((ms % 60_000) / 1000)
+    return secs > 0 ? `${mins}m ${secs}s` : `${mins}m`
+  }
+  const hours = Math.floor(ms / 3_600_000)
+  const mins = Math.round((ms % 3_600_000) / 60_000)
+  return mins > 0 ? `${hours}h ${mins}m` : `${hours}h`
+}
 
 function renderInlineTokens(
   text: string,
@@ -49,7 +101,7 @@ function renderInlineTokens(
           key={idx}
           href={part}
           download
-          className="mx-1 inline-flex items-center gap-1 rounded-md border border-border-subtle bg-elevated-muted px-2 py-0.5 text-[11px] font-medium text-accent hover:underline"
+          className="mx-1 inline-flex items-center gap-1 rounded-md border border-[#e2e4e8] bg-[#f7f8fa] px-2 py-0.5 text-[12px] font-medium text-[#1d4ed8] hover:bg-[#ebf3fe] hover:underline"
         >
           <Download size={12} aria-hidden />
           下载导出文件
@@ -58,7 +110,7 @@ function renderInlineTokens(
     }
     if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
       return (
-        <strong key={idx} className="font-semibold text-ink-primary">
+        <strong key={idx} className="font-semibold text-[#18181b]">
           {part.slice(2, -2)}
         </strong>
       )
@@ -67,7 +119,7 @@ function renderInlineTokens(
       return (
         <code
           key={idx}
-          className="rounded-md bg-elevated-muted px-1.5 py-0.5 font-mono text-[11px] text-ink-primary"
+          className="rounded-[5px] bg-[#f1f3f5] px-1.5 py-0.5 font-mono text-[12.5px] text-[#18181b]"
         >
           {part.slice(1, -1)}
         </code>
@@ -84,7 +136,7 @@ function renderInlineTokens(
             type="button"
             onClick={() => onClickCitation(hit)}
             title={`${hit.candidateCode} · ${hit.section}：${hit.quote}`}
-            className="mx-0.5 inline-flex items-center rounded-full border border-calibrated-border bg-accent-soft px-1.5 py-0 font-mono text-[10px] font-semibold text-accent transition-colors hover:bg-accent hover:text-ink-on-accent"
+            className="mx-0.5 inline-flex items-center rounded-md border border-[#dbeafe] bg-[#eff6ff] px-1.5 py-0 font-mono text-[11px] font-semibold text-[#1d4ed8] transition-colors hover:bg-[#1d4ed8] hover:text-white"
           >
             {tag}
           </button>
@@ -93,6 +145,173 @@ function renderInlineTokens(
     }
     return <React.Fragment key={idx}>{part}</React.Fragment>
   })
+}
+
+function CodeArtifactBlock({
+  lang,
+  code,
+  closed,
+  citations,
+  onClickCitation,
+}: {
+  lang: string
+  code: string
+  closed: boolean
+  citations: CopilotCitationItem[]
+  onClickCitation: (citation: CopilotCitationItem) => void
+}) {
+  const normLang = lang.toLowerCase().trim()
+  const isHtmlPreviewable =
+    normLang === 'html' ||
+    normLang === 'htm' ||
+    normLang === 'svg' ||
+    (!normLang && /<!doctype\s+html|<html[\s>]/i.test(code))
+  const isDocPreviewable = normLang === 'markdown' || normLang === 'md'
+  const canPreview = isHtmlPreviewable || isDocPreviewable
+
+  const [mode, setMode] = React.useState<'preview' | 'code'>(() =>
+    canPreview && closed ? 'preview' : 'code'
+  )
+  const [copied, setCopied] = React.useState(false)
+  const prevClosedRef = React.useRef(closed)
+
+  React.useEffect(() => {
+    if (!prevClosedRef.current && closed && canPreview) {
+      setMode('preview')
+    }
+    prevClosedRef.current = closed
+  }, [closed, canPreview])
+
+  const previewHtmlDoc = React.useMemo(() => {
+    if (!isHtmlPreviewable) return ''
+    if (normLang === 'svg') {
+      return `<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><style>body{margin:0;padding:16px;display:grid;place-items:center;background:#fff;font-family:system-ui,sans-serif;}</style></head><body>${code}</body></html>`
+    }
+    return code
+  }, [code, isHtmlPreviewable, normLang])
+
+  const handleCopy = () => {
+    void navigator.clipboard?.writeText(code).then(() => {
+      setCopied(true)
+      window.setTimeout(() => setCopied(false), 1600)
+    })
+  }
+
+  const handleDownload = () => {
+    const ext = isHtmlPreviewable ? (normLang === 'svg' ? 'svg' : 'html') : isDocPreviewable ? 'md' : normLang || 'txt'
+    const mime = isHtmlPreviewable
+      ? normLang === 'svg'
+        ? 'image/svg+xml;charset=utf-8'
+        : 'text/html;charset=utf-8'
+      : 'text/plain;charset=utf-8'
+    const blob = new Blob([code], { type: mime })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `hirejudge-preview.${ext}`
+    a.click()
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+  }
+
+  const handleOpenNewTab = () => {
+    if (!isHtmlPreviewable) return
+    const blob = new Blob([previewHtmlDoc], { type: 'text/html;charset=utf-8' })
+    const url = URL.createObjectURL(blob)
+    window.open(url, '_blank', 'noopener,noreferrer')
+    window.setTimeout(() => URL.revokeObjectURL(url), 60_000)
+  }
+
+  const label = isHtmlPreviewable
+    ? normLang === 'svg'
+      ? 'SVG 图形'
+      : 'HTML 页面'
+    : isDocPreviewable
+      ? 'Markdown 文档'
+      : normLang || '代码'
+
+  return (
+    <div className="code-artifact-card my-3">
+      <div className="code-artifact-head">
+        <div className="code-artifact-lang">
+          {isHtmlPreviewable ? (
+            <Eye size={13} aria-hidden />
+          ) : isDocPreviewable ? (
+            <FileText size={13} aria-hidden />
+          ) : (
+            <Code2 size={13} aria-hidden />
+          )}
+          <span>{label}</span>
+          {!closed && <span className="text-[11px] text-[#71717a]">生成中…</span>}
+        </div>
+        <div className="code-artifact-actions">
+          {canPreview && (
+            <div className="code-artifact-tabs" role="tablist" aria-label="视图切换">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={mode === 'preview'}
+                className={mode === 'preview' ? 'code-tab is-active' : 'code-tab'}
+                onClick={() => setMode('preview')}
+              >
+                <Eye size={12} aria-hidden />
+                <span>{isHtmlPreviewable ? '实时预览' : '排版预览'}</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={mode === 'code'}
+                className={mode === 'code' ? 'code-tab is-active' : 'code-tab'}
+                onClick={() => setMode('code')}
+              >
+                <Code2 size={12} aria-hidden />
+                <span>源码</span>
+              </button>
+            </div>
+          )}
+          {isHtmlPreviewable && (
+            <button
+              type="button"
+              className="code-action-btn"
+              title="在新标签页全屏预览"
+              onClick={handleOpenNewTab}
+            >
+              <ExternalLink size={12} aria-hidden />
+              <span>全屏</span>
+            </button>
+          )}
+          {canPreview && (
+            <button type="button" className="code-action-btn" title="下载到本地" onClick={handleDownload}>
+              <Download size={12} aria-hidden />
+              <span>下载</span>
+            </button>
+          )}
+          <button type="button" className="code-action-btn" onClick={handleCopy}>
+            {copied ? <Check size={12} aria-hidden /> : <Copy size={12} aria-hidden />}
+            <span>{copied ? '已复制' : '复制'}</span>
+          </button>
+        </div>
+      </div>
+
+      {mode === 'preview' && isHtmlPreviewable ? (
+        <div className="code-preview-frame-wrap">
+          <iframe
+            title="HTML 安全沙盒预览"
+            sandbox="allow-scripts"
+            srcDoc={previewHtmlDoc}
+            className="code-preview-iframe"
+          />
+        </div>
+      ) : mode === 'preview' && isDocPreviewable ? (
+        <div className="code-preview-doc">
+          <CopilotMarkdown content={code} citations={citations} onClickCitation={onClickCitation} />
+        </div>
+      ) : (
+        <pre className="code-artifact-pre">
+          <code>{code}</code>
+        </pre>
+      )}
+    </div>
+  )
 }
 
 function CopilotMarkdown({
@@ -117,6 +336,37 @@ function CopilotMarkdown({
       continue
     }
 
+    // 围栏代码块（支持 HTML/SVG/Markdown 实时沙盒预览与复制下载）
+    const fenceMatch = /^(`{3,}|~{3,})\s*([a-zA-Z0-9_+-]*)\s*$/.exec(trimmed)
+    if (fenceMatch) {
+      const fenceMark = fenceMatch[1]
+      const lang = fenceMatch[2] || ''
+      const startIdx = i
+      i += 1
+      const codeLines: string[] = []
+      let closed = false
+      while (i < lines.length) {
+        if (lines[i].trim().startsWith(fenceMark) && lines[i].trim().length >= fenceMark.length) {
+          closed = true
+          i += 1
+          break
+        }
+        codeLines.push(lines[i])
+        i += 1
+      }
+      blocks.push(
+        <CodeArtifactBlock
+          key={`code-${startIdx}`}
+          lang={lang}
+          code={codeLines.join('\n')}
+          closed={closed}
+          citations={citations}
+          onClickCitation={onClickCitation}
+        />
+      )
+      continue
+    }
+
     if (trimmed.startsWith('|') && i + 1 < lines.length && lines[i + 1].trim().includes('---')) {
       const headerCells = trimmed
         .split('|')
@@ -136,13 +386,13 @@ function CopilotMarkdown({
       blocks.push(
         <div
           key={`tbl-${i}`}
-          className="my-2.5 overflow-x-auto rounded-control border border-border-subtle bg-surface"
+          className="my-3 overflow-x-auto rounded-xl border border-[#e5e7eb] bg-white"
         >
-          <table className="w-full border-collapse text-left text-[11px]">
+          <table className="w-full border-collapse text-left text-[13px]">
             <thead>
-              <tr className="border-b border-border-subtle bg-canvas/80">
+              <tr className="border-b border-[#e5e7eb] bg-[#fafafa]">
                 {headerCells.map((h, ci) => (
-                  <th key={ci} className="whitespace-nowrap px-2.5 py-2 font-semibold text-ink-primary">
+                  <th key={ci} className="whitespace-nowrap px-3 py-2 font-semibold text-[#18181b]">
                     {renderInlineTokens(h, citations, onClickCitation)}
                   </th>
                 ))}
@@ -150,9 +400,9 @@ function CopilotMarkdown({
             </thead>
             <tbody>
               {bodyRows.map((row, ri) => (
-                <tr key={ri} className="border-b border-border-subtle last:border-b-0">
+                <tr key={ri} className="border-b border-[#f0f1f3] last:border-b-0">
                   {row.map((cell, ci) => (
-                    <td key={ci} className="px-2.5 py-2 align-top text-ink-secondary">
+                    <td key={ci} className="px-3 py-2 align-top text-[#3f3f46]">
                       {renderInlineTokens(cell, citations, onClickCitation)}
                     </td>
                   ))}
@@ -168,7 +418,7 @@ function CopilotMarkdown({
     const hMatch = /^(#{1,4})\s+(.+)$/.exec(trimmed)
     if (hMatch) {
       blocks.push(
-        <h4 key={`h-${i}`} className="mb-1 mt-3 text-[13px] font-semibold text-ink-primary first:mt-0">
+        <h4 key={`h-${i}`} className="mb-1.5 mt-4 text-[15px] font-semibold text-[#18181b] first:mt-0">
           {renderInlineTokens(hMatch[2], citations, onClickCitation)}
         </h4>
       )
@@ -180,7 +430,7 @@ function CopilotMarkdown({
       blocks.push(
         <blockquote
           key={`bq-${i}`}
-          className="my-2 border-l-2 border-accent pl-3 text-[11px] text-ink-secondary"
+          className="my-2.5 border-l-2 border-[#d4d4d8] pl-3.5 text-[13.5px] leading-relaxed text-[#52525b]"
         >
           {renderInlineTokens(trimmed.replace(/^>\s*/, ''), citations, onClickCitation)}
         </blockquote>
@@ -204,7 +454,7 @@ function CopilotMarkdown({
         <ListTag
           key={`list-${i}`}
           className={cn(
-            'my-2 space-y-1 pl-4 text-xs leading-relaxed text-ink-secondary',
+            'my-2.5 space-y-1.5 pl-5 text-[14.5px] leading-[1.72] text-[#1f2328]',
             ordered ? 'list-decimal' : 'list-disc'
           )}
         >
@@ -217,7 +467,7 @@ function CopilotMarkdown({
     }
 
     blocks.push(
-      <p key={`p-${i}`} className="my-1.5 text-xs leading-relaxed text-ink-secondary first:mt-0">
+      <p key={`p-${i}`} className="my-2 text-[14.5px] leading-[1.72] text-[#1f2328] first:mt-0">
         {renderInlineTokens(trimmed, citations, onClickCitation)}
       </p>
     )
@@ -232,6 +482,7 @@ interface TraceEntry {
   agent: string
   name: string
   summary: string
+  argsPreview?: string
   ok?: boolean
   latencyMs?: number
 }
@@ -239,11 +490,14 @@ interface TraceEntry {
 interface ApprovalStateItem extends AgentApprovalRequest {
   resolved?: 'approved' | 'rejected' | 'edited'
   resolving?: boolean
+  expiredHint?: string
 }
 
 interface Turn {
   question: string
   attachedFiles: AgentUploadedFile[]
+  brief?: string
+  thinking?: string
   content: string
   jobId: string | null
   plan: AgentPlanItem[]
@@ -251,6 +505,8 @@ interface Turn {
   approvals: ApprovalStateItem[]
   executed: AgentActionExecuted[]
   citations: CopilotCitationItem[]
+  startedAt: number
+  durationMs?: number
   status?: string
   error?: string
 }
@@ -259,8 +515,29 @@ interface Thread {
   id: string
   title: string
   backendThreadId: string | null
+  loaded?: boolean
+  pinned?: boolean
   context?: { jobId: string | null; candidateId: string | null; candidateCode: string | null }
   turns: Turn[]
+}
+
+const SESSION_THREAD_KEY = 'hirejudge:active_thread_id'
+
+function saveActiveThreadPointer(threadId: string | null) {
+  try {
+    if (threadId) window.sessionStorage.setItem(SESSION_THREAD_KEY, threadId)
+    else window.sessionStorage.removeItem(SESSION_THREAD_KEY)
+  } catch {
+    // 忽略无痕模式存储限制
+  }
+}
+
+function readActiveThreadPointer(): string | null {
+  try {
+    return window.sessionStorage.getItem(SESSION_THREAD_KEY)
+  } catch {
+    return null
+  }
 }
 
 interface CopilotProps {
@@ -268,17 +545,29 @@ interface CopilotProps {
   jobs: JobProfile[]
   activeCandidateCode: string | null
   newChat: number
-  requestedThread: { id: string } | null
-  onThreads: (threads: (Pick<Thread, 'id' | 'title'> & { streaming?: boolean })[], active: string | null) => void
+  requestedThread: { id: string; seq?: number } | null
+  deleteThreadRequest?: { id: string; seq: number } | null
+  pinThreadRequest?: { id: string; pinned: boolean; seq: number } | null
+  renameThreadRequest?: { id: string; title: string; seq: number } | null
+  onThreads: (
+    threads: (Pick<Thread, 'id' | 'title'> & { streaming?: boolean; pinned?: boolean })[],
+    active: string | null
+  ) => void
   onUpload: (files: File[], jobId: string | null) => void
   onOfferAction: () => void
   onDataMutated?: () => void
+  executionMode?: 'review' | 'turbo'
+  turboRemainingMin?: number | null
+  switchingMode?: boolean
+  onSelectExecutionMode?: (mode: 'review' | 'turbo') => void
+  onRequestAdminLogin?: () => void
+  onSelectJob?: (jobId: string) => void
 }
 
 const RISK_BADGE_MAP: Record<string, { text: string; cls: string }> = {
-  write_internal: { text: '内部可补偿写操作', cls: 'bg-blue-500/10 text-blue-700 border-blue-200' },
-  write_external: { text: '对外发送操作', cls: 'bg-amber-500/10 text-amber-700 border-amber-200' },
-  privileged: { text: '特权合规敏感操作', cls: 'bg-rose-500/10 text-rose-700 border-rose-200' },
+  write_internal: { text: '内部可补偿写操作', cls: 'bg-[#eff6ff] text-[#1d4ed8] border-[#bfdbfe]' },
+  write_external: { text: '对外发送操作', cls: 'bg-[#fffbeb] text-[#b45309] border-[#fde68a]' },
+  privileged: { text: '特权合规敏感操作', cls: 'bg-[#fef2f2] text-[#b91c1c] border-[#fecaca]' },
 }
 
 function ApprovalCardView({
@@ -302,7 +591,7 @@ function ApprovalCardView({
 
   const riskMeta = RISK_BADGE_MAP[item.risk] ?? {
     text: item.risk,
-    cls: 'bg-elevated-muted text-ink-secondary border-border-subtle',
+    cls: 'bg-[#f4f4f5] text-[#3f3f46] border-[#e4e4e7]',
   }
 
   const commitEdit = () => {
@@ -323,128 +612,178 @@ function ApprovalCardView({
 
   return (
     <section
-      className="my-2.5 rounded-lg border border-border-subtle bg-surface p-3.5 text-xs shadow-sm"
+      className="my-3 overflow-hidden rounded-xl border border-[#dcdde2] bg-white text-[13px]"
       aria-label={`待审批操作：${item.label}`}
     >
-      <div className="flex flex-wrap items-center justify-between gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#ebebee] bg-[#fafafa] px-3.5 py-2.5">
         <div className="flex items-center gap-2">
-          <ShieldAlert size={15} className="text-amber-600" aria-hidden />
-          <strong className="text-[13px] font-semibold text-ink-primary">{item.label}</strong>
+          <ShieldAlert size={15} className="text-[#b45309]" aria-hidden />
+          <strong className="font-semibold text-[#18181b]">{item.label}</strong>
         </div>
-        <span className={cn('rounded-full border px-2 py-0.5 text-[10px] font-medium', riskMeta.cls)}>
+        <span className={cn('rounded-full border px-2 py-0.5 text-[11px] font-medium', riskMeta.cls)}>
           {riskMeta.text}
         </span>
       </div>
 
-      {item.reasonHint && (
-        <p className="mt-1.5 text-[11px] text-ink-tertiary">{item.reasonHint}</p>
-      )}
-
-      <dl className="mt-2.5 grid grid-cols-1 gap-1.5 rounded-md bg-canvas/70 p-2.5 sm:grid-cols-2">
-        {Object.entries(item.preview || {}).map(([k, v]) => (
-          <div key={k} className="min-w-0">
-            <dt className="text-[10px] text-ink-tertiary">{k}</dt>
-            <dd className="truncate font-medium text-ink-primary">{String(v ?? '-')}</dd>
-          </div>
-        ))}
-      </dl>
-
-      {editing && item.editableFields.length > 0 && !item.resolved && (
-        <div className="mt-2.5 grid gap-2 rounded-md border border-border-subtle p-2.5">
-          {item.editableFields.map((field) => (
-            <label key={field} className="grid gap-1 text-[11px] text-ink-secondary">
-              <span>修改 {field}</span>
-              <input
-                type="text"
-                aria-invalid="false"
-                value={draftArgs[field] ?? ''}
-                onChange={(e) => setDraftArgs((prev) => ({ ...prev, [field]: e.target.value }))}
-                className="apple-input rounded border border-border-subtle px-2 py-1 text-xs text-ink-primary"
-              />
-            </label>
-          ))}
-        </div>
-      )}
-
-      <div className="mt-3 flex flex-wrap items-center gap-2">
-        {item.resolved ? (
-          <span className="inline-flex items-center gap-1 text-[11px] font-medium text-ink-secondary">
-            <CheckCircle2 size={13} className="text-emerald-600" aria-hidden />
-            {item.resolved === 'rejected'
-              ? '已人工拒绝执行'
-              : item.resolved === 'edited'
-                ? '已修改参数并批准执行'
-                : '已批准执行'}
-          </span>
-        ) : (
-          <>
-            {!editing ? (
-              <button
-                type="button"
-                disabled={disabled || item.resolving}
-                onClick={() => onDecide('approve')}
-                className="rounded-md bg-[#1558a7] px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50"
-              >
-                {item.resolving ? '正在恢复执行…' : '批准执行'}
-              </button>
-            ) : (
-              <button
-                type="button"
-                disabled={disabled || item.resolving}
-                onClick={commitEdit}
-                className="rounded-md bg-[#1558a7] px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50"
-              >
-                {item.resolving ? '正在提交…' : '保存修改并批准'}
-              </button>
-            )}
-
-            {item.editableFields.length > 0 && (
-              <button
-                type="button"
-                disabled={disabled || item.resolving}
-                onClick={() => setEditing((v) => !v)}
-                className="rounded-md border border-border-subtle px-2.5 py-1.5 text-xs text-ink-primary hover:bg-elevated-muted disabled:opacity-50"
-              >
-                {editing ? '取消修改' : '修改参数'}
-              </button>
-            )}
-
-            <button
-              type="button"
-              disabled={disabled || item.resolving}
-              onClick={() => onDecide('reject')}
-              className="rounded-md border border-border-subtle px-2.5 py-1.5 text-xs text-danger-fg hover:bg-rose-50 disabled:opacity-50"
-            >
-              拒绝
-            </button>
-          </>
+      <div className="p-3.5">
+        {item.reasonHint && (
+          <p className="mb-2.5 text-[12px] text-[#5c616b]">{item.reasonHint}</p>
         )}
+
+        <dl className="grid grid-cols-1 gap-2 rounded-lg border border-[#ebebee] bg-[#f8f9fa] p-2.5 sm:grid-cols-2">
+          {Object.entries(item.preview || {}).map(([k, v]) => (
+            <div key={k} className="min-w-0">
+              <dt className="text-[11px] text-[#5c616b]">{k}</dt>
+              <dd className="truncate font-medium text-[#18181b]">{String(v ?? '-')}</dd>
+            </div>
+          ))}
+        </dl>
+
+        {editing && item.editableFields.length > 0 && !item.resolved && (
+          <div className="mt-2.5 grid gap-2 rounded-lg border border-[#e4e4e7] p-2.5">
+            {item.editableFields.map((field) => (
+              <label key={field} className="grid gap-1 text-[12px] text-[#3f3f46]">
+                <span>修改 {field}</span>
+                <input
+                  type="text"
+                  aria-invalid="false"
+                  value={draftArgs[field] ?? ''}
+                  onChange={(e) => setDraftArgs((prev) => ({ ...prev, [field]: e.target.value }))}
+                  className="rounded-md border border-[#d4d4d8] bg-white px-2.5 py-1.5 text-[12.5px] text-[#18181b]"
+                />
+              </label>
+            ))}
+          </div>
+        )}
+
+        <div className="mt-3 flex flex-wrap items-center gap-2">
+          {item.resolved ? (
+            <span className="inline-flex items-center gap-1.5 text-[12px] font-medium text-[#3f3f46]">
+              <CheckCircle2 size={14} className="text-[#15803d]" aria-hidden />
+              {item.resolved === 'rejected'
+                ? '已人工拒绝执行'
+                : item.resolved === 'edited'
+                  ? '已修改参数并批准执行'
+                  : '已批准执行'}
+            </span>
+          ) : item.expiredHint ? (
+            <span className="inline-flex items-center gap-1.5 text-[12px] text-[#71717a]">
+              {item.expiredHint}
+            </span>
+          ) : (
+            <>
+              {!editing ? (
+                <button
+                  type="button"
+                  disabled={disabled || item.resolving}
+                  onClick={() => onDecide('approve')}
+                  className="rounded-lg bg-[#18181b] px-3 py-1.5 text-[12.5px] font-medium text-white hover:bg-[#27272a] disabled:opacity-50"
+                >
+                  {item.resolving ? '正在恢复执行…' : '批准执行'}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={disabled || item.resolving}
+                  onClick={commitEdit}
+                  className="rounded-lg bg-[#18181b] px-3 py-1.5 text-[12.5px] font-medium text-white hover:bg-[#27272a] disabled:opacity-50"
+                >
+                  {item.resolving ? '正在提交…' : '保存修改并批准'}
+                </button>
+              )}
+
+              {item.editableFields.length > 0 && (
+                <button
+                  type="button"
+                  disabled={disabled || item.resolving}
+                  onClick={() => setEditing((v) => !v)}
+                  className="rounded-lg border border-[#dcdde2] bg-white px-2.5 py-1.5 text-[12.5px] text-[#18181b] hover:bg-[#f7f7f8] disabled:opacity-50"
+                >
+                  {editing ? '取消修改' : '修改参数'}
+                </button>
+              )}
+
+              <button
+                type="button"
+                disabled={disabled || item.resolving}
+                onClick={() => onDecide('reject')}
+                className="rounded-lg border border-[#dcdde2] bg-white px-2.5 py-1.5 text-[12.5px] text-[#b91c1c] hover:bg-[#fef2f2] disabled:opacity-50"
+              >
+                拒绝
+              </button>
+            </>
+          )}
+        </div>
       </div>
     </section>
   )
 }
 
 const starters = [
-  { icon: Columns2, label: '对比岗位的前三位候选人', text: '对比当前岗位评分前三位候选人的核心能力、简历证据和待核实事项。' },
-  { icon: BookOpen, label: '查询公司试用期与职级制度', text: '查一下公司试用期薪资社保制度，以及 P6 到 P7 的定薪范围和内推奖金标准。' },
-  { icon: Globe, label: '联网调研市场薪资行情', text: '联网搜一下 2026 年上海 AI 大模型应用开发工程师的市场薪资范围与核心技能要求。' },
-  { icon: FileSpreadsheet, label: '诊断当前岗位招聘漏斗', text: '分析当前岗位的招聘漏斗卡在哪一步，如果放宽硬门槛预计能捞回多少人？' },
+  {
+    icon: Columns2,
+    label: '对比前三候选人',
+    desc: '横向对比核心能力、简历原文证据与待核实事项',
+    text: '对比当前岗位评分前三位候选人的核心能力、简历证据和待核实事项。',
+  },
+  {
+    icon: BookOpen,
+    label: '查询制度与定薪标准',
+    desc: '查阅试用期社保、P6-P7 定薪范围与内推奖金规范',
+    text: '查一下公司试用期薪资社保制度，以及 P6 到 P7 的定薪范围和内推奖金标准。',
+  },
+  {
+    icon: Globe,
+    label: '调研市场薪资行情',
+    desc: '联网检索 2026 年同类核心岗位的薪酬带与能力要求',
+    text: '联网搜一下 2026 年上海 AI 大模型应用开发工程师的市场薪资范围与核心技能要求。',
+  },
+  {
+    icon: FileSpreadsheet,
+    label: '诊断岗位招聘漏斗',
+    desc: '定位转化瓶颈并推演放宽硬门槛后的可捞回人数',
+    text: '分析当前岗位的招聘漏斗卡在哪一步，如果放宽硬门槛预计能捞回多少人？',
+  },
 ]
 
-/** 通用多智能体工作区（OmniSupervisor + 7 子智能体），支持多步规划、内联审批恢复、一键撤销与通用附件分析。 */
+/** 通用多智能体工作区（Codex 极简工作台布局），支持多步规划、内联审批恢复、一键撤销与通用附件分析。 */
 export function CopilotPanel({
   visible,
   jobs,
   activeCandidateCode,
   newChat,
   requestedThread,
+  deleteThreadRequest,
+  pinThreadRequest,
+  renameThreadRequest,
   onThreads,
   onUpload,
   onDataMutated,
+  executionMode = 'review',
+  turboRemainingMin = null,
+  switchingMode = false,
+  onSelectExecutionMode,
+  onRequestAdminLogin,
+  onSelectJob,
 }: CopilotProps) {
-  const store = useWorkbenchStore()
+  const storeRole = useWorkbenchStore((s) => s.role)
+  const storeViewEpoch = useWorkbenchStore((s) => s.viewEpoch)
+  const storeActiveJobId = useWorkbenchStore((s) => s.activeJobId)
+  const storeActiveCandidateId = useWorkbenchStore((s) => s.activeCandidateId)
+  const storeSelectedCandidateIds = useWorkbenchStore((s) => s.selectedCandidateIds)
+  const storeOverrideDirty = useWorkbenchStore((s) => s.overrideDirty)
+  const storeCopilotPendingPrompt = useWorkbenchStore((s) => s.copilotPendingPrompt)
+  const showToast = useWorkbenchStore((s) => s.showToast)
+  const closeDrawer = useWorkbenchStore((s) => s.closeDrawer)
+  const consumeCopilotPendingPrompt = useWorkbenchStore((s) => s.consumeCopilotPendingPrompt)
+  const openDrawer = useWorkbenchStore((s) => s.openDrawer)
+  const setActiveJobId = useWorkbenchStore((s) => s.setActiveJobId)
+  const setDrawerTab = useWorkbenchStore((s) => s.setDrawerTab)
+  const setActiveEvidenceIndex = useWorkbenchStore((s) => s.setActiveEvidenceIndex)
+  const hr = storeRole === 'hr_admin'
   const [threads, setThreads] = React.useState<Thread[]>([])
   const [active, setActive] = React.useState<string | null>(null)
+  const [loadingThreadId, setLoadingThreadId] = React.useState<string | null>(null)
   const [input, setInput] = React.useState('')
   const [jobScope, setJobScope] = React.useState<string | null>(null)
   const [pendingFiles, setPendingFiles] = React.useState<AgentUploadedFile[]>([])
@@ -452,14 +791,21 @@ export function CopilotPanel({
   const [streamingIds, setStreamingIds] = React.useState<string[]>([])
   const [dragging, setDragging] = React.useState(false)
   const [nowMs, setNowMs] = React.useState(() => Date.now())
+  const [copiedKey, setCopiedKey] = React.useState<string | null>(null)
+  const [permMenuOpen, setPermMenuOpen] = React.useState(false)
 
   const streamsRef = React.useRef<Map<string, AbortController>>(new Map())
   const inputRef = React.useRef<HTMLTextAreaElement>(null)
+  const jobSelectRef = React.useRef<HTMLSelectElement>(null)
   const fileRef = React.useRef<HTMLInputElement>(null)
   const attachRef = React.useRef<HTMLInputElement>(null)
   const end = React.useRef<HTMLDivElement>(null)
   const depth = React.useRef(0)
   const threadSequence = React.useRef(0)
+  const prevNewChatRef = React.useRef(newChat)
+  const lastDeleteSeq = React.useRef(0)
+  const lastPinSeq = React.useRef(0)
+  const lastRenameSeq = React.useRef(0)
 
   const current = threads.find((thread) => thread.id === active)
   const activeIsStreaming = Boolean(active && streamingIds.includes(active))
@@ -468,7 +814,132 @@ export function CopilotPanel({
     ? retainedContext.jobId
     : jobScope === ''
       ? null
-      : jobScope ?? store.activeJobId ?? jobs[0]?.id ?? null
+      : jobScope ?? storeActiveJobId ?? jobs[0]?.id ?? null
+  const activeJobObj = jobs.find((j) => j.id === jobId) ?? null
+
+  const loadPersistedThreadDetail = React.useCallback(
+    async (uiId: string, backendId: string) => {
+      const epoch = storeViewEpoch
+      const role = storeRole
+      setLoadingThreadId(uiId)
+      try {
+        const detail = await fetchAgentThreadDetail(backendId, { roleMode: role, viewEpoch: epoch })
+        if (useWorkbenchStore.getState().viewEpoch !== epoch) return
+        const hydratedTurns: Turn[] = detail.turns.map((t) => ({
+          question: t.question,
+          attachedFiles: [],
+          brief: t.brief || undefined,
+          thinking: t.thinking || undefined,
+          content: t.content,
+          jobId: null,
+          plan: [],
+          trace: t.trace.map((tr) => ({
+            kind: tr.kind,
+            agent: tr.agent,
+            name: tr.name,
+            summary: tr.summary,
+            argsPreview: tr.argsPreview ?? undefined,
+            ok: tr.ok ?? undefined,
+            latencyMs: tr.latencyMs ?? undefined,
+          })),
+          approvals: t.approvals.map((a) => ({
+            actionId: a.actionId,
+            action: a.action,
+            label: a.label,
+            risk: a.risk,
+            args: a.args,
+            preview: a.preview,
+            editableFields: a.editableFields,
+            reasonHint: a.reasonHint,
+            resolved:
+              a.status === 'approved'
+                ? 'approved'
+                : a.status === 'rejected'
+                  ? 'rejected'
+                  : undefined,
+            expiredHint:
+              a.status === 'voided' || a.status === 'expired'
+                ? '该待审批动作已失效或被系统作废。'
+                : a.status === 'pending' && !a.actionable
+                  ? '挂起令牌已随刷新/视角变化失效，请重新发起指令。'
+                  : undefined,
+          })),
+          executed: t.executed.map((ex) => ({
+            ledgerId: ex.ledgerId,
+            action: ex.action,
+            label: ex.label,
+            undoable: ex.undoable,
+            undoUntil: ex.undoUntil,
+            undone: ex.undone,
+            result: ex.result,
+          })),
+          citations: [],
+          startedAt: Date.parse(t.createdAt) || Date.now(),
+          durationMs: t.durationMs ?? undefined,
+        }))
+        setThreads((prev) =>
+          prev.map((th) =>
+            th.id === uiId || th.backendThreadId === backendId
+              ? { ...th, title: detail.title || th.title, loaded: true, turns: hydratedTurns }
+              : th
+          )
+        )
+      } catch (err) {
+        if (useWorkbenchStore.getState().viewEpoch === epoch) {
+          showToast(err instanceof Error ? err.message : '加载历史会话详情失败')
+        }
+      } finally {
+        setLoadingThreadId((cur) => (cur === uiId ? null : cur))
+      }
+    },
+    [storeRole, storeViewEpoch, showToast]
+  )
+
+  // 初始化或切换视角时，从 PostgreSQL 拉取当前视角的历史会话并恢复上次打开的会话
+  React.useEffect(() => {
+    const controller = new AbortController()
+    const epoch = storeViewEpoch
+    const role = storeRole
+    void fetchAgentThreads({ roleMode: role, viewEpoch: epoch, signal: controller.signal }, 30)
+      .then((summaries) => {
+        if (controller.signal.aborted || useWorkbenchStore.getState().viewEpoch !== epoch) return
+        const remoteThreads: Thread[] = summaries.map((s) => ({
+          id: s.threadId,
+          backendThreadId: s.threadId,
+          title: s.title,
+          loaded: false,
+          pinned: Boolean(s.pinned),
+          turns: [],
+        }))
+        setThreads((prev) => {
+          const existingByBackend = new Map(
+            prev.filter((t) => t.backendThreadId).map((t) => [t.backendThreadId!, t])
+          )
+          const mergedRemote = remoteThreads.map((rt) => {
+            const ex = existingByBackend.get(rt.id)
+            return ex ? { ...ex, pinned: rt.pinned } : rt
+          })
+          const remoteIds = new Set(remoteThreads.map((rt) => rt.id))
+          const localOnly = prev.filter((t) => !t.backendThreadId || !remoteIds.has(t.backendThreadId))
+          return [...localOnly, ...mergedRemote]
+        })
+
+        const savedThreadId = readActiveThreadPointer()
+        if (savedThreadId && summaries.some((s) => s.threadId === savedThreadId)) {
+          setActive((prevActive) => {
+            if (prevActive) return prevActive
+            void loadPersistedThreadDetail(savedThreadId, savedThreadId)
+            return savedThreadId
+          })
+        } else if (savedThreadId) {
+          saveActiveThreadPointer(null)
+        }
+      })
+      .catch(() => {
+        // 网络暂时不可达或请求被取消时静默降级
+      })
+    return () => controller.abort()
+  }, [storeRole, storeViewEpoch, loadPersistedThreadDetail])
 
   const addStreamingId = React.useCallback((tid: string) => {
     setStreamingIds((prev) => (prev.includes(tid) ? prev : [...prev, tid]))
@@ -491,9 +962,20 @@ export function CopilotPanel({
     return () => window.clearInterval(t)
   }, [])
 
-  // 新建会话仅切换当前视图，不中断后台并行运行中的其他会话流
+  // 自动适配输入框高度（图6：默认对话框高度加高至 74px，更舒展易输入）
   React.useEffect(() => {
+    const el = inputRef.current
+    if (!el) return
+    el.style.height = 'auto'
+    el.style.height = `${Math.min(220, Math.max(74, el.scrollHeight))}px`
+  }, [input, active])
+
+  // 新建会话仅切换当前视图，不中断后台并行运行中的其他会话流（StrictMode 安全）
+  React.useEffect(() => {
+    if (newChat === prevNewChatRef.current) return
+    prevNewChatRef.current = newChat
     setActive(null)
+    saveActiveThreadPointer(null)
     setInput('')
     setJobScope(null)
     setPendingFiles([])
@@ -501,44 +983,154 @@ export function CopilotPanel({
   }, [newChat])
 
   React.useEffect(() => {
-    if (requestedThread) {
-      setActive(requestedThread.id)
-      setInput('')
-      setJobScope(null)
+    if (!requestedThread) return
+    setActive(requestedThread.id)
+    setInput('')
+    setJobScope(null)
+    const found = threads.find((t) => t.id === requestedThread.id)
+    const targetBackendId = found?.backendThreadId ?? requestedThread.id
+    if (found?.backendThreadId) {
+      saveActiveThreadPointer(found.backendThreadId)
     }
-  }, [requestedThread])
+    if (found && found.loaded === false && targetBackendId) {
+      void loadPersistedThreadDetail(found.id, targetBackendId)
+    }
+  }, [requestedThread, threads, loadPersistedThreadDetail])
+
+  // 响应侧栏删除历史会话请求
+  React.useEffect(() => {
+    if (!deleteThreadRequest || deleteThreadRequest.seq === lastDeleteSeq.current) return
+    lastDeleteSeq.current = deleteThreadRequest.seq
+    const targetId = deleteThreadRequest.id
+    const target = threads.find((t) => t.id === targetId)
+    streamsRef.current.get(targetId)?.abort()
+    streamsRef.current.delete(targetId)
+    removeStreamingId(targetId)
+    setThreads((prev) => prev.filter((t) => t.id !== targetId))
+    if (active === targetId) {
+      setActive(null)
+      saveActiveThreadPointer(null)
+    }
+    if (target?.backendThreadId) {
+      void deleteAgentThread(target.backendThreadId, { roleMode: storeRole, viewEpoch: storeViewEpoch })
+        .then(() => showToast('已删除历史会话'))
+        .catch((err) => showToast(err instanceof Error ? err.message : '删除历史会话失败'))
+    }
+  }, [deleteThreadRequest, threads, active, removeStreamingId, storeRole, storeViewEpoch, showToast])
+
+  // 响应侧栏置顶 / 取消置顶历史会话请求
+  React.useEffect(() => {
+    if (!pinThreadRequest || pinThreadRequest.seq === lastPinSeq.current) return
+    lastPinSeq.current = pinThreadRequest.seq
+    const { id: targetId, pinned: nextPinned } = pinThreadRequest
+    const target = threads.find((t) => t.id === targetId)
+    if (!target) return
+
+    setThreads((prev) => {
+      const updated = prev.map((t) => (t.id === targetId ? { ...t, pinned: nextPinned } : t))
+      const pinnedList = updated.filter((t) => t.pinned)
+      const normalList = updated.filter((t) => !t.pinned)
+      if (nextPinned) {
+        const hit = pinnedList.find((t) => t.id === targetId)
+        const others = pinnedList.filter((t) => t.id !== targetId)
+        return [...(hit ? [hit] : []), ...others, ...normalList]
+      }
+      return [...pinnedList, ...normalList]
+    })
+
+    if (target.backendThreadId) {
+      void togglePinAgentThread(target.backendThreadId, nextPinned, {
+        roleMode: storeRole,
+        viewEpoch: storeViewEpoch,
+      })
+        .then(() => showToast(nextPinned ? '已置顶该聊天' : '已取消置顶'))
+        .catch((err) => {
+          setThreads((prev) =>
+            prev.map((t) => (t.id === targetId ? { ...t, pinned: !nextPinned } : t))
+          )
+          showToast(err instanceof Error ? err.message : '更新置顶状态失败')
+        })
+    }
+  }, [pinThreadRequest, threads, storeRole, storeViewEpoch, showToast])
+
+  // 响应侧栏三点菜单或顶栏重命名请求（乐观更新 + PostgreSQL 持久化）
+  React.useEffect(() => {
+    if (!renameThreadRequest || renameThreadRequest.seq === lastRenameSeq.current) return
+    lastRenameSeq.current = renameThreadRequest.seq
+    const { id: targetId, title: rawNext } = renameThreadRequest
+    const nextTitle = rawNext.trim().slice(0, 60)
+    if (!nextTitle) return
+    const target = threads.find((t) => t.id === targetId)
+    if (!target || target.title === nextTitle) return
+    const prevTitle = target.title
+
+    setThreads((prev) => prev.map((t) => (t.id === targetId ? { ...t, title: nextTitle } : t)))
+
+    if (target.backendThreadId) {
+      void renameAgentThread(target.backendThreadId, nextTitle, {
+        roleMode: storeRole,
+        viewEpoch: storeViewEpoch,
+      })
+        .then((res) => {
+          setThreads((prev) =>
+            prev.map((t) => (t.id === targetId ? { ...t, title: res.title || nextTitle } : t))
+          )
+          showToast('会话名称已更新')
+        })
+        .catch((err) => {
+          setThreads((prev) => prev.map((t) => (t.id === targetId ? { ...t, title: prevTitle } : t)))
+          showToast(err instanceof Error ? err.message : '重命名会话失败')
+        })
+    }
+  }, [renameThreadRequest, threads, storeRole, storeViewEpoch, showToast])
 
   React.useEffect(() => {
     onThreads(
-      threads.map(({ id, title }) => ({ id, title, streaming: streamingIds.includes(id) })),
+      threads.map(({ id, title, pinned }) => ({
+        id,
+        title,
+        pinned: Boolean(pinned),
+        streaming: streamingIds.includes(id),
+      })),
       active
     )
   }, [threads, active, streamingIds, onThreads])
 
   React.useEffect(() => {
-    if (visible && current?.turns.length && !store.activeCandidateId) {
+    if (visible && current?.turns.length && !storeActiveCandidateId) {
       end.current?.scrollIntoView({ block: 'nearest' })
     }
-  }, [current, visible, store.activeCandidateId])
+  }, [current, visible, storeActiveCandidateId])
 
   async function handleSelectAttachments(files: File[]) {
     if (!files.length || uploadingAttachment) return
     setUploadingAttachment(true)
-    const epoch = store.viewEpoch
+    const epoch = storeViewEpoch
     try {
       const uploaded: AgentUploadedFile[] = []
       for (const f of files.slice(0, 3)) {
-        const res = await uploadAgentFile(f, { roleMode: store.role, viewEpoch: epoch })
+        const res = await uploadAgentFile(f, { roleMode: storeRole, viewEpoch: epoch })
         uploaded.push(res)
       }
       if (useWorkbenchStore.getState().viewEpoch === epoch) {
         setPendingFiles((prev) => [...prev, ...uploaded])
-        store.showToast(`已挂载 ${uploaded.length} 个办公附件，可直接输入分析指令`)
+        showToast(`已挂载 ${uploaded.length} 个办公附件，可直接输入分析指令`)
       }
     } catch (err) {
-      store.showToast(err instanceof Error ? err.message : '上传附件失败')
+      showToast(err instanceof Error ? err.message : '上传附件失败')
     } finally {
       setUploadingAttachment(false)
+    }
+  }
+
+  function handleScopeChange(nextVal: string) {
+    if (nextVal === 'candidate') {
+      setJobScope(null)
+      return
+    }
+    setJobScope(nextVal)
+    if (nextVal && onSelectJob) {
+      onSelectJob(nextVal)
     }
   }
 
@@ -550,10 +1142,10 @@ export function CopilotPanel({
       useDrawerContext && current && streamsRef.current.has(current.id) ? undefined : current
     if (targetThread && streamsRef.current.has(targetThread.id)) return
 
-    const role = store.role
-    const viewEpoch = store.viewEpoch
-    const candidateId = useDrawerContext ? store.activeCandidateId : retainedContext?.candidateId ?? null
-    const targetJob = useDrawerContext ? store.activeJobId : jobId
+    const role = storeRole
+    const viewEpoch = storeViewEpoch
+    const candidateId = useDrawerContext ? storeActiveCandidateId : retainedContext?.candidateId ?? null
+    const targetJob = useDrawerContext ? storeActiveJobId : jobId
     const context = {
       jobId: targetJob,
       candidateId,
@@ -562,12 +1154,13 @@ export function CopilotPanel({
     const id = targetThread?.id ?? 'thread-' + ++threadSequence.current
     const index = targetThread?.turns.length ?? 0
     const attached = [...pendingFiles]
+    const startedAt = Date.now()
     const controller = new AbortController()
     streamsRef.current.set(id, controller)
 
     if (useDrawerContext) {
       setJobScope(null)
-      if (candidateId) store.closeDrawer()
+      if (candidateId) closeDrawer()
     }
 
     const initial: Turn = {
@@ -580,7 +1173,8 @@ export function CopilotPanel({
       approvals: [],
       executed: [],
       citations: [],
-      status: '总控智能体正在分析意图与调度工具…',
+      startedAt,
+      status: '正在分析意图与调度工具…',
     }
 
     setActive(id)
@@ -590,9 +1184,14 @@ export function CopilotPanel({
     setThreads((previous) =>
       targetThread
         ? previous.map((thread) =>
-            thread.id === id ? { ...thread, context, turns: [...thread.turns, initial] } : thread
+            thread.id === id
+              ? { ...thread, loaded: true, context, turns: [...thread.turns, initial] }
+              : thread
           )
-        : [{ id, backendThreadId: null, title: text.slice(0, 30), context, turns: [initial] }, ...previous]
+        : [
+            { id, backendThreadId: null, loaded: true, title: text.slice(0, 30), context, turns: [initial] },
+            ...previous,
+          ]
     )
 
     const inSameView = () => useWorkbenchStore.getState().viewEpoch === viewEpoch
@@ -619,12 +1218,38 @@ export function CopilotPanel({
           jobId: targetJob,
           candidateId,
           selectedCandidateIds:
-            targetJob && targetJob === store.activeJobId ? store.selectedCandidateIds.slice(0, 5) : [],
+            targetJob && targetJob === storeActiveJobId ? storeSelectedCandidateIds.slice(0, 5) : [],
           fileIds: attached.map((f) => f.fileId),
         },
         { roleMode: role, viewEpoch, signal: controller.signal },
         {
           onStatus: (_, status) => updateTurn((turn) => ({ ...turn, status })),
+          onBrief: (briefText) =>
+            updateTurn((turn) => ({
+              ...turn,
+              brief: briefText || turn.brief,
+            })),
+          onThinking: (_, chunk) =>
+            updateTurn((turn) => ({
+              ...turn,
+              status: '正在深度思考与推理…',
+              thinking: (turn.thinking ?? '') + chunk,
+            })),
+          onResetDelta: () =>
+            updateTurn((turn) => ({
+              ...turn,
+              content: '',
+            })),
+          onTitle: (backendTid, genTitle) => {
+            if (!inSameView() || !genTitle.trim()) return
+            setThreads((prev) =>
+              prev.map((th) =>
+                th.id === id || (backendTid && th.backendThreadId === backendTid)
+                  ? { ...th, title: genTitle.trim() }
+                  : th
+              )
+            )
+          },
           onPlan: (items) => updateTurn((turn) => ({ ...turn, plan: items })),
           onAgentStep: (step) => {
             if (step.phase === 'start') {
@@ -648,6 +1273,7 @@ export function CopilotPanel({
                   agent: res.agent,
                   name: res.tool,
                   summary: res.summary,
+                  argsPreview: res.argsPreview,
                   ok: res.ok,
                   latencyMs: res.latencyMs,
                 },
@@ -668,13 +1294,27 @@ export function CopilotPanel({
           onDelta: (chunk) =>
             updateTurn((turn) => ({ ...turn, status: undefined, content: turn.content + chunk })),
           onCitations: (citations) => updateTurn((turn) => ({ ...turn, citations })),
-          onDone: (meta) => updateTurn((turn) => ({ ...turn, status: undefined }), meta.threadId),
+          onDone: (meta) => {
+            if (meta.threadId) {
+              saveActiveThreadPointer(meta.threadId)
+            }
+            // 正文完成后立即解锁输入框，后端随后推送的异步 title 帧将在后台平滑更新标题
+            if (streamsRef.current.get(id) === controller) {
+              streamsRef.current.delete(id)
+              removeStreamingId(id)
+            }
+            updateTurn(
+              (turn) => ({ ...turn, status: undefined, durationMs: Date.now() - turn.startedAt }),
+              meta.threadId
+            )
+          },
         }
       )
     } catch (error) {
       updateTurn((turn) => ({
         ...turn,
         status: undefined,
+        durationMs: Date.now() - turn.startedAt,
         error: controller.signal.aborted
           ? '已停止生成。'
           : error instanceof Error
@@ -685,7 +1325,11 @@ export function CopilotPanel({
       if (streamsRef.current.get(id) === controller) {
         streamsRef.current.delete(id)
         removeStreamingId(id)
-        updateTurn((turn) => ({ ...turn, status: undefined }))
+        updateTurn((turn) => ({
+          ...turn,
+          status: undefined,
+          durationMs: turn.durationMs ?? Date.now() - turn.startedAt,
+        }))
       }
     }
   }
@@ -700,8 +1344,8 @@ export function CopilotPanel({
     editedArgs?: Record<string, unknown>
   ) {
     if (!backendThreadId || streamsRef.current.has(uiThreadId)) return
-    const role = store.role
-    const viewEpoch = store.viewEpoch
+    const role = storeRole
+    const viewEpoch = storeViewEpoch
     const controller = new AbortController()
     streamsRef.current.set(uiThreadId, controller)
     addStreamingId(uiThreadId)
@@ -736,6 +1380,10 @@ export function CopilotPanel({
         { roleMode: role, viewEpoch, signal: controller.signal },
         {
           onStatus: (_, status) => updateTurn((turn) => ({ ...turn, status })),
+          onBrief: (briefText) => updateTurn((turn) => ({ ...turn, brief: briefText || turn.brief })),
+          onThinking: (_, chunk) =>
+            updateTurn((turn) => ({ ...turn, thinking: (turn.thinking ?? '') + chunk })),
+          onResetDelta: () => updateTurn((turn) => ({ ...turn, content: '' })),
           onToolResult: (res) =>
             updateTurn((turn) => ({
               ...turn,
@@ -746,6 +1394,7 @@ export function CopilotPanel({
                   agent: res.agent,
                   name: res.tool,
                   summary: res.summary,
+                  argsPreview: res.argsPreview,
                   ok: res.ok,
                   latencyMs: res.latencyMs,
                 },
@@ -770,6 +1419,7 @@ export function CopilotPanel({
             updateTurn((turn) => ({
               ...turn,
               status: undefined,
+              durationMs: Date.now() - turn.startedAt,
               approvals: turn.approvals.map((a) =>
                 a.actionId === actionId
                   ? {
@@ -800,7 +1450,7 @@ export function CopilotPanel({
 
   async function handleUndo(uiThreadId: string, turnIndex: number, ledgerId: string) {
     try {
-      await undoAgentAction(ledgerId, { roleMode: store.role, viewEpoch: store.viewEpoch })
+      await undoAgentAction(ledgerId, { roleMode: storeRole, viewEpoch: storeViewEpoch })
       onDataMutated?.()
       setThreads((prev) =>
         prev.map((th) =>
@@ -821,28 +1471,28 @@ export function CopilotPanel({
               }
         )
       )
-      store.showToast('已执行补偿动作，成功撤销该修改')
+      showToast('已执行补偿动作，成功撤销该修改')
     } catch (err) {
-      store.showToast(err instanceof Error ? err.message : '撤销失败')
+      showToast(err instanceof Error ? err.message : '撤销失败')
     }
   }
 
   React.useEffect(() => {
-    if (!visible || !store.copilotPendingPrompt) return
-    const prompt = store.copilotPendingPrompt
-    store.consumeCopilotPendingPrompt()
+    if (!visible || !storeCopilotPendingPrompt) return
+    const prompt = storeCopilotPendingPrompt
+    consumeCopilotPendingPrompt()
     void send(prompt, true)
   })
 
   async function openCitation(citation: CopilotCitationItem, sourceJob: string | null) {
-    if (store.overrideDirty) return store.showToast('请先完成或放弃当前校准草稿。')
-    const epoch = store.viewEpoch
+    if (storeOverrideDirty) return showToast('请先完成或放弃当前校准草稿。')
+    const epoch = storeViewEpoch
     try {
       let id = sourceJob
       for (const job of id ? [] : jobs) {
         if (useWorkbenchStore.getState().viewEpoch !== epoch) return
         try {
-          await fetchCandidateDetail(job.id, citation.candidateId, { roleMode: store.role, viewEpoch: epoch })
+          await fetchCandidateDetail(job.id, citation.candidateId, { roleMode: storeRole, viewEpoch: epoch })
           id = job.id
           break
         } catch {
@@ -851,107 +1501,149 @@ export function CopilotPanel({
       }
       if (!id) throw new Error('找不到引用所属岗位。')
       if (useWorkbenchStore.getState().viewEpoch !== epoch) return
-      if (store.activeJobId !== id) store.setActiveJobId(id)
-      store.openDrawer(citation.candidateId)
-      store.setDrawerTab('left')
-      store.setActiveEvidenceIndex(citation.index)
+      if (storeActiveJobId !== id) setActiveJobId(id)
+      openDrawer(citation.candidateId)
+      setDrawerTab('left')
+      setActiveEvidenceIndex(citation.index)
     } catch {
       if (useWorkbenchStore.getState().viewEpoch === epoch) {
-        store.showToast('无法定位这条原文证据，请检查岗位数据后重试。')
+        showToast('无法定位这条原文证据，请检查岗位数据后重试。')
       }
     }
   }
 
-  const composer = (
-    <form
-      className={cn('composer', dragging && 'is-drop-target')}
-      onSubmit={(event) => {
-        event.preventDefault()
-        void send(input)
-      }}
-      onDragEnter={(event) => {
-        if (!event.dataTransfer.types.includes('Files')) return
-        event.preventDefault()
-        depth.current++
-        setDragging(true)
-      }}
-      onDragOver={(event) => {
-        if (event.dataTransfer.types.includes('Files')) {
-          event.preventDefault()
-          event.dataTransfer.dropEffect = 'copy'
-        }
-      }}
-      onDragLeave={() => {
-        depth.current = Math.max(0, depth.current - 1)
-        if (!depth.current) setDragging(false)
-      }}
-      onDrop={(event) => {
-        if (!event.dataTransfer.files.length) return
-        event.preventDefault()
-        depth.current = 0
-        setDragging(false)
-        onUpload(Array.from(event.dataTransfer.files), jobId)
-      }}
-    >
-      {pendingFiles.length > 0 && (
-        <div className="mb-1.5 flex flex-wrap gap-1.5 px-3 pt-2" aria-label="已挂载办公附件">
-          {pendingFiles.map((f) => (
-            <span
-              key={f.fileId}
-              className="inline-flex items-center gap-1 rounded-full border border-border-subtle bg-elevated-muted px-2.5 py-0.5 text-[11px] text-ink-primary"
-            >
-              <Paperclip size={11} aria-hidden />
-              <span className="max-w-[180px] truncate">{f.fileName}</span>
-              <button
-                type="button"
-                aria-label={`移除附件 ${f.fileName}`}
-                onClick={() => setPendingFiles((prev) => prev.filter((x) => x.fileId !== f.fileId))}
-                className="ml-0.5 text-ink-tertiary hover:text-ink-primary"
-              >
-                <X size={11} aria-hidden />
-              </button>
+  function handleCopyAnswer(key: string, text: string) {
+    if (!navigator.clipboard) return
+    void navigator.clipboard.writeText(text).then(() => {
+      setCopiedKey(key)
+      window.setTimeout(() => {
+        setCopiedKey((prev) => (prev === key ? null : prev))
+      }, 1800)
+    })
+  }
+
+  const renderComposer = (isHomeMode: boolean) => (
+    <div className="composer-stack">
+      {isHomeMode && (
+        <div className="composer-tray" aria-label="当前上下文">
+          <div className="composer-tray-left">
+            <span className="tray-item">
+              <Laptop size={13} aria-hidden />
+              <span>{hr ? 'HR 工作区' : '盲筛工作区'}</span>
             </span>
-          ))}
+            <label className="tray-select-wrap">
+              <Folder size={13} aria-hidden />
+              <span className="sr">提问范围</span>
+              <select
+                ref={jobSelectRef}
+                className="tray-select"
+                value={retainedContext?.candidateId ? 'candidate' : jobId ?? ''}
+                aria-label="提问范围"
+                onChange={(event) => handleScopeChange(event.target.value)}
+              >
+                {retainedContext?.candidateId && (
+                  <option value="candidate">{retainedContext.candidateCode ?? '当前候选人'}</option>
+                )}
+                <option value="">全局 / 通用办公任务</option>
+                {jobs.map((job) => (
+                  <option value={job.id} key={job.id}>
+                    {job.title}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
         </div>
       )}
 
-      <label className="sr" htmlFor="agent-prompt">
-        向通用多智能体提问或下达任务
-      </label>
-      <textarea
-        id="agent-prompt"
-        ref={inputRef}
-        value={input}
-        rows={2}
-        maxLength={2500}
-        aria-invalid="false"
-        placeholder="提问招聘筛选、公司规章制度、联网薪资调研，或上传 Excel/文档直接分析…"
-        onChange={(event) => setInput(event.target.value)}
-        onKeyDown={(event) => {
-          if (
-            event.key === 'Enter' &&
-            !event.shiftKey &&
-            !event.nativeEvent.isComposing &&
-            event.keyCode !== 229
-          ) {
+      <form
+        className={cn('composer', dragging && 'is-drop-target')}
+        onSubmit={(event) => {
+          event.preventDefault()
+          void send(input)
+        }}
+        onDragEnter={(event) => {
+          if (!event.dataTransfer.types.includes('Files')) return
+          event.preventDefault()
+          depth.current++
+          setDragging(true)
+        }}
+        onDragOver={(event) => {
+          if (event.dataTransfer.types.includes('Files')) {
             event.preventDefault()
-            void send(input)
+            event.dataTransfer.dropEffect = 'copy'
           }
         }}
-      />
+        onDragLeave={() => {
+          depth.current = Math.max(0, depth.current - 1)
+          if (!depth.current) setDragging(false)
+        }}
+        onDrop={(event) => {
+          if (!event.dataTransfer.files.length) return
+          event.preventDefault()
+          depth.current = 0
+          setDragging(false)
+          onUpload(Array.from(event.dataTransfer.files), jobId)
+        }}
+      >
+        {dragging && (
+          <div className="composer-drop-overlay" role="status">
+            <FileUp size={15} aria-hidden />
+            <span>松开鼠标即可批量上传简历至 {activeJobObj?.title ?? '当前岗位'}</span>
+          </div>
+        )}
 
-      <div className="composer-drop">
-        <button
-          type="button"
-          className="drop-trigger"
-          onClick={() => fileRef.current?.click()}
-          aria-label="选择简历进行批量筛选"
-        >
-          <span className="drop-plus" aria-hidden>
-            <Plus size={16} />
-          </span>
-          <span>批量拖拽简历到此处进行筛选</span>
-        </button>
+        {pendingFiles.length > 0 && (
+          <div className="flex flex-wrap gap-1.5 px-3.5 pt-2.5" aria-label="已挂载办公附件">
+            {pendingFiles.map((f) => (
+              <span
+                key={f.fileId}
+                className="inline-flex items-center gap-1 rounded-full border border-[#e4e4e7] bg-[#f4f4f5] px-2.5 py-0.5 text-[11.5px] text-[#18181b]"
+              >
+                <Paperclip size={11} aria-hidden />
+                <span className="max-w-[180px] truncate">{f.fileName}</span>
+                <button
+                  type="button"
+                  aria-label={`移除附件 ${f.fileName}`}
+                  onClick={() => setPendingFiles((prev) => prev.filter((x) => x.fileId !== f.fileId))}
+                  className="ml-0.5 text-[#5c616b] hover:text-[#18181b]"
+                >
+                  <X size={11} aria-hidden />
+                </button>
+              </span>
+            ))}
+          </div>
+        )}
+
+        <label className="sr" htmlFor="agent-prompt">
+          向通用多智能体提问或下达任务
+        </label>
+        <textarea
+          id="agent-prompt"
+          ref={inputRef}
+          value={input}
+          rows={2}
+          maxLength={2500}
+          aria-invalid="false"
+          placeholder={
+            isHomeMode
+              ? '随心输入招聘筛选、制度查询、薪资调研，或直接拖拽简历到此处…'
+              : '继续追问，或拖拽简历至此批量筛选…'
+          }
+          onChange={(event) => setInput(event.target.value)}
+          onKeyDown={(event) => {
+            if (
+              event.key === 'Enter' &&
+              !event.shiftKey &&
+              !event.nativeEvent.isComposing &&
+              event.keyCode !== 229
+            ) {
+              event.preventDefault()
+              void send(input)
+            }
+          }}
+        />
+
         <input
           ref={fileRef}
           type="file"
@@ -964,288 +1656,519 @@ export function CopilotPanel({
             onUpload(files, jobId)
           }}
         />
-      </div>
+        <input
+          ref={attachRef}
+          type="file"
+          hidden
+          multiple
+          accept=".xlsx,.csv,.docx,.pdf,.md,.txt,.json"
+          onChange={(e) => {
+            const files = Array.from(e.target.files ?? [])
+            e.target.value = ''
+            void handleSelectAttachments(files)
+          }}
+        />
 
-      <div className="composer-tools">
-        <div className="flex flex-wrap items-center gap-2">
-          <select
-            className="scope scope-select"
-            value={retainedContext?.candidateId ? 'candidate' : jobId ?? ''}
-            aria-label="提问范围"
-            onChange={(event) => setJobScope(event.target.value === 'candidate' ? null : event.target.value)}
-          >
-            {retainedContext?.candidateId && (
-              <option value="candidate">{retainedContext.candidateCode ?? '当前候选人'}</option>
+        <div className="composer-tools">
+          <div className="composer-tools-left">
+            <button
+              type="button"
+              className="composer-icon-btn"
+              disabled={uploadingAttachment || activeIsStreaming}
+              onClick={() => attachRef.current?.click()}
+              data-codex-tip={uploadingAttachment ? '上传中…' : '添加附件分析'}
+              aria-label="添加办公附件进行分析"
+            >
+              <Plus size={16} aria-hidden />
+            </button>
+
+            {/* 图3 / 图4：Codex 同款轻量级权限切换气泡（无二级弹窗） */}
+            <Popover open={permMenuOpen} onOpenChange={setPermMenuOpen}>
+              <PopoverTrigger asChild>
+                <button
+                  type="button"
+                  disabled={switchingMode}
+                  data-codex-tip={permMenuOpen ? undefined : '更改权限'}
+                  aria-label="更改智能体执行权限"
+                  className={cn(
+                    'composer-mode-btn',
+                    hr && executionMode === 'turbo' && 'is-turbo'
+                  )}
+                >
+                  {!hr ? (
+                    <>
+                      <ShieldCheck size={13} aria-hidden />
+                      <span>只读盲筛</span>
+                    </>
+                  ) : executionMode === 'turbo' ? (
+                    <>
+                      <Zap size={13} aria-hidden />
+                      <span>{turboRemainingMin ? `自动执行 · ${turboRemainingMin}m` : '自动执行'}</span>
+                    </>
+                  ) : (
+                    <>
+                      <ShieldCheck size={13} aria-hidden />
+                      <span>帮我批准</span>
+                    </>
+                  )}
+                </button>
+              </PopoverTrigger>
+              <PopoverContent
+                side="top"
+                align="start"
+                sideOffset={8}
+                className="w-[336px] rounded-2xl border border-[#e4e5e9] bg-white p-2 shadow-xl"
+              >
+                <div className="px-2.5 pb-1.5 pt-1 text-[12px] font-medium text-[#71717a]">
+                  应如何批准智能体操作？
+                </div>
+                {hr ? (
+                  <div className="space-y-0.5">
+                    <button
+                      type="button"
+                      disabled={switchingMode}
+                      onClick={() => {
+                        setPermMenuOpen(false)
+                        if (executionMode !== 'review') onSelectExecutionMode?.('review')
+                      }}
+                      className="flex w-full items-start gap-2.5 rounded-xl px-2.5 py-2 text-left transition-colors hover:bg-[#f4f4f5]"
+                    >
+                      <Hand size={16} className="mt-0.5 shrink-0 text-[#3f3f46]" aria-hidden />
+                      <div className="min-w-0 flex-1">
+                        <div className="text-[13px] font-medium text-[#18181b]">帮我批准</div>
+                        <div className="text-[11.5px] leading-snug text-[#71717a]">
+                          写操作与外发邮件前先弹出卡片请您确认
+                        </div>
+                      </div>
+                      {executionMode === 'review' && (
+                        <Check size={15} className="mt-0.5 shrink-0 text-[#18181b]" aria-hidden />
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={switchingMode}
+                      onClick={() => {
+                        setPermMenuOpen(false)
+                        if (executionMode !== 'turbo') onSelectExecutionMode?.('turbo')
+                      }}
+                      className="flex w-full items-start gap-2.5 rounded-xl px-2.5 py-2 text-left transition-colors hover:bg-[#fffbeb]"
+                    >
+                      <Zap size={16} className="mt-0.5 shrink-0 text-[#b45309]" aria-hidden />
+                      <div className="min-w-0 flex-1">
+                        <div className="text-[13px] font-medium text-[#92400e]">
+                          自动执行（Turbo · 30m）
+                        </div>
+                        <div className="text-[11.5px] leading-snug text-[#a16207]">
+                          常规写操作自动落地并支持 10 分钟撤销，特权与合规红线仍需批准
+                        </div>
+                      </div>
+                      {executionMode === 'turbo' && (
+                        <Check size={15} className="mt-0.5 shrink-0 text-[#92400e]" aria-hidden />
+                      )}
+                    </button>
+                  </div>
+                ) : (
+                  <div className="space-y-0.5">
+                    <div className="flex items-start gap-2.5 rounded-xl bg-[#f8f9fa] px-2.5 py-2">
+                      <ShieldCheck size={16} className="mt-0.5 shrink-0 text-[#15803d]" aria-hidden />
+                      <div className="min-w-0 flex-1">
+                        <div className="text-[13px] font-medium text-[#18181b]">只读盲筛</div>
+                        <div className="text-[11.5px] leading-snug text-[#71717a]">
+                          隔离实名信息，仅允许安全查询、对比分析与制度问答
+                        </div>
+                      </div>
+                      <Check size={15} className="mt-0.5 shrink-0 text-[#18181b]" aria-hidden />
+                    </div>
+                    {onRequestAdminLogin && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPermMenuOpen(false)
+                          onRequestAdminLogin()
+                        }}
+                        className="flex w-full items-start gap-2.5 rounded-xl px-2.5 py-2 text-left transition-colors hover:bg-[#f4f4f5]"
+                      >
+                        <ShieldAlert size={16} className="mt-0.5 shrink-0 text-[#92400e]" aria-hidden />
+                        <div className="min-w-0 flex-1">
+                          <div className="text-[13px] font-medium text-[#92400e]">切换 HR 管理员</div>
+                          <div className="text-[11.5px] leading-snug text-[#a16207]">
+                            认证后可启用「帮我批准 / 自动执行」并解锁写操作权限
+                          </div>
+                        </div>
+                      </button>
+                    )}
+                  </div>
+                )}
+              </PopoverContent>
+            </Popover>
+
+            {!isHomeMode && (
+              <select
+                className="composer-scope-inline"
+                value={retainedContext?.candidateId ? 'candidate' : jobId ?? ''}
+                aria-label="提问范围"
+                onChange={(event) => handleScopeChange(event.target.value)}
+              >
+                {retainedContext?.candidateId && (
+                  <option value="candidate">{retainedContext.candidateCode ?? '当前候选人'}</option>
+                )}
+                <option value="">全局任务</option>
+                {jobs.map((job) => (
+                  <option value={job.id} key={job.id}>
+                    {job.title}
+                  </option>
+                ))}
+              </select>
             )}
-            <option value="">全局 / 非简历通用任务</option>
-            {jobs.map((job) => (
-              <option value={job.id} key={job.id}>
-                {job.title}
-              </option>
-            ))}
-          </select>
+          </div>
 
-          <button
-            type="button"
-            disabled={uploadingAttachment || activeIsStreaming}
-            onClick={() => attachRef.current?.click()}
-            className="inline-flex items-center gap-1 rounded-full border border-border-subtle bg-surface px-2.5 py-1 text-xs text-ink-secondary hover:text-ink-primary disabled:opacity-50"
-            title="上传 Excel / CSV / Word / PDF / Markdown 交由 DataAgent 分析"
-          >
-            <Paperclip size={13} aria-hidden />
-            <span>{uploadingAttachment ? '上传中…' : '附件分析'}</span>
-          </button>
-          <input
-            ref={attachRef}
-            type="file"
-            hidden
-            multiple
-            accept=".xlsx,.csv,.docx,.pdf,.md,.txt,.json"
-            onChange={(e) => {
-              const files = Array.from(e.target.files ?? [])
-              e.target.value = ''
-              void handleSelectAttachments(files)
-            }}
-          />
+          <div className="composer-tools-center">
+            <button
+              type="button"
+              className="composer-resume-btn"
+              onClick={() => fileRef.current?.click()}
+              title="批量上传 PDF / DOCX 简历进行筛选"
+            >
+              <FileUp size={13} aria-hidden />
+              <span>上传简历</span>
+            </button>
+          </div>
+
+          <div className="composer-tools-right">
+            {activeIsStreaming && active ? (
+              <button
+                className="send is-stop"
+                type="button"
+                aria-label="停止当前会话生成"
+                onClick={() => streamsRef.current.get(active)?.abort()}
+              >
+                <Square size={12} fill="currentColor" aria-hidden />
+              </button>
+            ) : (
+              <button
+                className="send"
+                type="submit"
+                aria-label="发送提问"
+                disabled={activeIsStreaming || !input.trim()}
+              >
+                <ArrowUp className="icon" aria-hidden />
+              </button>
+            )}
+          </div>
         </div>
-
-        {activeIsStreaming && active ? (
-          <button
-            className="send"
-            type="button"
-            aria-label="停止当前会话生成"
-            onClick={() => streamsRef.current.get(active)?.abort()}
-          >
-            <Square className="icon" />
-          </button>
-        ) : (
-          <button
-            className="send"
-            type="submit"
-            aria-label="发送提问"
-            disabled={activeIsStreaming || !input.trim()}
-          >
-            <ArrowUp className="icon" />
-          </button>
-        )}
-      </div>
-    </form>
+      </form>
+    </div>
   )
 
   return (
     <section className={cn('agent', !current && 'is-home')} hidden={!visible} aria-label="招聘与办公多智能体">
       {current ? (
         <>
-          <div className="thread">
-            <h1>{current.title}</h1>
-            {current.turns.map((turn, index) => (
-              <article className="turn" key={index}>
-                <div className="question">
-                  <p>{turn.question}</p>
-                  {turn.attachedFiles.length > 0 && (
-                    <div className="mt-1 flex flex-wrap gap-1">
-                      {turn.attachedFiles.map((f) => (
-                        <span
-                          key={f.fileId}
-                          className="inline-flex items-center gap-1 rounded bg-black/5 px-2 py-0.5 text-[10px]"
-                        >
-                          <Paperclip size={10} aria-hidden />
-                          {f.fileName}
-                        </span>
-                      ))}
-                    </div>
-                  )}
-                </div>
+          <div className="thread-scroll">
+            <div className="thread">
+              {loadingThreadId === current.id && current.turns.length === 0 ? (
+                <p className="thinking" role="status" aria-live="polite">
+                  <span className="thinking-dot animate-pulse" aria-hidden />
+                  <span>正在从数据库恢复历史会话…</span>
+                </p>
+              ) : null}
+              {current.turns.map((turn, index) => {
+                const durText = formatDuration(turn.durationMs)
+                const traceCount = turn.trace.length
+                const copyId = `${current.id}-${index}`
+                const isTurnDone = !activeIsStreaming || index < current.turns.length - 1
 
-                <div className="answer">
-                  <div className="answer-title">
-                    <span className="brand-mark" aria-hidden />
-                    OmniSupervisor 多智能体
-                  </div>
-
-                  {turn.plan.length > 0 && (
-                    <div className="my-2 rounded-md border border-border-subtle bg-canvas/60 p-2.5 text-xs">
-                      <div className="mb-1.5 font-semibold text-ink-primary">任务执行计划</div>
-                      <ul className="space-y-1">
-                        {turn.plan.map((p) => (
-                          <li key={p.id} className="flex items-center gap-2 text-[11px] text-ink-secondary">
+                return (
+                  <article className="turn" key={index}>
+                    <div className="question">
+                      <p>{turn.question}</p>
+                      {turn.attachedFiles.length > 0 && (
+                        <div className="mt-1.5 flex flex-wrap gap-1.5">
+                          {turn.attachedFiles.map((f) => (
                             <span
-                              className={cn(
-                                'inline-flex h-4 w-4 items-center justify-center rounded-full border text-[10px]',
-                                p.status === 'done'
-                                  ? 'border-emerald-500 bg-emerald-500 text-white'
-                                  : p.status === 'in_progress'
-                                    ? 'border-accent text-accent'
-                                    : 'border-border-subtle text-ink-tertiary'
-                              )}
-                              aria-hidden
+                              key={f.fileId}
+                              className="inline-flex items-center gap-1 rounded-md bg-black/5 px-2 py-0.5 text-[11px] text-[#3f3f46]"
                             >
-                              {p.status === 'done' ? <Check size={10} /> : '·'}
+                              <Paperclip size={11} aria-hidden />
+                              {f.fileName}
                             </span>
-                            <span>{p.title}</span>
-                          </li>
-                        ))}
-                      </ul>
-                    </div>
-                  )}
-
-                  {turn.trace.length > 0 && (
-                    <details className="my-2 rounded-md border border-border-subtle bg-canvas/40 px-3 py-2 text-[11px]">
-                      <summary className="flex cursor-pointer items-center gap-1 font-medium text-ink-secondary select-none">
-                        <ChevronRight size={13} aria-hidden />
-                        <span>多智能体协同与工具轨迹（{turn.trace.length} 步）</span>
-                      </summary>
-                      <ul className="mt-2 space-y-1 border-t border-border-subtle pt-2">
-                        {turn.trace.map((tr, ti) => (
-                          <li key={ti} className="flex flex-wrap items-baseline gap-1.5 text-ink-secondary">
-                            <span className="rounded bg-elevated-muted px-1.5 py-0.5 font-mono text-[10px] text-ink-primary">
-                              {tr.kind === 'agent' ? tr.agent : `${tr.agent}.${tr.name}`}
-                            </span>
-                            <span className="flex-1">{tr.summary}</span>
-                            {tr.latencyMs !== undefined && (
-                              <span className="font-mono text-[10px] text-ink-tertiary">{tr.latencyMs}ms</span>
-                            )}
-                          </li>
-                        ))}
-                      </ul>
-                    </details>
-                  )}
-
-                  {turn.status && (
-                    <p className="thinking" role="status" aria-live="polite">
-                      {turn.status}
-                    </p>
-                  )}
-
-                  {turn.approvals.map((appItem) => (
-                    <ApprovalCardView
-                      key={appItem.actionId}
-                      item={appItem}
-                      disabled={streamingIds.includes(current.id)}
-                      onDecide={(decision, editedArgs) =>
-                        void handleApprovalDecision(
-                          current.id,
-                          current.backendThreadId,
-                          index,
-                          appItem.actionId,
-                          decision,
-                          editedArgs
-                        )
-                      }
-                    />
-                  ))}
-
-                  {turn.executed.map((ex, ei) => {
-                    const deadlineMs = ex.undoUntil ? Date.parse(ex.undoUntil) : 0
-                    const remMin = deadlineMs > nowMs ? Math.max(1, Math.ceil((deadlineMs - nowMs) / 60000)) : 0
-                    const dlUrl =
-                      typeof ex.result?.downloadUrl === 'string' ? ex.result.downloadUrl : null
-                    return (
-                      <div
-                        key={`${ex.ledgerId}-${ei}`}
-                        className="my-2 flex flex-wrap items-center justify-between gap-2 rounded-md border border-emerald-200 bg-emerald-50/60 px-3 py-2 text-xs"
-                      >
-                        <div className="flex items-center gap-2 text-emerald-900">
-                          <CheckCircle2 size={14} className="text-emerald-600" aria-hidden />
-                          <span>
-                            {ex.undone ? `已撤销：${ex.label}` : `已执行：${ex.label}`}
-                          </span>
-                          {dlUrl && !ex.undone && (
-                            <a
-                              href={dlUrl}
-                              download
-                              className="inline-flex items-center gap-1 font-medium text-accent underline"
-                            >
-                              <Download size={12} aria-hidden />
-                              下载文件
-                            </a>
-                          )}
+                          ))}
                         </div>
-                        {ex.undoable && !ex.undone && remMin > 0 && store.role === 'hr_admin' && (
+                      )}
+                    </div>
+
+                    <div className="answer">
+                      {/* 图1顶部：开场任务摘要（明确说明要做什么、输出什么） */}
+                      {turn.brief && <p className="turn-brief">{turn.brief}</p>}
+
+                      {/* 图1/图2/图3：保留「用时 X · N 步 v」，内含实时模型思考推理 + 智能体与工具执行链路 */}
+                      {(traceCount > 0 || durText || Boolean(turn.thinking)) && (
+                        <details
+                          className="trace-disclosure"
+                          open={!isTurnDone || undefined}
+                        >
+                          <summary className="trace-summary">
+                            {!isTurnDone && <span className="thinking-dot animate-pulse" aria-hidden />}
+                            <span>
+                              {durText
+                                ? `用时 ${durText}`
+                                : !isTurnDone
+                                  ? '正在思考与调度'
+                                  : '思考与执行链路'}
+                              {traceCount > 0 ? ` · ${traceCount} 步` : turn.thinking ? ' · 深度思考' : ''}
+                            </span>
+                            <ChevronRight size={13} className="trace-chevron" aria-hidden />
+                          </summary>
+
+                          <div className="trace-panel">
+                            {turn.thinking && (
+                              <div className="trace-thinking-box">
+                                <div className="trace-thinking-head">
+                                  <Brain size={12.5} aria-hidden />
+                                  <span>{!isTurnDone ? '模型思考推理中…' : '模型思考过程'}</span>
+                                </div>
+                                <div className="trace-thinking-body">{turn.thinking}</div>
+                              </div>
+                            )}
+
+                            {traceCount > 0 && (
+                              <ul className="trace-list">
+                                {turn.trace.map((tr, ti) => {
+                                  const latText = formatStepLatency(tr.latencyMs)
+                                  const isFail = tr.ok === false
+                                  return (
+                                    <li key={ti} className={isFail ? 'trace-item is-fail' : 'trace-item'}>
+                                      <div className="trace-item-main">
+                                        <span className="trace-step-icon" aria-hidden>
+                                          {isFail ? (
+                                            <AlertCircle size={13} className="text-[#dc2626]" />
+                                          ) : tr.kind === 'agent' ? (
+                                            <Bot size={13} className="text-[#52525b]" />
+                                          ) : (
+                                            <Terminal size={13} className="text-[#52525b]" />
+                                          )}
+                                        </span>
+                                        <span className={isFail ? 'trace-badge is-fail' : 'trace-badge'}>
+                                          {tr.kind === 'agent' ? tr.agent : `${tr.agent}.${tr.name}`}
+                                        </span>
+                                        <span className="trace-item-summary">
+                                          {isFail ? `执行失败：${tr.summary}` : tr.summary}
+                                        </span>
+                                        {latText && <span className="trace-latency">{latText}</span>}
+                                      </div>
+                                      {tr.argsPreview && tr.argsPreview !== '{}' && (
+                                        <details className="trace-args-disclosure">
+                                          <summary className="trace-args-summary">查看调用参数</summary>
+                                          <pre className="trace-args-pre">{tr.argsPreview}</pre>
+                                        </details>
+                                      )}
+                                    </li>
+                                  )
+                                })}
+                              </ul>
+                            )}
+                          </div>
+                        </details>
+                      )}
+
+                      {turn.plan.length > 0 && (
+                        <div className="my-2.5 rounded-xl border border-[#ebebee] bg-[#fafafa] px-3.5 py-2.5 text-[12.5px]">
+                          <div className="mb-1.5 font-semibold text-[#18181b]">执行计划</div>
+                          <ul className="space-y-1">
+                            {turn.plan.map((p) => (
+                              <li key={p.id} className="flex items-center gap-2 text-[#3f3f46]">
+                                <span
+                                  className={cn(
+                                    'inline-flex h-4 w-4 items-center justify-center rounded-full border text-[10px]',
+                                    p.status === 'done'
+                                      ? 'border-[#15803d] bg-[#15803d] text-white'
+                                      : p.status === 'in_progress'
+                                        ? 'border-[#1d4ed8] text-[#1d4ed8]'
+                                        : 'border-[#d4d4d8] text-[#71717a]'
+                                  )}
+                                  aria-hidden
+                                >
+                                  {p.status === 'done' ? <Check size={10} /> : '·'}
+                                </span>
+                                <span>{p.title}</span>
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
+
+                      {turn.status && (
+                        <p className="thinking" role="status" aria-live="polite">
+                          <span className="thinking-dot animate-pulse" aria-hidden />
+                          <span>{turn.status}</span>
+                        </p>
+                      )}
+
+                      {turn.approvals.map((appItem) => (
+                        <ApprovalCardView
+                          key={appItem.actionId}
+                          item={appItem}
+                          disabled={streamingIds.includes(current.id)}
+                          onDecide={(decision, editedArgs) =>
+                            void handleApprovalDecision(
+                              current.id,
+                              current.backendThreadId,
+                              index,
+                              appItem.actionId,
+                              decision,
+                              editedArgs
+                            )
+                          }
+                        />
+                      ))}
+
+                      {turn.content && (
+                        <CopilotMarkdown
+                          content={turn.content}
+                          citations={turn.citations}
+                          onClickCitation={(citation) => void openCitation(citation, turn.jobId)}
+                        />
+                      )}
+
+                      {turn.executed.map((ex, ei) => {
+                        const deadlineMs = ex.undoUntil ? Date.parse(ex.undoUntil) : 0
+                        const remMin =
+                          deadlineMs > nowMs ? Math.max(1, Math.ceil((deadlineMs - nowMs) / 60000)) : 0
+                        const dlUrl =
+                          typeof ex.result?.downloadUrl === 'string' ? ex.result.downloadUrl : null
+                        return (
+                          <div key={`${ex.ledgerId}-${ei}`} className="codex-artifact-card">
+                            <div className="codex-artifact-head">
+                              <div className="codex-artifact-meta">
+                                <CheckCircle2
+                                  size={15}
+                                  className={ex.undone ? 'text-[#71717a]' : 'text-[#15803d]'}
+                                  aria-hidden
+                                />
+                                <span>{ex.undone ? `已撤销：${ex.label}` : `已执行：${ex.label}`}</span>
+                              </div>
+                              <div className="codex-artifact-actions">
+                                {dlUrl && !ex.undone && (
+                                  <a href={dlUrl} download className="codex-ghost-btn">
+                                    <Download size={12} aria-hidden />
+                                    <span>下载文件</span>
+                                  </a>
+                                )}
+                                {ex.undoable && !ex.undone && remMin > 0 && hr && (
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleUndo(current.id, index, ex.ledgerId)}
+                                    className="codex-ghost-btn"
+                                  >
+                                    <RotateCcw size={12} aria-hidden />
+                                    <span>撤销 · {remMin}m</span>
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          </div>
+                        )
+                      })}
+
+                      {turn.error && (
+                        <p role="alert" className="mt-2 text-[13px] text-[#b91c1c]">
+                          {turn.error}
+                        </p>
+                      )}
+
+                      {turn.citations.length > 0 && (
+                        <div className="citations" aria-label="原文引用">
+                          {turn.citations.map((citation) => (
+                            <button
+                              key={`${citation.tag}-${citation.candidateId}`}
+                              type="button"
+                              className="citation"
+                              title={citation.quote}
+                              onClick={() => void openCitation(citation, turn.jobId)}
+                            >
+                              {citation.candidateCode} · [{citation.tag}] ↗
+                            </button>
+                          ))}
+                        </div>
+                      )}
+
+                      {isTurnDone && turn.content && (
+                        <div className="answer-actions">
                           <button
                             type="button"
-                            onClick={() => void handleUndo(current.id, index, ex.ledgerId)}
-                            className="inline-flex items-center gap-1 rounded border border-emerald-300 bg-white px-2 py-1 text-[11px] font-medium text-emerald-800 hover:bg-emerald-100"
+                            className="answer-action-btn"
+                            title="复制回答内容"
+                            aria-label="复制回答内容"
+                            onClick={() => handleCopyAnswer(copyId, turn.content)}
                           >
-                            <RotateCcw size={11} aria-hidden />
-                            <span>撤销（剩余 {remMin} 分钟）</span>
+                            {copiedKey === copyId ? (
+                              <>
+                                <Check size={13} aria-hidden />
+                                <span>已复制</span>
+                              </>
+                            ) : (
+                              <Copy size={13} aria-hidden />
+                            )}
                           </button>
-                        )}
-                      </div>
-                    )
-                  })}
-
-                  {turn.content && (
-                    <CopilotMarkdown
-                      content={turn.content}
-                      citations={turn.citations}
-                      onClickCitation={(citation) => void openCitation(citation, turn.jobId)}
-                    />
-                  )}
-
-                  {turn.error && <p role="alert" className="text-xs text-danger-fg">{turn.error}</p>}
-
-                  {turn.citations.length > 0 && (
-                    <div className="citations" aria-label="原文引用">
-                      {turn.citations.map((citation) => (
-                        <button
-                          key={`${citation.tag}-${citation.candidateId}`}
-                          type="button"
-                          className="citation"
-                          title={citation.quote}
-                          onClick={() => void openCitation(citation, turn.jobId)}
-                        >
-                          {citation.candidateCode} · [{citation.tag}] ↗
-                        </button>
-                      ))}
+                        </div>
+                      )}
                     </div>
-                  )}
-                </div>
-              </article>
-            ))}
-            <div ref={end} />
+                  </article>
+                )
+              })}
+              <div ref={end} />
+            </div>
           </div>
-          <div className="chat-compose">
-            {composer}
-            <p className="agent-foot">
-              总控智能体支持招聘域与通用办公域动态路由；写操作受审批模式 / Turbo 权限闸门与审计日志保护。
-            </p>
-          </div>
+
+          <div className="chat-compose">{renderComposer(false)}</div>
         </>
       ) : (
-        <>
-          <div className="agent-home">
-            <div className="welcome">
-              <span className="agent-mark" aria-hidden />
-              <p className="kicker">OmniSupervisor 多智能体工作区</p>
-              <h1>今天想推进哪项招聘或办公任务？</h1>
-              <p>从简历深挖、岗位仿真、企业制度问答、联网薪资调研到 Excel 表格统计，按需自动调度 7 个专业智能体。</p>
-            </div>
-            {composer}
-            <section className="suggestions" aria-label="建议提问">
-              <h2>试试这些跨领域任务</h2>
-              <div className="starter-grid">
-                {starters.map(({ icon: Icon, label, text }) => (
+        <div className="agent-home-wrap">
+          <div className="agent-home-center">
+            <span className="agent-mark-home" aria-hidden />
+
+            <h1 className="agent-home-heading">
+              {activeJobObj ? (
+                <>
+                  你想让我们在
                   <button
-                    className="starter"
                     type="button"
-                    key={label}
-                    onClick={() => void send(text)}
+                    className="codex-job-inline"
+                    onClick={() => jobSelectRef.current?.focus()}
+                    title="点击切换下方目标岗位"
                   >
-                    <Icon className="icon p-1" aria-hidden />
-                    <span>{label}</span>
-                    <span className="icon" aria-hidden>
-                      ↗
-                    </span>
+                    {activeJobObj.title}
                   </button>
-                ))}
-              </div>
-            </section>
+                  中推进什么？
+                </>
+              ) : (
+                '今天想推进哪项招聘或办公任务？'
+              )}
+            </h1>
+
+            <div className="home-starters-stack" aria-label="快捷任务建议">
+              {starters.map(({ icon: Icon, label, desc, text }) => (
+                <button
+                  className="home-starter-row"
+                  type="button"
+                  key={label}
+                  onClick={() => void send(text)}
+                >
+                  <span className="home-starter-icon" aria-hidden>
+                    <Icon size={15} />
+                  </span>
+                  <span className="home-starter-body">
+                    <span className="home-starter-title">{label}</span>
+                    <span className="home-starter-desc">{desc}</span>
+                  </span>
+                  <ArrowUpRight size={15} className="home-starter-arrow" aria-hidden />
+                </button>
+              ))}
+            </div>
           </div>
-          <p className="agent-foot">
-            总控智能体支持招聘域与通用办公域动态路由；写操作受审批模式 / Turbo 权限闸门与审计日志保护。
-          </p>
-        </>
+
+          <div className="agent-home-bottom">{renderComposer(true)}</div>
+        </div>
       )}
     </section>
   )

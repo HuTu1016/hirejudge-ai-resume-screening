@@ -482,6 +482,7 @@ class ToolCallItem:
 @dataclass
 class AssistantTurn:
     content: str = ""
+    reasoning: str = ""
     tool_calls: list[ToolCallItem] = field(default_factory=list)
     prompt_tokens: int = 0
     completion_tokens: int = 0
@@ -647,7 +648,10 @@ async def call_llm_with_tools(
     preferred_model: str | None = None,
     force_json_simulation: bool = False,
     taint: TaintState | None = None,
+    enable_thinking: bool = False,
     on_text_delta: Callable[[str], Awaitable[None]] | None = None,
+    on_thinking_delta: Callable[[str], Awaitable[None]] | None = None,
+    on_tool_calls_started: Callable[[str], Awaitable[None]] | None = None,
 ) -> tuple[str, AssistantTurn] | None:
     """
     多智能体循环专用工具调用入口：
@@ -712,16 +716,19 @@ async def call_llm_with_tools(
                 if tool_list:
                     kwargs["tools"] = tool_list
                     kwargs["tool_choice"] = "auto"
-                extra_body = slot.thinking_extra_body
-                if extra_body:
-                    kwargs["extra_body"] = dict(extra_body)
+                if not enable_thinking:
+                    extra_body = slot.thinking_extra_body
+                    if extra_body:
+                        kwargs["extra_body"] = dict(extra_body)
 
-                if on_text_delta is not None:
+                if on_text_delta is not None or on_thinking_delta is not None:
                     kwargs["stream"] = True
                     stream = await client.chat.completions.create(**kwargs)
                     content_parts: list[str] = []
+                    reasoning_parts: list[str] = []
                     tc_builders: dict[int, dict[str, str]] = {}
                     pending_buf = ""
+                    tool_calls_notified = False
                     p_tok = 0
                     c_tok = 0
 
@@ -734,26 +741,40 @@ async def call_llm_with_tools(
                             continue
                         delta = chunk.choices[0].delta
 
+                        r_piece = getattr(delta, "reasoning_content", None) or ""
+                        if r_piece:
+                            reasoning_parts.append(r_piece)
+                            if on_thinking_delta is not None:
+                                safe_r = scrub_output_pii(r_piece)
+                                if safe_r:
+                                    await on_thinking_delta(safe_r)
+
                         delta_tcs = getattr(delta, "tool_calls", None) or []
-                        for dtc in delta_tcs:
-                            tc_idx = int(getattr(dtc, "index", 0) or 0)
-                            entry = tc_builders.setdefault(tc_idx, {"id": "", "name": "", "arguments": ""})
-                            dtc_id = getattr(dtc, "id", None)
-                            if dtc_id:
-                                entry["id"] = str(dtc_id)
-                            fn = getattr(dtc, "function", None)
-                            if fn is not None:
-                                fn_name = getattr(fn, "name", None)
-                                if fn_name:
-                                    entry["name"] += str(fn_name)
-                                fn_args = getattr(fn, "arguments", None)
-                                if fn_args:
-                                    entry["arguments"] += str(fn_args)
+                        if delta_tcs:
+                            if not tool_calls_notified:
+                                tool_calls_notified = True
+                                if emitted_any_text and on_tool_calls_started is not None:
+                                    await on_tool_calls_started("".join(content_parts))
+                                pending_buf = ""
+                            for dtc in delta_tcs:
+                                tc_idx = int(getattr(dtc, "index", 0) or 0)
+                                entry = tc_builders.setdefault(tc_idx, {"id": "", "name": "", "arguments": ""})
+                                dtc_id = getattr(dtc, "id", None)
+                                if dtc_id:
+                                    entry["id"] = str(dtc_id)
+                                fn = getattr(dtc, "function", None)
+                                if fn is not None:
+                                    fn_name = getattr(fn, "name", None)
+                                    if fn_name:
+                                        entry["name"] += str(fn_name)
+                                    fn_args = getattr(fn, "arguments", None)
+                                    if fn_args:
+                                        entry["arguments"] += str(fn_args)
 
                         piece = getattr(delta, "content", None) or ""
                         if piece:
                             content_parts.append(piece)
-                            if not tc_builders:
+                            if not tc_builders and on_text_delta is not None:
                                 pending_buf += piece
                                 if len(pending_buf) > _STREAM_PII_GUARD_WINDOW:
                                     safe_buf = scrub_output_pii(pending_buf)
@@ -776,23 +797,25 @@ async def call_llm_with_tools(
                         raw_args = entry["arguments"] or "{}"
                         parsed_calls.append(_parse_raw_tool_call_arguments(call_id, fn_name, raw_args))
 
-                    if not parsed_calls and pending_buf:
+                    if not parsed_calls and pending_buf and on_text_delta is not None:
                         tail = scrub_output_pii(pending_buf)
                         if tail:
                             emitted_any_text = True
                             await on_text_delta(tail)
 
                     full_text = "".join(content_parts)
+                    full_reasoning = "".join(reasoning_parts)
                     if p_tok == 0:
                         p_tok = max(10, sum(len(str(m.get("content") or "")) for m in safe_messages) // 3)
                     if c_tok == 0:
-                        c_tok = max(5, len(full_text) // 3 + len(parsed_calls) * 20)
+                        c_tok = max(5, (len(full_text) + len(full_reasoning)) // 3 + len(parsed_calls) * 20)
 
                     _LAST_ACTIVE_SLOT = slot.slot_id
                     return (
                         slot.slot_id,
                         AssistantTurn(
                             content=full_text,
+                            reasoning=full_reasoning,
                             tool_calls=parsed_calls,
                             prompt_tokens=p_tok,
                             completion_tokens=c_tok,
@@ -831,6 +854,7 @@ async def call_llm_with_tools(
                     slot.slot_id,
                     AssistantTurn(
                         content=msg.content or "",
+                        reasoning=str(getattr(msg, "reasoning_content", None) or ""),
                         tool_calls=parsed_calls,
                         prompt_tokens=p_tok,
                         completion_tokens=c_tok,
@@ -943,6 +967,65 @@ async def call_dashscope_builtin_search(
             if is_quota_exhausted_error(exc):
                 await mark_model_exhausted(slot.slot_id, str(exc))
             logger.warning("DashScope builtin search failed on %s: %s", slot.slot_id, exc)
+            continue
+    return None
+
+
+async def generate_thread_title_llm(user_message: str, assistant_answer: str) -> str | None:
+    """
+    轻量异步生成会话标题（关闭思考模式，低延迟 1~2s）：
+    将用户首轮提问与助手回答提炼为 6~16 字的清晰中文标题，不带引号或末尾标点。
+    """
+    slots = get_settings().ordered_model_slots
+    if not slots:
+        return None
+    exhausted_map = await _sync_exhausted_from_redis()
+    candidates = [s for s in slots if s.slot_id not in exhausted_map]
+    if not candidates:
+        return None
+
+    safe_q = scrub_output_pii((user_message or "").strip()[:400])
+    safe_a = scrub_output_pii((assistant_answer or "").strip()[:500])
+    prompt_messages = scrub_outbound_llm_messages(
+        [
+            {
+                "role": "system",
+                "content": (
+                    "你是会话标题命名助手。请根据用户提问与助手回复，提炼一个简洁、自然、高信息密度的中文会话标题。\n"
+                    "规则：\n"
+                    "1. 长度严格控制在 6~16 个汉字（含英文/数字术语总长不超过 22 字符）；\n"
+                    "2. 直击核心任务或主题（如「AI产品经理候选人横向对比」「个人简历 HTML 页面生成」「试用期社保政策查询」）；\n"
+                    "3. 若用户输入存在乱码、误触或意图不清，请概括核心意图或澄清主题（如「套餐取消意图澄清」）；\n"
+                    "4. 只输出标题纯文本本身，禁止包含引号、书名号、序号、前缀（如「标题：」）或结尾句号。"
+                ),
+            },
+            {
+                "role": "user",
+                "content": f"【用户提问】\n{safe_q}\n\n【助手回复摘要】\n{safe_a}",
+            },
+        ]
+    )
+
+    for slot in candidates:
+        client = _get_openai_client(slot)
+        kwargs: dict[str, Any] = {
+            "model": slot.model,
+            "temperature": 0.2,
+            "max_tokens": 48,
+            "messages": prompt_messages,
+        }
+        extra_body = slot.thinking_extra_body
+        if extra_body:
+            kwargs["extra_body"] = dict(extra_body)
+        try:
+            resp = await asyncio.wait_for(client.chat.completions.create(**kwargs), timeout=8.0)
+            raw = (resp.choices[0].message.content or "").strip()
+            if raw:
+                return raw.splitlines()[0].strip()
+        except Exception as exc:
+            if is_quota_exhausted_error(exc):
+                await mark_model_exhausted(slot.slot_id, str(exc))
+            logger.debug("Async thread title generation failed on %s: %s", slot.slot_id, exc)
             continue
     return None
 

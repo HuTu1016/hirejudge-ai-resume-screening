@@ -4,8 +4,12 @@ import type {
   AgentActionExecuted,
   AgentApprovalRequest,
   AgentDoneMeta,
+  AgentFileListItem,
+  AgentMemoryItem,
   AgentPlanItem,
   AgentStepEvent,
+  AgentThreadDetail,
+  AgentThreadSummary,
   AgentToolCallEvent,
   AgentToolResultEvent,
   AgentUploadedFile,
@@ -738,6 +742,10 @@ export function clearCopilotSessionApi(sessionId: string, ctx: AuthContext) {
 
 export interface AgentStreamHandlers {
   onStatus?: (phase: string, message: string) => void
+  onBrief?: (text: string) => void
+  onThinking?: (agent: string, text: string) => void
+  onResetDelta?: () => void
+  onTitle?: (threadId: string, title: string) => void
   onPlan?: (items: AgentPlanItem[]) => void
   onAgentStep?: (step: AgentStepEvent) => void
   onToolCall?: (call: AgentToolCallEvent) => void
@@ -784,6 +792,14 @@ async function consumeAgentSseResponse(res: Response, handlers: AgentStreamHandl
       const parsed = JSON.parse(dataLines.join('\n')) as Record<string, unknown>
       if (eventName === 'status') {
         handlers.onStatus?.(String(parsed.phase ?? ''), String(parsed.message ?? ''))
+      } else if (eventName === 'brief') {
+        handlers.onBrief?.(String(parsed.text ?? ''))
+      } else if (eventName === 'thinking') {
+        handlers.onThinking?.(String(parsed.agent ?? 'OmniSupervisor'), String(parsed.text ?? ''))
+      } else if (eventName === 'reset_delta') {
+        handlers.onResetDelta?.()
+      } else if (eventName === 'title') {
+        handlers.onTitle?.(String(parsed.threadId ?? ''), String(parsed.title ?? ''))
       } else if (eventName === 'plan') {
         const items = Array.isArray(parsed.items) ? (parsed.items as AgentPlanItem[]) : []
         handlers.onPlan?.(items)
@@ -947,4 +963,110 @@ export function deleteKbDocument(docId: string, ctx: AuthContext) {
     adminOnly: true,
     ...ctx,
   })
+}
+
+export function fetchAgentThreads(ctx: AuthContext, limit = 30) {
+  return apiRequest<AgentThreadSummary[]>(`/api/v1/agent/threads?limit=${encodeURIComponent(String(limit))}`, {
+    method: 'GET',
+    adminOnly: ctx.roleMode === 'hr_admin',
+    ...ctx,
+  })
+}
+
+export function fetchAgentThreadDetail(threadId: string, ctx: AuthContext) {
+  return apiRequest<AgentThreadDetail>(`/api/v1/agent/threads/${encodeURIComponent(threadId)}`, {
+    method: 'GET',
+    adminOnly: ctx.roleMode === 'hr_admin',
+    ...ctx,
+  })
+}
+
+export function deleteAgentThread(threadId: string, ctx: AuthContext) {
+  return apiRequest<{ deleted: boolean; threadId: string }>(
+    `/api/v1/agent/threads/${encodeURIComponent(threadId)}`,
+    {
+      method: 'DELETE',
+      adminOnly: ctx.roleMode === 'hr_admin',
+      ...ctx,
+    }
+  )
+}
+
+export function togglePinAgentThread(threadId: string, pinned: boolean, ctx: AuthContext) {
+  return apiRequest<{ threadId: string; pinned: boolean }>(
+    `/api/v1/agent/threads/${encodeURIComponent(threadId)}/pin`,
+    {
+      method: 'PATCH',
+      adminOnly: ctx.roleMode === 'hr_admin',
+      body: JSON.stringify({ pinned }),
+      ...ctx,
+    }
+  )
+}
+
+export function renameAgentThread(threadId: string, title: string, ctx: AuthContext) {
+  return apiRequest<{ threadId: string; title: string }>(
+    `/api/v1/agent/threads/${encodeURIComponent(threadId)}/title`,
+    {
+      method: 'PATCH',
+      adminOnly: ctx.roleMode === 'hr_admin',
+      body: JSON.stringify({ title }),
+      ...ctx,
+    }
+  )
+}
+
+export function fetchAgentFiles(ctx: AuthContext, limit = 40) {
+  return apiRequest<AgentFileListItem[]>(`/api/v1/agent/files?limit=${encodeURIComponent(String(limit))}`, {
+    method: 'GET',
+    adminOnly: ctx.roleMode === 'hr_admin',
+    ...ctx,
+  })
+}
+
+export async function downloadAgentFileBlob(fileId: string, ctx: AuthContext): Promise<Blob> {
+  const bearer = getMemoryAdminToken()
+  const res = await fetch(`/api/v1/agent/files/${encodeURIComponent(fileId)}/download`, {
+    method: 'GET',
+    headers: {
+      ...(bearer ? { Authorization: `Bearer ${bearer}` } : {}),
+      'X-Role-Mode': ctx.roleMode,
+      'X-View-Epoch': String(ctx.viewEpoch),
+      ...(ctx.roleMode === 'hr_admin' ? { 'X-Admin-Scope': 'true' } : {}),
+    },
+  })
+  if (!res.ok) {
+    throw new Error(`下载文件失败（HTTP ${res.status}）`)
+  }
+  return res.blob()
+}
+
+export function fetchAgentMemories(ctx: AuthContext) {
+  return apiRequest<AgentMemoryItem[]>('/api/v1/agent/memories', {
+    method: 'GET',
+    ...ctx,
+  })
+}
+
+export function upsertAgentMemory(
+  body: { scope?: string; memKey: string; memValue: string },
+  ctx: AuthContext
+) {
+  return apiRequest<AgentMemoryItem>('/api/v1/agent/memories', {
+    method: 'PUT',
+    adminOnly: true,
+    body: JSON.stringify({ scope: body.scope || 'global', memKey: body.memKey, memValue: body.memValue }),
+    ...ctx,
+  })
+}
+
+export function deleteAgentMemory(memoryId: string, ctx: AuthContext) {
+  return apiRequest<{ deleted: boolean; id: string }>(
+    `/api/v1/agent/memories/${encodeURIComponent(memoryId)}`,
+    {
+      method: 'DELETE',
+      adminOnly: true,
+      ...ctx,
+    }
+  )
 }

@@ -4,14 +4,23 @@ import { getMemoryAdminToken, setMemoryAdminToken } from '@/api/auth-token'
 import { logoutHrAdmin } from '@/api/hirejudge'
 import type { ExecutionMode, RecommendationTier, RoleMode } from '@/types/hirejudge'
 
-export type WorkspaceView = 'agent' | 'screening' | 'pipeline' | 'queue' | 'talent_pool' | 'offers' | 'governance'
+export type WorkspaceView =
+  | 'agent'
+  | 'screening'
+  | 'pipeline'
+  | 'queue'
+  | 'talent_pool'
+  | 'offers'
+  | 'knowledge'
+  | 'governance'
 export type OfferCenterTab = 'offers' | 'outbox'
 export type GovernanceTab = 'sandbox' | 'lexicon' | 'audit' | 'eval'
 
 const SESSION_JOB_KEY = 'hirejudge:active_job_id'
 const SESSION_BATCHES_KEY = 'hirejudge:active_batch_ids'
+const SESSION_THREAD_KEY = 'hirejudge:active_thread_id'
 const THEME_STORAGE_KEY = 'hirejudge_theme'
-const WHITELIST_KEYS = new Set([SESSION_JOB_KEY, SESSION_BATCHES_KEY])
+const WHITELIST_KEYS = new Set([SESSION_JOB_KEY, SESSION_BATCHES_KEY, SESSION_THREAD_KEY])
 
 function readInitialDarkMode(): boolean {
   try {
@@ -358,6 +367,11 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 
   confirmEnterAdmin: (accessToken, username) => {
     setMemoryAdminToken(accessToken)
+    try {
+      window.sessionStorage.removeItem(SESSION_THREAD_KEY)
+    } catch {
+      // 忽略
+    }
     set((s) => ({
       role: 'hr_admin',
       hasConfirmedAdminInSession: true,
@@ -390,7 +404,12 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         query.meta?.sensitivity === 'admin_only' || query.meta?.hasPlaintextPii === true,
     })
 
-    // 3. 扫描清理本地存储（仅留白名单 active_job_id 与 active_batch_ids）
+    // 3. 扫描清理本地存储（仅留白名单 active_job_id 与 active_batch_ids，同步清空会话指针防跨视角引用）
+    try {
+      window.sessionStorage.removeItem(SESSION_THREAD_KEY)
+    } catch {
+      // 忽略
+    }
     purgeNonWhitelistStorage()
 
     // 4. 瞬间回归盲筛状态树并重水合当前壳体
