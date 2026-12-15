@@ -7,6 +7,7 @@ import type {
   AgentFileListItem,
   AgentMemoryItem,
   AgentPlanItem,
+  AgentStageEvent,
   AgentStepEvent,
   AgentThreadDetail,
   AgentThreadSummary,
@@ -64,6 +65,22 @@ export function fetchJobs(ctx: AuthContext) {
     method: 'GET',
     ...ctx,
   })
+}
+
+export function updateJobStatus(
+  jobId: string,
+  status: 'active' | 'draft' | 'archived',
+  ctx: AuthContext
+) {
+  return apiRequest<{ id: string; title: string; status: string }>(
+    `/api/v1/jobs/${encodeURIComponent(jobId)}/status`,
+    {
+      method: 'POST',
+      adminOnly: true,
+      body: JSON.stringify({ status }),
+      ...ctx,
+    }
+  )
 }
 
 export function fetchCandidateFeed(jobId: string, ctx: AuthContext) {
@@ -220,14 +237,23 @@ export function createJob(body: CreateJobInput, ctx: AuthContext) {
   })
 }
 
+export function updateJob(jobId: string, body: CreateJobInput, ctx: AuthContext) {
+  return apiRequest<JobProfile>(`/api/v1/jobs/${encodeURIComponent(jobId)}`, {
+    method: 'PUT',
+    adminOnly: true,
+    body: JSON.stringify(body),
+    ...ctx,
+  })
+}
+
 export function parseJobDescription(
-  body: { title: string; description: string },
+  body: { title: string; department?: string; description: string },
   ctx: AuthContext
 ) {
   return apiRequest<ParsedJdDraft>('/api/v1/jobs/parse-jd', {
     method: 'POST',
     adminOnly: true,
-    timeoutMs: 60000,
+    timeoutMs: 90000,
     body: JSON.stringify(body),
     ...ctx,
   })
@@ -747,6 +773,7 @@ export interface AgentStreamHandlers {
   onResetDelta?: () => void
   onTitle?: (threadId: string, title: string) => void
   onPlan?: (items: AgentPlanItem[]) => void
+  onStage?: (item: AgentStageEvent) => void
   onAgentStep?: (step: AgentStepEvent) => void
   onToolCall?: (call: AgentToolCallEvent) => void
   onToolResult?: (res: AgentToolResultEvent) => void
@@ -803,6 +830,8 @@ async function consumeAgentSseResponse(res: Response, handlers: AgentStreamHandl
       } else if (eventName === 'plan') {
         const items = Array.isArray(parsed.items) ? (parsed.items as AgentPlanItem[]) : []
         handlers.onPlan?.(items)
+      } else if (eventName === 'stage') {
+        handlers.onStage?.(parsed as unknown as AgentStageEvent)
       } else if (eventName === 'agent_step') {
         handlers.onAgentStep?.(parsed as unknown as AgentStepEvent)
       } else if (eventName === 'tool_call') {

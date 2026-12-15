@@ -14,6 +14,7 @@ from agents.copilot_tools import tool_compare_candidates_pk, tool_get_candidate_
 from agents.interview_agent import generate_p0_interview_questions
 from agents.llm_client import call_llm_json, is_llm_configured
 from agents.runtime.context import ActionProposal, RunContext
+from agents.runtime.guards import format_candidate_display
 from agents.runtime.registry import ADMIN_ONLY, ALL_ROLES, Risk, ToolResult, register_tool
 from agents.tools.resume_tools import _resolve_resume_row
 from db.pool import get_db_pool
@@ -65,7 +66,7 @@ class BuildPkTableArgs(BaseModel):
 
 @register_tool(
     name="build_pk_table",
-    description="构建 2~10 位候选人的四维得分、核心技能、量化成果与关键风险横向 PK 对比矩阵",
+    description="构建 2~10 位候选人的四维得分、核心技能、量化成果与关键风险横向对比矩阵",
     args_model=BuildPkTableArgs,
     risk=Risk.READ,
     roles=ALL_ROLES,
@@ -93,7 +94,7 @@ class GenerateInterviewGuideArgs(BaseModel):
 
 @register_tool(
     name="generate_interview_guide",
-    description="按目标岗位、履历亮点与能力空白定制 5 道 P0 级必问面试题（含递进追问与评分参考）",
+    description="按目标岗位、履历亮点与能力缺口定制 5 道核心必问面试题（含递进追问与评分参考）",
     args_model=GenerateInterviewGuideArgs,
     risk=Risk.COMPUTE,
     roles=ALL_ROLES,
@@ -135,7 +136,7 @@ async def tool_generate_interview_guide(args: GenerateInterviewGuideArgs, ctx: R
     )
     return ToolResult(
         ok=True,
-        summary=f"已为 {r_row['candidate_code']} 生成 {len(questions)} 道定制面试题（轮次：{args.interview_round}）",
+        summary=f"已为 {format_candidate_display(r_row['candidate_code'])} 生成 {len(questions)} 道定制面试题（轮次：{args.interview_round}）",
         data={
             "candidateId": str(r_row["id"]),
             "jobId": str(r_row["job_id"]),
@@ -173,7 +174,11 @@ async def tool_digest_interview_notes(args: DigestInterviewNotesArgs, _ctx: RunC
 
     if is_llm_configured():
         parsed = await call_llm_json(
-            system_prompt="你是专业招聘面评整理助手。请将原始面评整理为 JSON: {\"decision\":\"pass|reject\", \"score\": 0-100整数, \"summary\": \"客观精炼面评<=120字\", \"talentTags\": [\"标签1\"]}",
+            system_prompt=(
+                "你是专业招聘面评整理助手。请将原始面评整理为 JSON: "
+                '{"decision":"pass|reject", "score": 0-100整数, "summary": "客观精炼面评<=120字", "talentTags": ["标签1"]}。'
+                "所有字段严禁使用任何表情符号（Emoji）、图标符号或颜文字，保持正式书面表达。"
+            ),
             user_prompt=notes,
         )
         if isinstance(parsed, dict):
@@ -269,7 +274,7 @@ class ProposeSaveGuideArgs(BaseModel):
 
 @register_tool(
     name="propose_save_guide",
-    description="提议为候选人重新生成并持久化保存 5 道 P0 级面试题库（交由总控经权限闸门执行）",
+    description="提议为候选人重新生成并持久化保存 5 道核心必问面试题库（交由总控经权限闸门执行）",
     args_model=ProposeSaveGuideArgs,
     risk=Risk.COMPUTE,
     roles=ADMIN_ONLY,
@@ -290,8 +295,8 @@ async def tool_propose_save_guide(args: ProposeSaveGuideArgs, ctx: RunContext) -
     proposal = ActionProposal(
         action_name="save_interview_guide",
         args={"jobId": str(r_row["job_id"]), "candidateId": str(r_row["id"]), "candidateCode": r_row["candidate_code"]},
-        summary=f"为 {r_row['candidate_code']} 生成并保存 P0 级必问面试题单",
-        preview={"候选人代号": r_row["candidate_code"], "岗位ID": str(r_row["job_id"])},
+        summary=f"为 {format_candidate_display(r_row['candidate_code'])} 生成并保存核心必问面试题单",
+        preview={"候选人": format_candidate_display(r_row["candidate_code"]), "岗位ID": str(r_row["job_id"])},
         editable_fields=[],
     )
     return ToolResult(ok=True, summary=proposal.summary, data=proposal.to_dict(), proposals=[proposal])

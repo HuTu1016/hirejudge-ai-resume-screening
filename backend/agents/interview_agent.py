@@ -16,23 +16,23 @@ _DIMENSION_SPECS: list[tuple[str, str]] = [
     ("project_deep_dive", "核心项目真实性拆解"),
     ("architecture_boundary", "复杂场景与边界风控"),
     ("quantified_impact", "业务成果与量化归因"),
-    ("gap_and_risk", "岗位 Gap 与简历疑点"),
+    ("gap_and_risk", "岗位差距与简历疑点"),
 ]
 
 _INTERVIEW_SYSTEM_PROMPT = """你是智筛(HireJudge)的首席面试官出题专家，精通全行业所有企业职能（研发架构、产品运营、B2B/B2C销售、财务审计、企业法务、人力资源、供应链等）。
-请严格基于提供的【目标岗位】、【候选人脱敏简历原文】、【命中与缺失能力】与【风控提示】，输出严格 5 道 P0 级必问深度面试题，覆盖以下 5 个固定维度（每个维度恰好 1 题）：
+请严格基于提供的【目标岗位】、【候选人脱敏简历原文】、【命中与缺失能力】与【风控提示】，输出严格 5 道核心必问深度面试题，覆盖以下 5 个固定维度（每个维度恰好 1 题）：
 1. core_skill（专业技能与底层深度）：针对简历明确提到的核心专业技能/工具/方法论，考察底层原理与高阶实务，拒绝表面概念题；
 2. project_deep_dive（核心项目真实性拆解）：锚定简历中的具体项目/业务案例，剥离团队光环追问候选人本人的核心决策与难点攻克；
 3. architecture_boundary（复杂场景与边界风控）：结合简历项目场景设定高并发/极端故障/业务合规/大单丢单等边界压测情境；
 4. quantified_impact（业务成果与量化归因）：针对简历中的数据指标/业绩成果，核验口径真实性、复盘投入产出与可复用方法；
-5. gap_and_risk（岗位 Gap 与简历疑点）：直击岗位必需要求但简历证据不足的空白项，或时间线/红线/越狱等风控疑点。
+5. gap_and_risk（岗位差距与简历疑点）：直击岗位必需要求但简历证据不足的能力缺口，或时间线/红线/越狱等风控疑点。
 
 必须严格输出合法 JSON：
 {
   "questions": [
     {
       "dimension": "core_skill",
-      "question": "紧扣简历具体项目或技能的高质量P0提问（禁止空泛套话）",
+      "question": "紧扣简历具体项目或技能的高质量核心提问（禁止空泛套话）",
       "target_evidence": "引用简历中触发本问题的具体经历或技能事实（<=60字）",
       "follow_ups": ["递进追问1（防背模板）", "递进追问2（压测边界）"],
       "evaluation_rubric": "高分信号：...；风险红旗：..."
@@ -43,7 +43,8 @@ _INTERVIEW_SYSTEM_PROMPT = """你是智筛(HireJudge)的首席面试官出题专
 铁律：
 1. 必须随目标岗位自动切换专业话术（非技术岗绝不生硬套用代码/架构词汇）；
 2. 严禁虚构简历中未出现的公司名、项目名或数字；
-3. 输出恰好 5 道题，每题 2 条 follow_ups，全部使用中文。"""
+3. 输出恰好 5 道题，每题 2 条 follow_ups，全部使用中文；
+4. 严禁在题目、追问、证据锚点或评分标准中使用任何表情符号（Emoji）、图标符号或颜文字，不使用 P0、Gap、CAND-001 等晦涩内部缩写，保持正式、严谨的专业书面语。"""
 
 
 def _extract_project_snippet(sanitized_text: str, sections: list[dict[str, Any]]) -> str:
@@ -154,7 +155,7 @@ def _build_deterministic_p0_questions(
             "id": "P0-5",
             "priority": "P0",
             "dimension": "gap_and_risk",
-            "dimension_label": "岗位 Gap 与简历疑点",
+            "dimension_label": "岗位差距与简历疑点",
             "question": f"对照本岗位要求，我们在简历中注意到「{gap_target}」或相关环节的直接实操证据偏少。请谈谈你过往最接近的相关经验，以及若接手该职责你计划如何在入职前 30 天快速补齐？",
             "target_evidence": risk_hint,
             "follow_ups": [
@@ -197,7 +198,7 @@ async def generate_p0_interview_questions(
         f"【岗位核心能力】：{', '.join(job.capabilities) or '通用综合能力'}\n"
         f"【岗位硬门槛】：{job.hard_gates_summary or '无'}\n"
         f"【已命中能力】：{', '.join(matched_skills) or '无'}\n"
-        f"【缺失能力 Gap】：{', '.join(missing_skills) or '无'}\n"
+        f"【缺失能力缺口】：{', '.join(missing_skills) or '无'}\n"
         f"【已有风险提示】：{'；'.join(risk_points[:3]) or '无'}\n"
         f"【候选人脱敏简历原文（节选）】：\n{(sanitized_text or '')[:2600]}"
     )

@@ -11,6 +11,15 @@ from agents.runtime.guards import TaintState
 
 RoleMode = Literal["interviewer_blind", "hr_admin"]
 ExecutionMode = Literal["review", "turbo"]
+TraceStage = Literal[
+    "thinking",
+    "planning",
+    "orchestration",
+    "sub_agent",
+    "tool_call",
+    "reflection",
+    "synthesis",
+]
 EventEmitter = Callable[[str, dict[str, Any]], Awaitable[None]]
 
 
@@ -33,7 +42,7 @@ class TokenBudget:
 
 @dataclass
 class StepRecord:
-    """单步工具或子智能体调用轨迹记录（落库 agent_runs.steps 并推送前端）。"""
+    """单步阶段/工具/子智能体调用轨迹记录（落库 agent_runs.steps 并推送前端）。"""
 
     agent: str
     tool: str
@@ -41,9 +50,17 @@ class StepRecord:
     ok: bool
     summary: str
     latency_ms: float
+    stage: TraceStage = "tool_call"
+    kind: Literal["stage", "agent", "tool"] = "tool"
+    detail: str | None = None
+    plan_items: list[dict[str, str]] | None = None
+    parent_agent: str | None = None
+    span_id: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        payload: dict[str, Any] = {
+            "kind": self.kind,
+            "stage": self.stage,
             "agent": self.agent,
             "tool": self.tool,
             "argsPreview": self.args_preview,
@@ -51,6 +68,15 @@ class StepRecord:
             "summary": self.summary,
             "latencyMs": self.latency_ms,
         }
+        if self.detail:
+            payload["detail"] = self.detail
+        if self.plan_items:
+            payload["planItems"] = self.plan_items
+        if self.parent_agent:
+            payload["parentAgent"] = self.parent_agent
+        if self.span_id:
+            payload["spanId"] = self.span_id
+        return payload
 
 
 @dataclass

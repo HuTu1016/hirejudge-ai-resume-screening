@@ -3,6 +3,7 @@ import {
   AlertCircle,
   ArrowUp,
   ArrowUpRight,
+  AtSign,
   BookOpen,
   Bot,
   Brain,
@@ -18,10 +19,9 @@ import {
   FileSpreadsheet,
   FileText,
   FileUp,
-  Folder,
   Globe,
   Hand,
-  Laptop,
+  Image as ImageIcon,
   Paperclip,
   Plus,
   RotateCcw,
@@ -29,6 +29,7 @@ import {
   ShieldCheck,
   Square,
   Terminal,
+  UserCheck,
   X,
   Zap,
 } from 'lucide-react'
@@ -37,6 +38,8 @@ import {
   fetchAgentThreadDetail,
   fetchAgentThreads,
   fetchCandidateDetail,
+  fetchCandidateFeed,
+  fetchKbDocuments,
   renameAgentThread,
   resumeAgentRunStream,
   streamAgentChat,
@@ -45,16 +48,64 @@ import {
   uploadAgentFile,
 } from '@/api/hirejudge'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { useWorkbenchStore } from '@/stores/workbench-store'
+import {
+  formatAgentTraceBadge,
+  formatCandidateLabel,
+  formatDisplayText,
+  formatEvidenceTag,
+} from '@/utils/formatters'
 import { cn } from '@/lib/utils'
 import type {
   AgentActionExecuted,
   AgentApprovalRequest,
   AgentPlanItem,
+  AgentStageEvent,
+  AgentStepEvent,
+  AgentTraceStage,
   AgentUploadedFile,
+  CandidateSummary,
   CopilotCitationItem,
   JobProfile,
+  KbDocumentItem,
 } from '@/types/hirejudge'
+
+/** 与左侧导航栏一致的岗位 JD 专属几何图标。 */
+function JdBadgeIcon({ className }: { className?: string }) {
+  return (
+    <svg
+      viewBox="0 0 18 18"
+      fill="none"
+      aria-hidden="true"
+      className={className}
+      width="14"
+      height="14"
+    >
+      <rect
+        x="1.5"
+        y="2"
+        width="15"
+        height="14"
+        rx="3.5"
+        stroke="currentColor"
+        strokeWidth="1.45"
+      />
+      <text
+        x="9"
+        y="11.6"
+        textAnchor="middle"
+        fill="currentColor"
+        fontSize="6.8"
+        fontWeight="700"
+        fontFamily="system-ui, -apple-system, sans-serif"
+        letterSpacing="-0.2"
+      >
+        JD
+      </text>
+    </svg>
+  )
+}
 
 /** 将总耗时换算为易读中文时长（ms / 秒 / 分秒 / 小时分）。 */
 function formatDuration(ms?: number): string | null {
@@ -73,7 +124,7 @@ function formatDuration(ms?: number): string | null {
 
 /** 图3：将单步思考/工具耗时换算为紧凑易读单位（ms / s / m / h）。 */
 function formatStepLatency(ms?: number): string | null {
-  if (ms === undefined || ms === null || !Number.isFinite(ms) || ms < 0) return null
+  if (ms === undefined || ms === null || !Number.isFinite(ms) || ms <= 0) return null
   if (ms < 1000) return `${Math.round(ms)}ms`
   if (ms < 60_000) return `${(ms / 1000).toFixed(1)}s`
   if (ms < 3_600_000) {
@@ -92,7 +143,9 @@ function renderInlineTokens(
   onClickCitation: (citation: CopilotCitationItem) => void
 ): React.ReactNode[] {
   const citationByTag = new Map(citations.map((c) => [c.tag.toUpperCase(), c]))
-  const parts = text.split(/(\*\*[^*]+\*\*|`[^`]+`|\[E\d+\]|\/api\/v1\/agent\/files\/[0-9a-f-]+\/download)/gi)
+  const parts = text.split(
+    /(\*\*[^*]+\*\*|`[^`]+`|\[(?:E|依据\s*)\d+\]|\/api\/v1\/agent\/files\/[0-9a-f-]+\/download)/gi
+  )
   return parts.map((part, idx) => {
     if (!part) return null
     if (part.startsWith('/api/v1/agent/files/') && part.endsWith('/download')) {
@@ -111,7 +164,7 @@ function renderInlineTokens(
     if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
       return (
         <strong key={idx} className="font-semibold text-[#18181b]">
-          {part.slice(2, -2)}
+          {formatDisplayText(part.slice(2, -2))}
         </strong>
       )
     }
@@ -121,13 +174,14 @@ function renderInlineTokens(
           key={idx}
           className="rounded-[5px] bg-[#f1f3f5] px-1.5 py-0.5 font-mono text-[12.5px] text-[#18181b]"
         >
-          {part.slice(1, -1)}
+          {formatDisplayText(part.slice(1, -1))}
         </code>
       )
     }
-    const evMatch = /^\[(E\d+)\]$/.exec(part)
+    const evMatch = /^\[(?:E|依据\s*)(\d+)\]$/i.exec(part)
     if (evMatch) {
-      const tag = evMatch[1].toUpperCase()
+      const num = evMatch[1]
+      const tag = `E${num}`
       const hit = citationByTag.get(tag)
       if (hit) {
         return (
@@ -135,15 +189,23 @@ function renderInlineTokens(
             key={idx}
             type="button"
             onClick={() => onClickCitation(hit)}
-            title={`${hit.candidateCode} · ${hit.section}：${hit.quote}`}
-            className="mx-0.5 inline-flex items-center rounded-md border border-[#dbeafe] bg-[#eff6ff] px-1.5 py-0 font-mono text-[11px] font-semibold text-[#1d4ed8] transition-colors hover:bg-[#1d4ed8] hover:text-white"
+            title={`${formatCandidateLabel(hit.candidateCode)} · ${hit.section}：${formatDisplayText(hit.quote)}`}
+            className="mx-0.5 inline-flex items-center rounded-md border border-[#dbeafe] bg-[#eff6ff] px-1.5 py-0 text-[11px] font-medium text-[#1d4ed8] transition-colors hover:bg-[#1d4ed8] hover:text-white"
           >
-            {tag}
+            依据 {num}
           </button>
         )
       }
+      return (
+        <span
+          key={idx}
+          className="mx-0.5 inline-flex items-center rounded-md border border-[#e4e5e9] bg-[#f4f4f5] px-1.5 py-0 text-[11px] font-medium text-[#52525b]"
+        >
+          依据 {num}
+        </span>
+      )
     }
-    return <React.Fragment key={idx}>{part}</React.Fragment>
+    return <React.Fragment key={idx}>{formatDisplayText(part)}</React.Fragment>
   })
 }
 
@@ -477,14 +539,75 @@ function CopilotMarkdown({
   return <div className="space-y-0.5">{blocks}</div>
 }
 
+const TRACE_STAGE_META: Record<AgentTraceStage, { badge: string; tone: string }> = {
+  thinking: { badge: 'Thinking', tone: 'is-thinking' },
+  planning: { badge: 'Planning', tone: 'is-planning' },
+  orchestration: { badge: 'Orchestration', tone: 'is-orchestration' },
+  sub_agent: { badge: 'Sub-Agent', tone: 'is-sub-agent' },
+  tool_call: { badge: 'Tool Call', tone: 'is-tool-call' },
+  reflection: { badge: 'Reflection', tone: 'is-reflection' },
+  synthesis: { badge: 'Synthesis', tone: 'is-synthesis' },
+}
+
+function inferTraceStage(entry: {
+  stage?: AgentTraceStage
+  kind?: 'stage' | 'agent' | 'tool'
+  name?: string
+  ok?: boolean
+}): AgentTraceStage {
+  if (entry.stage && entry.stage in TRACE_STAGE_META) return entry.stage
+  if (entry.name === 'plan_tasks') return 'planning'
+  if (entry.name === 'delegate' || entry.name === 'delegate_parallel') return 'orchestration'
+  if (entry.kind === 'agent') return 'sub_agent'
+  if (entry.ok === false) return 'reflection'
+  return 'tool_call'
+}
+
+/** 将同一 spanId 下的子工具/反思步骤归拢到其所属 Sub-Agent 节点下方，保证并发执行时仍呈清晰层级。 */
+function organizeTraceTimeline(entries: TraceEntry[]): Array<{ entry: TraceEntry; nested: boolean }> {
+  const parentSpanIds = new Set(
+    entries.filter((e) => e.stage === 'sub_agent' && e.spanId).map((e) => e.spanId as string)
+  )
+  const childrenBySpan = new Map<string, TraceEntry[]>()
+  for (const e of entries) {
+    if (e.stage !== 'sub_agent' && e.spanId && parentSpanIds.has(e.spanId)) {
+      const list = childrenBySpan.get(e.spanId) ?? []
+      list.push(e)
+      childrenBySpan.set(e.spanId, list)
+    }
+  }
+  const ordered: Array<{ entry: TraceEntry; nested: boolean }> = []
+  for (const e of entries) {
+    if (e.stage !== 'sub_agent' && e.spanId && parentSpanIds.has(e.spanId)) {
+      continue
+    }
+    ordered.push({ entry: e, nested: Boolean(e.parentAgent && e.stage !== 'sub_agent') })
+    if (e.stage === 'sub_agent' && e.spanId) {
+      const kids = childrenBySpan.get(e.spanId)
+      if (kids?.length) {
+        for (const kid of kids) {
+          ordered.push({ entry: kid, nested: true })
+        }
+      }
+    }
+  }
+  return ordered
+}
+
 interface TraceEntry {
-  kind: 'agent' | 'tool'
+  kind: 'stage' | 'agent' | 'tool'
+  stage: AgentTraceStage
   agent: string
   name: string
   summary: string
   argsPreview?: string
+  detail?: string
+  planItems?: AgentPlanItem[]
+  parentAgent?: string
+  spanId?: string
   ok?: boolean
   latencyMs?: number
+  live?: boolean
 }
 
 interface ApprovalStateItem extends AgentApprovalRequest {
@@ -498,6 +621,7 @@ interface Turn {
   attachedFiles: AgentUploadedFile[]
   brief?: string
   thinking?: string
+  streamingThinking?: string
   content: string
   jobId: string | null
   plan: AgentPlanItem[]
@@ -747,6 +871,133 @@ const starters = [
 ]
 
 /** 通用多智能体工作区（Codex 极简工作台布局），支持多步规划、内联审批恢复、一键撤销与通用附件分析。 */
+type PendingAttachment = AgentUploadedFile & {
+  previewUrl?: string
+  isImage?: boolean
+}
+
+type PinnedMention = {
+  kind: 'candidate' | 'kb'
+  id: string
+  label: string
+  code?: string
+}
+
+const SLASH_COMMANDS = [
+  {
+    cmd: '/对比',
+    aliases: ['duibi', 'pk', 'compare', '对比'],
+    label: '横向对比高分候选人',
+    template: '请横向对比当前岗位排名前三的候选人，列出各自核心优势、岗位差距与录用建议。',
+  },
+  {
+    cmd: '/面试题',
+    aliases: ['mianshi', 'interview', '面试'],
+    label: '为指定候选人定制核心必问题',
+    template: '请结合候选人简历原文与岗位差距，定制 5 道核心面试追问题及考察要点。',
+  },
+  {
+    cmd: '/漏斗',
+    aliases: ['loudou', 'funnel', '漏斗'],
+    label: '诊断当前岗位淘汰瓶颈与模拟放宽规则',
+    template: '请诊断当前岗位的筛选漏斗与淘汰瓶颈，并模拟放宽某条核心门槛后的通过率变化。',
+  },
+  {
+    cmd: '/周报',
+    aliases: ['zhoubao', 'report', '周报'],
+    label: '生成当前或全公司招聘进度周报',
+    template: '请汇总当前招聘进度、各岗位候选人分布与待推进事项，生成一份正式的招聘进度周报。',
+  },
+  {
+    cmd: '/约面',
+    aliases: ['yuemian', 'schedule', '约面'],
+    label: '粘贴腾讯会议信息并起草约面邮件',
+    template: '请根据以下面试时间与腾讯会议信息，为候选人起草一封正式的面试邀请邮件：',
+  },
+  {
+    cmd: '/制度',
+    aliases: ['zhidu', 'kb', 'policy', '制度'],
+    label: '检索试用期、社保、定薪等公司规章',
+    template: '请检索企业知识库中的相关规章制度，解答以下问题：',
+  },
+] as const
+
+function extractInlineSlash(text: string, caret: number): { start: number; end: number; query: string } | null {
+  const before = text.slice(0, caret)
+  const match = before.match(/(?:^|\s)\/([^\s/]{0,16})$/)
+  if (!match) return null
+  const slashPos = before.lastIndexOf('/')
+  if (slashPos < 0) return null
+  return { start: slashPos, end: caret, query: match[1] }
+}
+
+const MAX_PROMPT_LENGTH = 6000
+const IMAGE_FILE_EXTS = new Set(['png', 'jpg', 'jpeg', 'webp', 'bmp', 'gif'])
+const ALLOWED_UPLOAD_EXTS = new Set([
+  'pdf',
+  'docx',
+  'txt',
+  'xlsx',
+  'csv',
+  'md',
+  'json',
+  'png',
+  'jpg',
+  'jpeg',
+  'webp',
+  'bmp',
+  'gif',
+])
+
+function getFileExt(fileName: string): string {
+  const parts = fileName.toLowerCase().split('.')
+  return parts.length > 1 ? parts[parts.length - 1] : ''
+}
+
+function isImageFile(file: File): boolean {
+  return file.type.startsWith('image/') || IMAGE_FILE_EXTS.has(getFileExt(file.name))
+}
+
+function extractInlineMention(text: string, caret: number): { start: number; end: number; query: string } | null {
+  const before = text.slice(0, caret)
+  const match = before.match(/(?:^|[\s，。、；：！？(（[【])@([^\s@]{0,24})$/)
+  if (!match) return null
+  const atPos = before.lastIndexOf('@')
+  if (atPos < 0) return null
+  return { start: atPos, end: caret, query: match[1] }
+}
+
+function formatPastedImageName(file: File): File {
+  const rawName = (file.name || '').trim()
+  if (rawName && rawName.toLowerCase() !== 'image.png' && rawName.toLowerCase() !== 'blob') {
+    return file
+  }
+  const now = new Date()
+  const hh = String(now.getHours()).padStart(2, '0')
+  const mm = String(now.getMinutes()).padStart(2, '0')
+  const ss = String(now.getSeconds()).padStart(2, '0')
+  const extFromMime = (file.type.split('/')[1] || 'png').replace('jpeg', 'jpg')
+  const safeExt = IMAGE_FILE_EXTS.has(extFromMime) ? extFromMime : 'png'
+  return new File([file], `截图-${hh}${mm}${ss}.${safeExt}`, {
+    type: file.type || 'image/png',
+    lastModified: Date.now(),
+  })
+}
+
+function formatFileSizeShort(bytes?: number): string {
+  if (!bytes || bytes <= 0) return ''
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(bytes < 10 * 1024 ? 1 : 0)} KB`
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+}
+
+function getFileExtTone(ext: string): 'pdf' | 'doc' | 'sheet' | 'text' {
+  if (ext === 'pdf') return 'pdf'
+  if (ext === 'docx' || ext === 'doc') return 'doc'
+  if (ext === 'xlsx' || ext === 'csv') return 'sheet'
+  return 'text'
+}
+
 export function CopilotPanel({
   visible,
   jobs,
@@ -757,7 +1008,7 @@ export function CopilotPanel({
   pinThreadRequest,
   renameThreadRequest,
   onThreads,
-  onUpload,
+  onUpload: _onUpload,
   onDataMutated,
   executionMode = 'review',
   turboRemainingMin = null,
@@ -786,18 +1037,29 @@ export function CopilotPanel({
   const [loadingThreadId, setLoadingThreadId] = React.useState<string | null>(null)
   const [input, setInput] = React.useState('')
   const [jobScope, setJobScope] = React.useState<string | null>(null)
-  const [pendingFiles, setPendingFiles] = React.useState<AgentUploadedFile[]>([])
+  const [pendingFiles, setPendingFiles] = React.useState<PendingAttachment[]>([])
+  const [previewImage, setPreviewImage] = React.useState<{ url: string; name: string } | null>(null)
   const [uploadingAttachment, setUploadingAttachment] = React.useState(false)
   const [streamingIds, setStreamingIds] = React.useState<string[]>([])
   const [dragging, setDragging] = React.useState(false)
   const [nowMs, setNowMs] = React.useState(() => Date.now())
   const [copiedKey, setCopiedKey] = React.useState<string | null>(null)
   const [permMenuOpen, setPermMenuOpen] = React.useState(false)
+  const [inlineMentionRange, setInlineMentionRange] = React.useState<{ start: number; end: number } | null>(null)
+  const [scopeQuery, setScopeQuery] = React.useState('')
+  const [scopeHighlightIdx, setScopeHighlightIdx] = React.useState(0)
+  const [mentionCandidates, setMentionCandidates] = React.useState<CandidateSummary[]>([])
+  const [mentionDocs, setMentionDocs] = React.useState<KbDocumentItem[]>([])
+  const [pinnedMentions, setPinnedMentions] = React.useState<PinnedMention[]>([])
+  const [slashRange, setSlashRange] = React.useState<{ start: number; end: number } | null>(null)
+  const [slashQuery, setSlashQuery] = React.useState('')
+  const [slashHighlightIdx, setSlashHighlightIdx] = React.useState(0)
 
   const streamsRef = React.useRef<Map<string, AbortController>>(new Map())
   const inputRef = React.useRef<HTMLTextAreaElement>(null)
-  const jobSelectRef = React.useRef<HTMLSelectElement>(null)
-  const fileRef = React.useRef<HTMLInputElement>(null)
+  const inlineMentionRef = React.useRef<HTMLDivElement>(null)
+  const slashMenuRef = React.useRef<HTMLDivElement>(null)
+  const pendingFilesRef = React.useRef<PendingAttachment[]>([])
   const attachRef = React.useRef<HTMLInputElement>(null)
   const end = React.useRef<HTMLDivElement>(null)
   const depth = React.useRef(0)
@@ -825,58 +1087,84 @@ export function CopilotPanel({
       try {
         const detail = await fetchAgentThreadDetail(backendId, { roleMode: role, viewEpoch: epoch })
         if (useWorkbenchStore.getState().viewEpoch !== epoch) return
-        const hydratedTurns: Turn[] = detail.turns.map((t) => ({
-          question: t.question,
-          attachedFiles: [],
-          brief: t.brief || undefined,
-          thinking: t.thinking || undefined,
-          content: t.content,
-          jobId: null,
-          plan: [],
-          trace: t.trace.map((tr) => ({
+        const hydratedTurns: Turn[] = detail.turns.map((t) => {
+          const hydratedTrace: TraceEntry[] = t.trace.map((tr) => ({
             kind: tr.kind,
+            stage: inferTraceStage({
+              stage: tr.stage,
+              kind: tr.kind,
+              name: tr.name,
+              ok: tr.ok ?? undefined,
+            }),
             agent: tr.agent,
             name: tr.name,
             summary: tr.summary,
             argsPreview: tr.argsPreview ?? undefined,
+            detail: tr.detail ?? undefined,
+            planItems: tr.planItems ?? undefined,
+            parentAgent: tr.parentAgent ?? undefined,
+            spanId: tr.spanId ?? undefined,
             ok: tr.ok ?? undefined,
             latencyMs: tr.latencyMs ?? undefined,
-          })),
-          approvals: t.approvals.map((a) => ({
-            actionId: a.actionId,
-            action: a.action,
-            label: a.label,
-            risk: a.risk,
-            args: a.args,
-            preview: a.preview,
-            editableFields: a.editableFields,
-            reasonHint: a.reasonHint,
-            resolved:
-              a.status === 'approved'
-                ? 'approved'
-                : a.status === 'rejected'
-                  ? 'rejected'
-                  : undefined,
-            expiredHint:
-              a.status === 'voided' || a.status === 'expired'
-                ? '该待审批动作已失效或被系统作废。'
-                : a.status === 'pending' && !a.actionable
-                  ? '挂起令牌已随刷新/视角变化失效，请重新发起指令。'
-                  : undefined,
-          })),
-          executed: t.executed.map((ex) => ({
-            ledgerId: ex.ledgerId,
-            action: ex.action,
-            label: ex.label,
-            undoable: ex.undoable,
-            undoUntil: ex.undoUntil,
-            undone: ex.undone,
-            result: ex.result,
-          })),
-          citations: [],
-          startedAt: Date.parse(t.createdAt) || Date.now(),
-          durationMs: t.durationMs ?? undefined,
-        }))
+          }))
+          if (t.thinking && !hydratedTrace.some((tr) => tr.stage === 'thinking')) {
+            const preview = t.thinking.replace(/\s+/g, ' ').trim()
+            hydratedTrace.unshift({
+              kind: 'stage',
+              stage: 'thinking',
+              agent: 'OmniSupervisor',
+              name: 'thinking',
+              summary: `推理分析：${preview.slice(0, 64)}${preview.length > 64 ? '…' : ''}`,
+              detail: t.thinking,
+              ok: true,
+            })
+          }
+          const planStep = [...hydratedTrace].reverse().find((tr) => tr.stage === 'planning' && tr.planItems?.length)
+          return {
+            question: t.question,
+            attachedFiles: [],
+            brief: t.brief || undefined,
+            thinking: t.thinking || undefined,
+            content: t.content,
+            jobId: null,
+            plan: planStep?.planItems ?? [],
+            trace: hydratedTrace,
+            approvals: t.approvals.map((a) => ({
+              actionId: a.actionId,
+              action: a.action,
+              label: a.label,
+              risk: a.risk,
+              args: a.args,
+              preview: a.preview,
+              editableFields: a.editableFields,
+              reasonHint: a.reasonHint,
+              resolved:
+                a.status === 'approved'
+                  ? 'approved'
+                  : a.status === 'rejected'
+                    ? 'rejected'
+                    : undefined,
+              expiredHint:
+                a.status === 'voided' || a.status === 'expired'
+                  ? '该待审批动作已失效或被系统作废。'
+                  : a.status === 'pending' && !a.actionable
+                    ? '挂起令牌已随刷新/视角变化失效，请重新发起指令。'
+                    : undefined,
+            })),
+            executed: t.executed.map((ex) => ({
+              ledgerId: ex.ledgerId,
+              action: ex.action,
+              label: ex.label,
+              undoable: ex.undoable,
+              undoUntil: ex.undoUntil,
+              undone: ex.undone,
+              result: ex.result,
+            })),
+            citations: [],
+            startedAt: Date.parse(t.createdAt) || Date.now(),
+            durationMs: t.durationMs ?? undefined,
+          }
+        })
         setThreads((prev) =>
           prev.map((th) =>
             th.id === uiId || th.backendThreadId === backendId
@@ -1102,19 +1390,119 @@ export function CopilotPanel({
     }
   }, [current, visible, storeActiveCandidateId])
 
+  React.useEffect(() => {
+    pendingFilesRef.current = pendingFiles
+  }, [pendingFiles])
+
+  React.useEffect(() => {
+    return () => {
+      for (const item of pendingFilesRef.current) {
+        if (item.previewUrl) URL.revokeObjectURL(item.previewUrl)
+      }
+    }
+  }, [])
+
+  React.useEffect(() => {
+    const el = inputRef.current
+    if (!el) return
+    if (typeof CSS !== 'undefined' && typeof CSS.supports === 'function' && CSS.supports('field-sizing', 'content')) {
+      return
+    }
+    el.style.height = 'auto'
+    el.style.height = `${Math.min(Math.max(el.scrollHeight, 68), 220)}px`
+  }, [input])
+
+  React.useEffect(() => {
+    if (!visible) return
+    let cancelled = false
+    fetchKbDocuments({ roleMode: storeRole, viewEpoch: storeViewEpoch })
+      .then((docs) => {
+        if (!cancelled) setMentionDocs(docs.slice(0, 12))
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [visible, storeRole, storeViewEpoch])
+
+  React.useEffect(() => {
+    if (!visible || !jobId) {
+      setMentionCandidates([])
+      return
+    }
+    let cancelled = false
+    fetchCandidateFeed(jobId, { roleMode: storeRole, viewEpoch: storeViewEpoch })
+      .then((feed) => {
+        if (!cancelled) setMentionCandidates(feed.candidates.slice(0, 12))
+      })
+      .catch(() => {
+        if (!cancelled) setMentionCandidates([])
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [visible, jobId, storeRole, storeViewEpoch])
+
+  React.useEffect(() => {
+    if (!previewImage) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setPreviewImage(null)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [previewImage])
+
+  function removePendingFile(fileId: string) {
+    setPendingFiles((prev) => {
+      const target = prev.find((x) => x.fileId === fileId)
+      if (target?.previewUrl) {
+        if (previewImage?.url === target.previewUrl) setPreviewImage(null)
+        URL.revokeObjectURL(target.previewUrl)
+      }
+      return prev.filter((x) => x.fileId !== fileId)
+    })
+  }
+
+  function clearAllPendingFiles() {
+    setPreviewImage(null)
+    setPendingFiles((prev) => {
+      for (const item of prev) {
+        if (item.previewUrl) URL.revokeObjectURL(item.previewUrl)
+      }
+      return []
+    })
+  }
+
   async function handleSelectAttachments(files: File[]) {
     if (!files.length || uploadingAttachment) return
     setUploadingAttachment(true)
     const epoch = storeViewEpoch
     try {
-      const uploaded: AgentUploadedFile[] = []
-      for (const f of files.slice(0, 3)) {
+      const uploaded: PendingAttachment[] = []
+      for (const rawFile of files.slice(0, 10)) {
+        const f = isImageFile(rawFile) ? formatPastedImageName(rawFile) : rawFile
         const res = await uploadAgentFile(f, { roleMode: storeRole, viewEpoch: epoch })
-        uploaded.push(res)
+        const imageFlag = isImageFile(f)
+        uploaded.push({
+          ...res,
+          isImage: imageFlag,
+          previewUrl: imageFlag ? URL.createObjectURL(f) : undefined,
+        })
       }
       if (useWorkbenchStore.getState().viewEpoch === epoch) {
         setPendingFiles((prev) => [...prev, ...uploaded])
-        showToast(`已挂载 ${uploaded.length} 个办公附件，可直接输入分析指令`)
+        const imgCount = uploaded.filter((item) => item.isImage).length
+        if (imgCount === uploaded.length) {
+          showToast(`已挂载 ${imgCount} 张图片，发送后将自动识别分析`)
+        } else if (imgCount > 0) {
+          showToast(`已挂载 ${uploaded.length} 个附件与图片，可直接发送或补充提问`)
+        } else {
+          showToast(`已挂载 ${uploaded.length} 个办公附件，可直接发送或输入分析指令`)
+        }
+      } else {
+        for (const item of uploaded) {
+          if (item.previewUrl) URL.revokeObjectURL(item.previewUrl)
+        }
       }
     } catch (err) {
       showToast(err instanceof Error ? err.message : '上传附件失败')
@@ -1136,24 +1524,60 @@ export function CopilotPanel({
 
   /** 发起多智能体任务流（支持同页面多会话独立并发执行，互不阻塞）。 */
   async function send(raw: string, useDrawerContext = false) {
-    const text = raw.trim().slice(0, 2500)
-    if (!text) return
+    const trimmed = raw.trim().slice(0, MAX_PROMPT_LENGTH)
+    const attached = [...pendingFiles]
+    const mentionedSnapshot = [...pinnedMentions]
+    if (!trimmed && attached.length === 0) return
+    const hasImages = attached.some((item) => item.isImage)
+    const allImages = attached.length > 0 && attached.every((item) => item.isImage)
+    const baseText =
+      trimmed ||
+      (allImages
+        ? '请识别并分析我上传的图片内容'
+        : hasImages
+          ? '请识别并分析我上传的图片与附件内容'
+          : '请读取并总结我上传的附件内容')
+    const candMentions = mentionedSnapshot.filter((m) => m.kind === 'candidate')
+    const kbMentions = mentionedSnapshot.filter((m) => m.kind === 'kb')
+    const refParts: string[] = []
+    if (candMentions.length > 0) {
+      refParts.push(`候选人：${candMentions.map((m) => m.label).join('、')}`)
+    }
+    if (kbMentions.length > 0) {
+      refParts.push(`知识库文档：${kbMentions.map((m) => `《${m.label}》`).join('、')}`)
+    }
+    const text = refParts.length > 0 ? `【已引用 ${refParts.join('；')}】\n${baseText}` : baseText
     const targetThread =
       useDrawerContext && current && streamsRef.current.has(current.id) ? undefined : current
     if (targetThread && streamsRef.current.has(targetThread.id)) return
 
     const role = storeRole
     const viewEpoch = storeViewEpoch
-    const candidateId = useDrawerContext ? storeActiveCandidateId : retainedContext?.candidateId ?? null
+    const candidateId =
+      useDrawerContext
+        ? storeActiveCandidateId
+        : candMentions.length === 1
+          ? candMentions[0].id
+          : retainedContext?.candidateId ?? null
     const targetJob = useDrawerContext ? storeActiveJobId : jobId
+    const mergedSelectedCandidateIds = Array.from(
+      new Set([
+        ...candMentions.map((m) => m.id),
+        ...(targetJob && targetJob === storeActiveJobId ? storeSelectedCandidateIds : []),
+      ])
+    ).slice(0, 5)
     const context = {
       jobId: targetJob,
       candidateId,
-      candidateCode: useDrawerContext ? activeCandidateCode : retainedContext?.candidateCode ?? null,
+      candidateCode:
+        useDrawerContext
+          ? activeCandidateCode
+          : candMentions.length === 1
+            ? candMentions[0].code ?? null
+            : retainedContext?.candidateCode ?? null,
     }
     const id = targetThread?.id ?? 'thread-' + ++threadSequence.current
     const index = targetThread?.turns.length ?? 0
-    const attached = [...pendingFiles]
     const startedAt = Date.now()
     const controller = new AbortController()
     streamsRef.current.set(id, controller)
@@ -1179,6 +1603,13 @@ export function CopilotPanel({
 
     setActive(id)
     setInput('')
+    setInlineMentionRange(null)
+    setSlashRange(null)
+    setPinnedMentions([])
+    setPreviewImage(null)
+    for (const item of attached) {
+      if (item.previewUrl) URL.revokeObjectURL(item.previewUrl)
+    }
     setPendingFiles([])
     addStreamingId(id)
     setThreads((previous) =>
@@ -1217,8 +1648,7 @@ export function CopilotPanel({
           message: text,
           jobId: targetJob,
           candidateId,
-          selectedCandidateIds:
-            targetJob && targetJob === storeActiveJobId ? storeSelectedCandidateIds.slice(0, 5) : [],
+          selectedCandidateIds: mergedSelectedCandidateIds,
           fileIds: attached.map((f) => f.fileId),
         },
         { roleMode: role, viewEpoch, signal: controller.signal },
@@ -1234,6 +1664,7 @@ export function CopilotPanel({
               ...turn,
               status: '正在深度思考与推理…',
               thinking: (turn.thinking ?? '') + chunk,
+              streamingThinking: (turn.streamingThinking ?? '') + chunk,
             })),
           onResetDelta: () =>
             updateTurn((turn) => ({
@@ -1251,16 +1682,69 @@ export function CopilotPanel({
             )
           },
           onPlan: (items) => updateTurn((turn) => ({ ...turn, plan: items })),
-          onAgentStep: (step) => {
+          onStage: (item: AgentStageEvent) =>
+            updateTurn((turn) => {
+              const stage = inferTraceStage({ stage: item.stage, kind: item.kind, name: item.name, ok: item.ok })
+              const nextEntry: TraceEntry = {
+                kind: item.kind ?? 'stage',
+                stage,
+                agent: item.agent,
+                name: item.name,
+                summary: item.summary,
+                argsPreview: item.argsPreview,
+                detail: item.detail,
+                planItems: item.planItems,
+                parentAgent: item.parentAgent,
+                spanId: item.spanId,
+                ok: item.ok,
+                latencyMs: item.latencyMs,
+              }
+              return {
+                ...turn,
+                status: stage === 'synthesis' ? undefined : item.summary,
+                streamingThinking: stage === 'thinking' ? '' : turn.streamingThinking,
+                plan: stage === 'planning' && item.planItems?.length ? item.planItems : turn.plan,
+                trace: [...turn.trace, nextEntry],
+              }
+            }),
+          onAgentStep: (step: AgentStepEvent) => {
             if (step.phase === 'start') {
               updateTurn((turn) => ({
                 ...turn,
                 status: step.summary,
                 trace: [
                   ...turn.trace,
-                  { kind: 'agent', agent: step.agent, name: step.label ?? step.agent, summary: step.summary },
+                  {
+                    kind: 'agent',
+                    stage: step.stage ?? 'sub_agent',
+                    agent: step.agent,
+                    name: step.label ?? step.agent,
+                    summary: step.summary,
+                    spanId: step.spanId,
+                    ok: true,
+                    live: true,
+                  },
                 ],
               }))
+            } else if (step.phase === 'end') {
+              updateTurn((turn) => {
+                const idx = step.spanId
+                  ? turn.trace.findIndex((tr) => tr.stage === 'sub_agent' && tr.spanId === step.spanId)
+                  : [...turn.trace]
+                      .reverse()
+                      .findIndex((tr) => tr.stage === 'sub_agent' && tr.agent === step.agent && tr.live)
+                const targetIdx = step.spanId ? idx : idx >= 0 ? turn.trace.length - 1 - idx : -1
+                if (targetIdx < 0) return turn
+                const nextTrace = [...turn.trace]
+                nextTrace[targetIdx] = {
+                  ...nextTrace[targetIdx],
+                  summary: step.summary || nextTrace[targetIdx].summary,
+                  latencyMs: step.latencyMs ?? nextTrace[targetIdx].latencyMs,
+                  ok: step.ok ?? true,
+                  live: false,
+                }
+                return { ...turn, trace: nextTrace }
+              })
             }
           },
           onToolResult: (res) =>
@@ -1269,11 +1753,14 @@ export function CopilotPanel({
               trace: [
                 ...turn.trace,
                 {
-                  kind: 'tool',
+                  kind: res.kind ?? 'tool',
+                  stage: inferTraceStage({ stage: res.stage, kind: res.kind ?? 'tool', name: res.tool, ok: res.ok }),
                   agent: res.agent,
                   name: res.tool,
                   summary: res.summary,
                   argsPreview: res.argsPreview,
+                  parentAgent: res.parentAgent,
+                  spanId: res.spanId,
                   ok: res.ok,
                   latencyMs: res.latencyMs,
                 },
@@ -1382,19 +1869,87 @@ export function CopilotPanel({
           onStatus: (_, status) => updateTurn((turn) => ({ ...turn, status })),
           onBrief: (briefText) => updateTurn((turn) => ({ ...turn, brief: briefText || turn.brief })),
           onThinking: (_, chunk) =>
-            updateTurn((turn) => ({ ...turn, thinking: (turn.thinking ?? '') + chunk })),
+            updateTurn((turn) => ({
+              ...turn,
+              thinking: (turn.thinking ?? '') + chunk,
+              streamingThinking: (turn.streamingThinking ?? '') + chunk,
+            })),
           onResetDelta: () => updateTurn((turn) => ({ ...turn, content: '' })),
+          onStage: (item: AgentStageEvent) =>
+            updateTurn((turn) => {
+              const stage = inferTraceStage({ stage: item.stage, kind: item.kind, name: item.name, ok: item.ok })
+              return {
+                ...turn,
+                streamingThinking: stage === 'thinking' ? '' : turn.streamingThinking,
+                trace: [
+                  ...turn.trace,
+                  {
+                    kind: item.kind ?? 'stage',
+                    stage,
+                    agent: item.agent,
+                    name: item.name,
+                    summary: item.summary,
+                    argsPreview: item.argsPreview,
+                    detail: item.detail,
+                    planItems: item.planItems,
+                    parentAgent: item.parentAgent,
+                    spanId: item.spanId,
+                    ok: item.ok,
+                    latencyMs: item.latencyMs,
+                  },
+                ],
+              }
+            }),
+          onAgentStep: (step: AgentStepEvent) => {
+            if (step.phase === 'start') {
+              updateTurn((turn) => ({
+                ...turn,
+                trace: [
+                  ...turn.trace,
+                  {
+                    kind: 'agent',
+                    stage: step.stage ?? 'sub_agent',
+                    agent: step.agent,
+                    name: step.label ?? step.agent,
+                    summary: step.summary,
+                    spanId: step.spanId,
+                    ok: true,
+                    live: true,
+                  },
+                ],
+              }))
+            } else if (step.phase === 'end') {
+              updateTurn((turn) => {
+                const targetIdx = step.spanId
+                  ? turn.trace.findIndex((tr) => tr.stage === 'sub_agent' && tr.spanId === step.spanId)
+                  : -1
+                if (targetIdx < 0) return turn
+                const nextTrace = [...turn.trace]
+                nextTrace[targetIdx] = {
+                  ...nextTrace[targetIdx],
+                  summary: step.summary || nextTrace[targetIdx].summary,
+                  latencyMs: step.latencyMs ?? nextTrace[targetIdx].latencyMs,
+                  ok: step.ok ?? true,
+                  live: false,
+                }
+                return { ...turn, trace: nextTrace }
+              })
+            }
+          },
           onToolResult: (res) =>
             updateTurn((turn) => ({
               ...turn,
               trace: [
                 ...turn.trace,
                 {
-                  kind: 'tool',
+                  kind: res.kind ?? 'tool',
+                  stage: inferTraceStage({ stage: res.stage, kind: res.kind ?? 'tool', name: res.tool, ok: res.ok }),
                   agent: res.agent,
                   name: res.tool,
                   summary: res.summary,
                   argsPreview: res.argsPreview,
+                  parentAgent: res.parentAgent,
+                  spanId: res.spanId,
                   ok: res.ok,
                   latencyMs: res.latencyMs,
                 },
@@ -1522,40 +2077,493 @@ export function CopilotPanel({
     })
   }
 
-  const renderComposer = (isHomeMode: boolean) => (
-    <div className="composer-stack">
-      {isHomeMode && (
-        <div className="composer-tray" aria-label="当前上下文">
-          <div className="composer-tray-left">
-            <span className="tray-item">
-              <Laptop size={13} aria-hidden />
-              <span>{hr ? 'HR 工作区' : '盲筛工作区'}</span>
-            </span>
-            <label className="tray-select-wrap">
-              <Folder size={13} aria-hidden />
-              <span className="sr">提问范围</span>
-              <select
-                ref={jobSelectRef}
-                className="tray-select"
-                value={retainedContext?.candidateId ? 'candidate' : jobId ?? ''}
-                aria-label="提问范围"
-                onChange={(event) => handleScopeChange(event.target.value)}
-              >
-                {retainedContext?.candidateId && (
-                  <option value="candidate">{retainedContext.candidateCode ?? '当前候选人'}</option>
+  const currentScopeValue = retainedContext?.candidateId ? 'candidate' : jobId ?? ''
+  const currentScopeKind: 'candidate' | 'job' | 'global' = retainedContext?.candidateId
+    ? 'candidate'
+    : activeJobObj
+      ? 'job'
+      : 'global'
+  const currentScopeLabel = retainedContext?.candidateId
+    ? formatCandidateLabel(retainedContext.candidateCode)
+    : activeJobObj
+      ? activeJobObj.title
+      : '全局任务'
+
+  type ScopeOptionItem = {
+    value: string
+    group: 'context' | 'jobs' | 'candidates' | 'kb'
+    kind: 'candidate' | 'global' | 'job' | 'mention_candidate' | 'mention_kb'
+    label: string
+    subtitle: string
+    refId?: string
+    refCode?: string
+  }
+
+  const scopeOptions = React.useMemo(() => {
+    const q = scopeQuery.trim().toLowerCase()
+    const items: ScopeOptionItem[] = []
+
+    if (retainedContext?.candidateId) {
+      const candLabel = formatCandidateLabel(retainedContext.candidateCode)
+      if (!q || candLabel.toLowerCase().includes(q) || '当前候选人'.includes(q)) {
+        items.push({
+          value: 'candidate',
+          group: 'context',
+          kind: 'candidate',
+          label: candLabel,
+          subtitle: '围绕当前候选人原文证据与风险点深度追问',
+        })
+      }
+    }
+
+    if (!q || '全局任务'.includes(q) || '通用办公'.includes(q) || '跨岗位'.includes(q)) {
+      items.push({
+        value: '',
+        group: 'context',
+        kind: 'global',
+        label: '全局任务',
+        subtitle: '跨岗位人才检索、企业制度问答与通用办公',
+      })
+    }
+
+    for (const job of jobs) {
+      const capText = job.capabilities.slice(0, 3).join(' · ')
+      const subtitle = capText || job.hardGatesSummary || '聚焦该岗位候选人筛选、对比与规则调优'
+      if (
+        !q ||
+        job.title.toLowerCase().includes(q) ||
+        capText.toLowerCase().includes(q) ||
+        job.hardGatesSummary.toLowerCase().includes(q)
+      ) {
+        items.push({
+          value: job.id,
+          group: 'jobs',
+          kind: 'job',
+          label: job.title,
+          subtitle,
+        })
+      }
+    }
+
+    for (const cand of mentionCandidates) {
+      const label = formatCandidateLabel(cand.maskedName)
+      const scoreVal = cand.overrideScore ?? cand.aiScore
+      const scoreText = Number.isFinite(scoreVal) ? `${scoreVal.toFixed(1)} 分` : '待评分'
+      const subtitle = `${scoreText} · ${cand.matchedSkills.slice(0, 3).join(' / ') || '点击引用该候选人'}`
+      if (
+        !q ||
+        label.toLowerCase().includes(q) ||
+        cand.maskedName.toLowerCase().includes(q) ||
+        cand.matchedSkills.some((s) => s.toLowerCase().includes(q)) ||
+        '候选人'.includes(q)
+      ) {
+        items.push({
+          value: `mention:cand:${cand.id}`,
+          group: 'candidates',
+          kind: 'mention_candidate',
+          label,
+          subtitle,
+          refId: cand.id,
+          refCode: cand.maskedName,
+        })
+      }
+    }
+
+    for (const doc of mentionDocs) {
+      const subtitle = doc.category ? `制度与知识库 · ${doc.category}` : '企业知识库文档'
+      if (
+        !q ||
+        doc.title.toLowerCase().includes(q) ||
+        (doc.category || '').toLowerCase().includes(q) ||
+        '知识库'.includes(q) ||
+        '制度'.includes(q)
+      ) {
+        items.push({
+          value: `mention:kb:${doc.id}`,
+          group: 'kb',
+          kind: 'mention_kb',
+          label: doc.title,
+          subtitle,
+          refId: doc.id,
+        })
+      }
+    }
+    return items
+  }, [jobs, retainedContext, mentionCandidates, mentionDocs, scopeQuery])
+
+  const slashOptions = React.useMemo(() => {
+    const q = slashQuery.trim().toLowerCase()
+    if (!q) return [...SLASH_COMMANDS]
+    return SLASH_COMMANDS.filter(
+      (item) =>
+        item.cmd.toLowerCase().includes(q) ||
+        item.label.toLowerCase().includes(q) ||
+        item.aliases.some((a) => a.includes(q))
+    )
+  }, [slashQuery])
+
+  const inlineMentionOpen = inlineMentionRange !== null
+  const slashMenuOpen = slashRange !== null
+
+  React.useEffect(() => {
+    if (!inlineMentionOpen) {
+      setScopeQuery('')
+      return
+    }
+    setScopeHighlightIdx(0)
+  }, [inlineMentionOpen, scopeOptions.length])
+
+  React.useEffect(() => {
+    if (!inlineMentionOpen && !slashMenuOpen) return
+    const handleOutside = (event: MouseEvent) => {
+      const target = event.target as Node | null
+      if (!target) return
+      if (
+        inlineMentionRef.current?.contains(target) ||
+        slashMenuRef.current?.contains(target) ||
+        inputRef.current?.contains(target)
+      ) {
+        return
+      }
+      setInlineMentionRange(null)
+      setSlashRange(null)
+      setScopeQuery('')
+      setSlashQuery('')
+    }
+    document.addEventListener('mousedown', handleOutside)
+    return () => document.removeEventListener('mousedown', handleOutside)
+  }, [inlineMentionOpen, slashMenuOpen])
+
+  React.useEffect(() => {
+    if (scopeHighlightIdx >= scopeOptions.length) {
+      setScopeHighlightIdx(Math.max(0, scopeOptions.length - 1))
+    }
+  }, [scopeOptions.length, scopeHighlightIdx])
+
+  React.useEffect(() => {
+    if (slashHighlightIdx >= slashOptions.length) {
+      setSlashHighlightIdx(Math.max(0, slashOptions.length - 1))
+    }
+  }, [slashOptions.length, slashHighlightIdx])
+
+  const selectSlashCommand = (cmd: (typeof SLASH_COMMANDS)[number]) => {
+    if (!slashRange) return
+    const before = input.slice(0, slashRange.start)
+    const after = input.slice(slashRange.end)
+    const nextText = before + cmd.template + after
+    const nextCaret = (before + cmd.template).length
+    setInput(nextText)
+    setSlashRange(null)
+    setSlashQuery('')
+    window.requestAnimationFrame(() => {
+      inputRef.current?.focus()
+      inputRef.current?.setSelectionRange(nextCaret, nextCaret)
+    })
+  }
+
+  const selectScopeAndClose = (nextVal: string) => {
+    const chosen = scopeOptions.find((o) => o.value === nextVal)
+    if (chosen && (chosen.kind === 'mention_candidate' || chosen.kind === 'mention_kb') && chosen.refId) {
+      const mentionKind = chosen.kind === 'mention_candidate' ? 'candidate' : 'kb'
+      setPinnedMentions((prev) =>
+        prev.some((m) => m.kind === mentionKind && m.id === chosen.refId)
+          ? prev
+          : [...prev, { kind: mentionKind, id: chosen.refId!, label: chosen.label, code: chosen.refCode }]
+      )
+    } else {
+      handleScopeChange(nextVal)
+    }
+    if (inlineMentionRange) {
+      const before = input.slice(0, inlineMentionRange.start)
+      const after = input.slice(inlineMentionRange.end)
+      const nextText = (before + after).replace(/\s{2,}/g, ' ')
+      const nextCaret = Math.min(inlineMentionRange.start, nextText.length)
+      setInput(nextText)
+      setInlineMentionRange(null)
+      setScopeQuery('')
+      window.requestAnimationFrame(() => {
+        inputRef.current?.focus()
+        inputRef.current?.setSelectionRange(nextCaret, nextCaret)
+      })
+      return
+    }
+    setScopeQuery('')
+    window.requestAnimationFrame(() => inputRef.current?.focus())
+  }
+
+  const handleComposerDropFiles = (files: File[]) => {
+    const validFiles: File[] = []
+    const unsupported: string[] = []
+    for (const f of files) {
+      const ext = getFileExt(f.name)
+      if (isImageFile(f) || ALLOWED_UPLOAD_EXTS.has(ext)) {
+        validFiles.push(f)
+      } else {
+        unsupported.push(f.name)
+      }
+    }
+    if (validFiles.length > 0) {
+      void handleSelectAttachments(validFiles)
+    }
+    if (unsupported.length > 0 && validFiles.length === 0) {
+      showToast(`暂不支持该文件类型：${unsupported[0]}`)
+    }
+  }
+
+  const handleTextareaPaste = (event: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    const dt = event.clipboardData
+    if (!dt) return
+    const pastedFiles: File[] = []
+    if (dt.items && dt.items.length > 0) {
+      for (const item of Array.from(dt.items)) {
+        if (item.kind === 'file') {
+          const f = item.getAsFile()
+          if (f) pastedFiles.push(f)
+        }
+      }
+    } else if (dt.files && dt.files.length > 0) {
+      pastedFiles.push(...Array.from(dt.files))
+    }
+    if (pastedFiles.length === 0) return
+    event.preventDefault()
+    void handleSelectAttachments(pastedFiles)
+  }
+
+  const contextScopeItems = scopeOptions.filter((item) => item.group === 'context')
+  const jobScopeItems = scopeOptions.filter((item) => item.group === 'jobs')
+  const candidateScopeItems = scopeOptions.filter((item) => item.group === 'candidates')
+  const kbScopeItems = scopeOptions.filter((item) => item.group === 'kb')
+
+  const renderScopeOptionList = () => (
+    <div role="listbox" aria-label="提问范围与岗位选项" className="hj-floating-scroll mt-1.5 max-h-[260px] overflow-y-auto pr-0.5">
+      {contextScopeItems.length > 0 && (
+        <div className="space-y-0.5">
+          {contextScopeItems.map((item) => {
+            const globalIdx = scopeOptions.findIndex((o) => o.value === item.value)
+            const isSelected = currentScopeValue === item.value
+            const isHighlighted = scopeHighlightIdx === globalIdx
+            return (
+              <button
+                key={item.value || '__global__'}
+                type="button"
+                role="option"
+                aria-selected={isSelected}
+                onMouseDown={(e) => e.preventDefault()}
+                onMouseEnter={() => setScopeHighlightIdx(globalIdx)}
+                onClick={() => selectScopeAndClose(item.value)}
+                className={cn(
+                  'flex w-full items-start gap-2.5 rounded-xl px-2.5 py-2 text-left transition-colors',
+                  isHighlighted || isSelected ? 'bg-[#f4f4f5]' : 'hover:bg-[#f4f4f5]'
                 )}
-                <option value="">全局 / 通用办公任务</option>
-                {jobs.map((job) => (
-                  <option value={job.id} key={job.id}>
-                    {job.title}
-                  </option>
-                ))}
-              </select>
-            </label>
-          </div>
+              >
+                <span
+                  className={cn(
+                    'mt-0.5 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border',
+                    item.kind === 'candidate'
+                      ? 'border-[#bfdbfe] bg-[#eff6ff] text-[#1d4ed8]'
+                      : 'border-[#e4e5e9] bg-white text-[#3f3f46]'
+                  )}
+                  aria-hidden
+                >
+                  {item.kind === 'candidate' ? <UserCheck size={14} /> : <Globe size={14} />}
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-[13px] font-medium leading-tight text-[#18181b]">
+                    {item.label}
+                  </span>
+                  <span className="mt-0.5 block truncate text-[11.5px] leading-snug text-[#71717a]">
+                    {item.subtitle}
+                  </span>
+                </span>
+                {isSelected && (
+                  <Check size={14} className="mt-1 shrink-0 text-[#18181b]" aria-hidden />
+                )}
+              </button>
+            )
+          })}
         </div>
       )}
 
+      {jobScopeItems.length > 0 && (
+        <>
+          {contextScopeItems.length > 0 && (
+            <hr aria-hidden="true" className="my-1.5 border-[#f0f1f3]" />
+          )}
+          <div className="flex items-center justify-between px-2.5 pb-1 pt-0.5 text-[11px] font-medium text-[#71717a]">
+            <span>指定招聘岗位 JD</span>
+            <span className="rounded-full bg-[#f4f4f5] px-1.5 py-0.5 font-mono text-[10.5px] text-[#52525b]">
+              {jobScopeItems.length}
+            </span>
+          </div>
+          <div className="space-y-0.5">
+            {jobScopeItems.map((item) => {
+              const globalIdx = scopeOptions.findIndex((o) => o.value === item.value)
+              const isSelected = currentScopeValue === item.value
+              const isHighlighted = scopeHighlightIdx === globalIdx
+              return (
+                <button
+                  key={item.value}
+                  type="button"
+                  role="option"
+                  aria-selected={isSelected}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onMouseEnter={() => setScopeHighlightIdx(globalIdx)}
+                  onClick={() => selectScopeAndClose(item.value)}
+                  className={cn(
+                    'flex w-full items-start gap-2.5 rounded-xl px-2.5 py-2 text-left transition-colors',
+                    isHighlighted || isSelected ? 'bg-[#f4f4f5]' : 'hover:bg-[#f4f4f5]'
+                  )}
+                >
+                  <span
+                    className={cn(
+                      'mt-0.5 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border',
+                      isSelected
+                        ? 'border-[#d4d4d8] bg-white text-[#18181b]'
+                        : 'border-[#eceef1] bg-[#fafafa] text-[#52525b]'
+                    )}
+                    aria-hidden
+                  >
+                    <JdBadgeIcon className="h-[14px] w-[14px]" />
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span
+                      className={cn(
+                        'block truncate text-[13px] leading-tight text-[#18181b]',
+                        isSelected ? 'font-semibold' : 'font-medium'
+                      )}
+                    >
+                      {item.label}
+                    </span>
+                    <span className="mt-0.5 block truncate text-[11px] leading-snug text-[#71717a]">
+                      {item.subtitle}
+                    </span>
+                  </span>
+                  {isSelected && (
+                    <Check size={14} className="mt-1 shrink-0 text-[#18181b]" aria-hidden />
+                  )}
+                </button>
+              )
+            })}
+          </div>
+        </>
+      )}
+
+      {candidateScopeItems.length > 0 && (
+        <>
+          <hr aria-hidden="true" className="my-1.5 border-[#f0f1f3]" />
+          <div className="flex items-center justify-between px-2.5 pb-1 pt-0.5 text-[11px] font-medium text-[#71717a]">
+            <span>引用候选人（可多选）</span>
+            <span className="rounded-full bg-[#f4f4f5] px-1.5 py-0.5 font-mono text-[10.5px] text-[#52525b]">
+              {candidateScopeItems.length}
+            </span>
+          </div>
+          <div className="space-y-0.5">
+            {candidateScopeItems.map((item) => {
+              const globalIdx = scopeOptions.findIndex((o) => o.value === item.value)
+              const isPinned = pinnedMentions.some((m) => m.kind === 'candidate' && m.id === item.refId)
+              const isHighlighted = scopeHighlightIdx === globalIdx
+              return (
+                <button
+                  key={item.value}
+                  type="button"
+                  role="option"
+                  aria-selected={isPinned}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onMouseEnter={() => setScopeHighlightIdx(globalIdx)}
+                  onClick={() => selectScopeAndClose(item.value)}
+                  className={cn(
+                    'flex w-full items-start gap-2.5 rounded-xl px-2.5 py-2 text-left transition-colors',
+                    isHighlighted || isPinned ? 'bg-[#f4f4f5]' : 'hover:bg-[#f4f4f5]'
+                  )}
+                >
+                  <span
+                    className="mt-0.5 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-[#bfdbfe] bg-[#eff6ff] text-[#1d4ed8]"
+                    aria-hidden
+                  >
+                    <UserCheck size={14} />
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-[13px] font-medium leading-tight text-[#18181b]">
+                      {item.label}
+                    </span>
+                    <span className="mt-0.5 block truncate text-[11px] leading-snug text-[#71717a]">
+                      {item.subtitle}
+                    </span>
+                  </span>
+                  {isPinned && (
+                    <Check size={14} className="mt-1 shrink-0 text-[#1d4ed8]" aria-hidden />
+                  )}
+                </button>
+              )
+            })}
+          </div>
+        </>
+      )}
+
+      {kbScopeItems.length > 0 && (
+        <>
+          <hr aria-hidden="true" className="my-1.5 border-[#f0f1f3]" />
+          <div className="flex items-center justify-between px-2.5 pb-1 pt-0.5 text-[11px] font-medium text-[#71717a]">
+            <span>引用企业知识库文档</span>
+            <span className="rounded-full bg-[#f4f4f5] px-1.5 py-0.5 font-mono text-[10.5px] text-[#52525b]">
+              {kbScopeItems.length}
+            </span>
+          </div>
+          <div className="space-y-0.5">
+            {kbScopeItems.map((item) => {
+              const globalIdx = scopeOptions.findIndex((o) => o.value === item.value)
+              const isPinned = pinnedMentions.some((m) => m.kind === 'kb' && m.id === item.refId)
+              const isHighlighted = scopeHighlightIdx === globalIdx
+              return (
+                <button
+                  key={item.value}
+                  type="button"
+                  role="option"
+                  aria-selected={isPinned}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onMouseEnter={() => setScopeHighlightIdx(globalIdx)}
+                  onClick={() => selectScopeAndClose(item.value)}
+                  className={cn(
+                    'flex w-full items-start gap-2.5 rounded-xl px-2.5 py-2 text-left transition-colors',
+                    isHighlighted || isPinned ? 'bg-[#f4f4f5]' : 'hover:bg-[#f4f4f5]'
+                  )}
+                >
+                  <span
+                    className="mt-0.5 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-[#e4e5e9] bg-[#fafafa] text-[#3f3f46]"
+                    aria-hidden
+                  >
+                    <BookOpen size={14} />
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-[13px] font-medium leading-tight text-[#18181b]">
+                      {item.label}
+                    </span>
+                    <span className="mt-0.5 block truncate text-[11px] leading-snug text-[#71717a]">
+                      {item.subtitle}
+                    </span>
+                  </span>
+                  {isPinned && (
+                    <Check size={14} className="mt-1 shrink-0 text-[#18181b]" aria-hidden />
+                  )}
+                </button>
+              )
+            })}
+          </div>
+        </>
+      )}
+
+      {scopeOptions.length === 0 && (
+        <div className="px-3 py-6 text-center text-[12px] text-[#71717a]">
+          未找到匹配的岗位、候选人或知识库文档
+        </div>
+      )}
+    </div>
+  )
+
+  const hasContextChips = currentScopeKind !== 'global' || pinnedMentions.length > 0
+
+  const renderComposer = (isHomeMode: boolean) => (
+    <div className="composer-stack">
       <form
         className={cn('composer', dragging && 'is-drop-target')}
         onSubmit={(event) => {
@@ -1583,30 +2591,234 @@ export function CopilotPanel({
           event.preventDefault()
           depth.current = 0
           setDragging(false)
-          onUpload(Array.from(event.dataTransfer.files), jobId)
+          handleComposerDropFiles(Array.from(event.dataTransfer.files))
         }}
       >
+        {inlineMentionOpen && (
+          <div
+            ref={inlineMentionRef}
+            className="composer-inline-mention hj-floating-menu"
+            role="dialog"
+            aria-label="提及岗位、候选人或知识库文档"
+          >
+            <div className="composer-inline-mention-head">
+              <span className="inline-flex items-center gap-1.5 font-medium text-[#18181b]">
+                <AtSign size={13} aria-hidden />
+                <span>提及岗位 / 候选人 / 知识库</span>
+                {scopeQuery && (
+                  <span className="rounded bg-[#f4f4f5] px-1.5 py-0.5 font-mono text-[11px] text-[#52525b]">
+                    {scopeQuery}
+                  </span>
+                )}
+              </span>
+              <span className="text-[11px] text-[#71717a]">↑↓ 切换 · Enter 选中 · Esc 关闭</span>
+            </div>
+            {renderScopeOptionList()}
+          </div>
+        )}
+
+        {slashMenuOpen && (
+          <div
+            ref={slashMenuRef}
+            className="composer-inline-mention hj-floating-menu"
+            role="dialog"
+            aria-label="招聘快捷指令"
+          >
+            <div className="composer-inline-mention-head">
+              <span className="inline-flex items-center gap-1.5 font-medium text-[#18181b]">
+                <Terminal size={13} aria-hidden />
+                <span>招聘快捷指令</span>
+                {slashQuery && (
+                  <span className="rounded bg-[#f4f4f5] px-1.5 py-0.5 font-mono text-[11px] text-[#52525b]">
+                    /{slashQuery}
+                  </span>
+                )}
+              </span>
+              <span className="text-[11px] text-[#71717a]">↑↓ 切换 · Enter 填充 · Esc 关闭</span>
+            </div>
+            <div role="listbox" aria-label="快捷指令列表" className="hj-floating-scroll mt-1.5 max-h-[240px] space-y-0.5 overflow-y-auto pr-0.5">
+              {slashOptions.map((item, idx) => (
+                <button
+                  key={item.cmd}
+                  type="button"
+                  role="option"
+                  aria-selected={slashHighlightIdx === idx}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onMouseEnter={() => setSlashHighlightIdx(idx)}
+                  onClick={() => selectSlashCommand(item)}
+                  className={cn(
+                    'flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left transition-colors',
+                    slashHighlightIdx === idx ? 'bg-[#f4f4f5]' : 'hover:bg-[#f4f4f5]'
+                  )}
+                >
+                  <span className="inline-flex min-w-[66px] shrink-0 items-center justify-center rounded-md border border-[#e4e5e9] bg-[#fafafa] px-2 py-0.5 font-mono text-[12px] font-semibold text-[#18181b]">
+                    {item.cmd}
+                  </span>
+                  <span className="min-w-0 flex-1 truncate text-[12.5px] text-[#52525b]">
+                    {item.label}
+                  </span>
+                </button>
+              ))}
+              {slashOptions.length === 0 && (
+                <div className="px-3 py-5 text-center text-[12px] text-[#71717a]">
+                  未找到匹配的快捷指令
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
         {dragging && (
           <div className="composer-drop-overlay" role="status">
             <FileUp size={15} aria-hidden />
-            <span>松开鼠标即可批量上传简历至 {activeJobObj?.title ?? '当前岗位'}</span>
+            <span>松开即可上传附件（简历、办公文档、表格与图片由系统自动识别）</span>
           </div>
         )}
 
         {pendingFiles.length > 0 && (
-          <div className="flex flex-wrap gap-1.5 px-3.5 pt-2.5" aria-label="已挂载办公附件">
-            {pendingFiles.map((f) => (
-              <span
-                key={f.fileId}
-                className="inline-flex items-center gap-1 rounded-full border border-[#e4e4e7] bg-[#f4f4f5] px-2.5 py-0.5 text-[11.5px] text-[#18181b]"
-              >
-                <Paperclip size={11} aria-hidden />
-                <span className="max-w-[180px] truncate">{f.fileName}</span>
+          <div className="composer-media-wrap">
+            <div className="composer-media-strip" aria-label="已上传的图片与附件">
+              {pendingFiles.map((f) => {
+                const ext = (f.fileExt || getFileExt(f.fileName) || 'file').toUpperCase()
+                const sizeLabel = formatFileSizeShort(f.sizeBytes)
+                if (f.isImage && f.previewUrl) {
+                  return (
+                    <Tooltip key={f.fileId}>
+                      <TooltipTrigger asChild>
+                        <div className="composer-img-tile">
+                          <button
+                            type="button"
+                            className="composer-img-tile-preview"
+                            onClick={() => setPreviewImage({ url: f.previewUrl!, name: f.fileName })}
+                            aria-label={`预览图片 ${f.fileName}`}
+                          >
+                            <img src={f.previewUrl} alt={f.fileName} className="composer-img-tile-img" />
+                          </button>
+                          <button
+                            type="button"
+                            className="composer-tile-remove"
+                            aria-label={`移除图片 ${f.fileName}`}
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              removePendingFile(f.fileId)
+                            }}
+                          >
+                            <X size={12} strokeWidth={2.2} aria-hidden />
+                          </button>
+                        </div>
+                      </TooltipTrigger>
+                      <TooltipContent
+                        side="bottom"
+                        sideOffset={8}
+                        className="rounded-xl border-0 bg-[#09090b] px-3 py-1.5 text-[12px] font-medium text-white shadow-[0_6px_18px_rgba(0,0,0,0.22)]"
+                      >
+                        {f.fileName}
+                      </TooltipContent>
+                    </Tooltip>
+                  )
+                }
+                const tone = getFileExtTone(ext.toLowerCase())
+                return (
+                  <Tooltip key={f.fileId}>
+                    <TooltipTrigger asChild>
+                      <div className="composer-file-tile">
+                        <div className="composer-file-tile-head">
+                          <span className={cn('composer-file-ext', `is-${tone}`)}>{ext}</span>
+                          {sizeLabel && <span className="composer-file-size">{sizeLabel}</span>}
+                        </div>
+                        <span className="composer-file-name">{f.fileName}</span>
+                        <button
+                          type="button"
+                          className="composer-tile-remove"
+                          aria-label={`移除附件 ${f.fileName}`}
+                          onClick={() => removePendingFile(f.fileId)}
+                        >
+                          <X size={12} strokeWidth={2.2} aria-hidden />
+                        </button>
+                      </div>
+                    </TooltipTrigger>
+                    <TooltipContent
+                      side="bottom"
+                      sideOffset={8}
+                      className="rounded-xl border-0 bg-[#09090b] px-3 py-1.5 text-[12px] font-medium text-white shadow-[0_6px_18px_rgba(0,0,0,0.22)]"
+                    >
+                      {f.fileName}
+                      {sizeLabel ? ` · ${sizeLabel}` : ''}
+                    </TooltipContent>
+                  </Tooltip>
+                )
+              })}
+            </div>
+            {pendingFiles.length >= 4 && (
+              <div className="composer-media-meta">
+                <span>已挂载 {pendingFiles.length} 个附件（可横向滑动查看）</span>
                 <button
                   type="button"
-                  aria-label={`移除附件 ${f.fileName}`}
-                  onClick={() => setPendingFiles((prev) => prev.filter((x) => x.fileId !== f.fileId))}
-                  className="ml-0.5 text-[#5c616b] hover:text-[#18181b]"
+                  className="composer-media-clear"
+                  onClick={clearAllPendingFiles}
+                >
+                  全部清空
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+
+        {hasContextChips && (
+          <div className="composer-context-bar" aria-label="已挂载的上下文引用">
+            {currentScopeKind !== 'global' && (
+              <span
+                className={cn(
+                  'composer-ctx-chip',
+                  currentScopeKind === 'candidate' ? 'is-candidate' : 'is-job'
+                )}
+              >
+                <span className="composer-ctx-chip-static">
+                  <span className="composer-ctx-at" aria-hidden>@</span>
+                  {currentScopeKind === 'candidate' ? (
+                    <UserCheck size={12.5} className="shrink-0" aria-hidden />
+                  ) : (
+                    <JdBadgeIcon className="h-[13px] w-[13px] shrink-0" />
+                  )}
+                  <span className="composer-ctx-label">{currentScopeLabel}</span>
+                </span>
+                <button
+                  type="button"
+                  className="composer-ctx-remove"
+                  aria-label="取消指定岗位，切回全局任务"
+                  onClick={() => handleScopeChange('')}
+                >
+                  <X size={11} aria-hidden />
+                </button>
+              </span>
+            )}
+
+            {pinnedMentions.map((m) => (
+              <span
+                key={`${m.kind}:${m.id}`}
+                className={cn(
+                  'composer-ctx-chip',
+                  m.kind === 'candidate' ? 'is-candidate' : 'is-kb'
+                )}
+              >
+                <span className="composer-ctx-chip-static">
+                  <span className="composer-ctx-at" aria-hidden>@</span>
+                  {m.kind === 'candidate' ? (
+                    <UserCheck size={12} className="shrink-0" aria-hidden />
+                  ) : (
+                    <BookOpen size={12} className="shrink-0" aria-hidden />
+                  )}
+                  <span className="composer-ctx-label">{m.label}</span>
+                </span>
+                <button
+                  type="button"
+                  className="composer-ctx-remove"
+                  aria-label={`移除引用 ${m.label}`}
+                  onClick={() =>
+                    setPinnedMentions((prev) =>
+                      prev.filter((item) => !(item.kind === m.kind && item.id === m.id))
+                    )
+                  }
                 >
                   <X size={11} aria-hidden />
                 </button>
@@ -1623,15 +2835,110 @@ export function CopilotPanel({
           ref={inputRef}
           value={input}
           rows={2}
-          maxLength={2500}
+          maxLength={MAX_PROMPT_LENGTH}
           aria-invalid="false"
           placeholder={
             isHomeMode
-              ? '随心输入招聘筛选、制度查询、薪资调研，或直接拖拽简历到此处…'
-              : '继续追问，或拖拽简历至此批量筛选…'
+              ? '输入提问，键入 @ 提及岗位/候选人/知识库，/ 唤起快捷指令，或 Ctrl+V 粘贴截图…'
+              : '继续追问，支持 @ 提及上下文、/ 快捷指令、拖拽或 Ctrl+V 粘贴截图与文件…'
           }
-          onChange={(event) => setInput(event.target.value)}
+          onChange={(event) => {
+            const nextVal = event.target.value
+            const caret = event.target.selectionStart ?? nextVal.length
+            setInput(nextVal)
+            const mention = extractInlineMention(nextVal, caret)
+            if (mention) {
+              setSlashRange(null)
+              setSlashQuery('')
+              setInlineMentionRange({ start: mention.start, end: mention.end })
+              setScopeQuery(mention.query)
+              setScopeHighlightIdx(0)
+              return
+            }
+            if (inlineMentionRange) {
+              setInlineMentionRange(null)
+              setScopeQuery('')
+            }
+            const slash = extractInlineSlash(nextVal, caret)
+            if (slash) {
+              setSlashRange({ start: slash.start, end: slash.end })
+              setSlashQuery(slash.query)
+              setSlashHighlightIdx(0)
+            } else if (slashRange) {
+              setSlashRange(null)
+              setSlashQuery('')
+            }
+          }}
+          onPaste={handleTextareaPaste}
           onKeyDown={(event) => {
+            if (slashMenuOpen) {
+              if (event.key === 'ArrowDown') {
+                event.preventDefault()
+                if (slashOptions.length) {
+                  setSlashHighlightIdx((prev) => (prev + 1) % slashOptions.length)
+                }
+                return
+              }
+              if (event.key === 'ArrowUp') {
+                event.preventDefault()
+                if (slashOptions.length) {
+                  setSlashHighlightIdx((prev) => (prev - 1 + slashOptions.length) % slashOptions.length)
+                }
+                return
+              }
+              if (
+                (event.key === 'Enter' || event.key === 'Tab') &&
+                !event.nativeEvent.isComposing &&
+                event.keyCode !== 229
+              ) {
+                const chosen = slashOptions[slashHighlightIdx]
+                if (chosen) {
+                  event.preventDefault()
+                  selectSlashCommand(chosen)
+                  return
+                }
+              }
+              if (event.key === 'Escape') {
+                event.preventDefault()
+                setSlashRange(null)
+                setSlashQuery('')
+                return
+              }
+            }
+            if (inlineMentionOpen) {
+              if (event.key === 'ArrowDown') {
+                event.preventDefault()
+                if (scopeOptions.length) {
+                  setScopeHighlightIdx((prev) => (prev + 1) % scopeOptions.length)
+                }
+                return
+              }
+              if (event.key === 'ArrowUp') {
+                event.preventDefault()
+                if (scopeOptions.length) {
+                  setScopeHighlightIdx((prev) => (prev - 1 + scopeOptions.length) % scopeOptions.length)
+                }
+                return
+              }
+              if (
+                (event.key === 'Enter' || event.key === 'Tab') &&
+                !event.nativeEvent.isComposing &&
+                event.keyCode !== 229
+              ) {
+                const chosen = scopeOptions[scopeHighlightIdx]
+                if (chosen) {
+                  event.preventDefault()
+                  selectScopeAndClose(chosen.value)
+                  return
+                }
+              }
+              if (event.key === 'Escape') {
+                event.preventDefault()
+                setInlineMentionRange(null)
+                setScopeQuery('')
+                return
+              }
+            }
             if (
               event.key === 'Enter' &&
               !event.shiftKey &&
@@ -1645,23 +2952,11 @@ export function CopilotPanel({
         />
 
         <input
-          ref={fileRef}
-          type="file"
-          hidden
-          multiple
-          accept=".pdf,.docx,.txt"
-          onChange={(event) => {
-            const files = Array.from(event.target.files ?? [])
-            event.target.value = ''
-            onUpload(files, jobId)
-          }}
-        />
-        <input
           ref={attachRef}
           type="file"
           hidden
           multiple
-          accept=".xlsx,.csv,.docx,.pdf,.md,.txt,.json"
+          accept=".pdf,.docx,.txt,.xlsx,.csv,.md,.json,.png,.jpg,.jpeg,.webp,.bmp,.gif"
           onChange={(e) => {
             const files = Array.from(e.target.files ?? [])
             e.target.value = ''
@@ -1671,18 +2966,19 @@ export function CopilotPanel({
 
         <div className="composer-tools">
           <div className="composer-tools-left">
+            {/* 统一单一上传入口（简历、文档、表格与图片统一上传，由后端自动识别处理） */}
             <button
               type="button"
-              className="composer-icon-btn"
-              disabled={uploadingAttachment || activeIsStreaming}
+              className="composer-icon-btn composer-plus-btn"
+              disabled={activeIsStreaming || uploadingAttachment}
               onClick={() => attachRef.current?.click()}
-              data-codex-tip={uploadingAttachment ? '上传中…' : '添加附件分析'}
-              aria-label="添加办公附件进行分析"
+              data-codex-tip={uploadingAttachment ? '附件上传中…' : '上传附件（支持简历、文档、表格与图片）'}
+              aria-label="上传附件"
             >
-              <Plus size={16} aria-hidden />
+              <Plus size={16} className="composer-plus-icon" aria-hidden />
             </button>
 
-            {/* 图3 / 图4：Codex 同款轻量级权限切换气泡（无二级弹窗） */}
+            {/* Codex 同款轻量级权限切换气泡 */}
             <Popover open={permMenuOpen} onOpenChange={setPermMenuOpen}>
               <PopoverTrigger asChild>
                 <button
@@ -1692,6 +2988,7 @@ export function CopilotPanel({
                   aria-label="更改智能体执行权限"
                   className={cn(
                     'composer-mode-btn',
+                    permMenuOpen && 'is-open',
                     hr && executionMode === 'turbo' && 'is-turbo'
                   )}
                 >
@@ -1703,7 +3000,7 @@ export function CopilotPanel({
                   ) : executionMode === 'turbo' ? (
                     <>
                       <Zap size={13} aria-hidden />
-                      <span>{turboRemainingMin ? `自动执行 · ${turboRemainingMin}m` : '自动执行'}</span>
+                      <span>{turboRemainingMin ? `自动执行 · ${turboRemainingMin}分钟` : '自动执行'}</span>
                     </>
                   ) : (
                     <>
@@ -1717,7 +3014,7 @@ export function CopilotPanel({
                 side="top"
                 align="start"
                 sideOffset={8}
-                className="w-[336px] rounded-2xl border border-[#e4e5e9] bg-white p-2 shadow-xl"
+                className="hj-floating-menu w-[336px] rounded-2xl border border-[#e4e5e9] bg-white p-2 shadow-[0_12px_36px_-8px_rgba(15,23,42,0.14),0_2px_6px_rgba(15,23,42,0.05)]"
               >
                 <div className="px-2.5 pb-1.5 pt-1 text-[12px] font-medium text-[#71717a]">
                   应如何批准智能体操作？
@@ -1756,7 +3053,7 @@ export function CopilotPanel({
                       <Zap size={16} className="mt-0.5 shrink-0 text-[#b45309]" aria-hidden />
                       <div className="min-w-0 flex-1">
                         <div className="text-[13px] font-medium text-[#92400e]">
-                          自动执行（Turbo · 30m）
+                          自动执行（30 分钟有效）
                         </div>
                         <div className="text-[11.5px] leading-snug text-[#a16207]">
                           常规写操作自动落地并支持 10 分钟撤销，特权与合规红线仍需批准
@@ -1801,40 +3098,20 @@ export function CopilotPanel({
                 )}
               </PopoverContent>
             </Popover>
-
-            {!isHomeMode && (
-              <select
-                className="composer-scope-inline"
-                value={retainedContext?.candidateId ? 'candidate' : jobId ?? ''}
-                aria-label="提问范围"
-                onChange={(event) => handleScopeChange(event.target.value)}
-              >
-                {retainedContext?.candidateId && (
-                  <option value="candidate">{retainedContext.candidateCode ?? '当前候选人'}</option>
-                )}
-                <option value="">全局任务</option>
-                {jobs.map((job) => (
-                  <option value={job.id} key={job.id}>
-                    {job.title}
-                  </option>
-                ))}
-              </select>
-            )}
-          </div>
-
-          <div className="composer-tools-center">
-            <button
-              type="button"
-              className="composer-resume-btn"
-              onClick={() => fileRef.current?.click()}
-              title="批量上传 PDF / DOCX 简历进行筛选"
-            >
-              <FileUp size={13} aria-hidden />
-              <span>上传简历</span>
-            </button>
           </div>
 
           <div className="composer-tools-right">
+            {input.length > 4800 && (
+              <span
+                className={cn(
+                  'composer-char-count',
+                  input.length >= MAX_PROMPT_LENGTH && 'is-limit'
+                )}
+                aria-live="polite"
+              >
+                {input.length} / {MAX_PROMPT_LENGTH}
+              </span>
+            )}
             {activeIsStreaming && active ? (
               <button
                 className="send is-stop"
@@ -1849,7 +3126,7 @@ export function CopilotPanel({
                 className="send"
                 type="submit"
                 aria-label="发送提问"
-                disabled={activeIsStreaming || !input.trim()}
+                disabled={activeIsStreaming || (!input.trim() && pendingFiles.length === 0)}
               >
                 <ArrowUp className="icon" aria-hidden />
               </button>
@@ -1874,7 +3151,6 @@ export function CopilotPanel({
               ) : null}
               {current.turns.map((turn, index) => {
                 const durText = formatDuration(turn.durationMs)
-                const traceCount = turn.trace.length
                 const copyId = `${current.id}-${index}`
                 const isTurnDone = !activeIsStreaming || index < current.turns.length - 1
 
@@ -1889,7 +3165,11 @@ export function CopilotPanel({
                               key={f.fileId}
                               className="inline-flex items-center gap-1 rounded-md bg-black/5 px-2 py-0.5 text-[11px] text-[#3f3f46]"
                             >
-                              <Paperclip size={11} aria-hidden />
+                              {IMAGE_FILE_EXTS.has((f.fileExt || getFileExt(f.fileName)).toLowerCase()) ? (
+                                <ImageIcon size={11} aria-hidden />
+                              ) : (
+                                <Paperclip size={11} aria-hidden />
+                              )}
                               {f.fileName}
                             </span>
                           ))}
@@ -1901,101 +3181,185 @@ export function CopilotPanel({
                       {/* 图1顶部：开场任务摘要（明确说明要做什么、输出什么） */}
                       {turn.brief && <p className="turn-brief">{turn.brief}</p>}
 
-                      {/* 图1/图2/图3：保留「用时 X · N 步 v」，内含实时模型思考推理 + 智能体与工具执行链路 */}
-                      {(traceCount > 0 || durText || Boolean(turn.thinking)) && (
-                        <details
-                          className="trace-disclosure"
-                          open={!isTurnDone || undefined}
-                        >
-                          <summary className="trace-summary">
-                            {!isTurnDone && <span className="thinking-dot animate-pulse" aria-hidden />}
-                            <span>
-                              {durText
-                                ? `用时 ${durText}`
-                                : !isTurnDone
-                                  ? '正在思考与调度'
-                                  : '思考与执行链路'}
-                              {traceCount > 0 ? ` · ${traceCount} 步` : turn.thinking ? ' · 深度思考' : ''}
-                            </span>
-                            <ChevronRight size={13} className="trace-chevron" aria-hidden />
-                          </summary>
+                      {/* 方案 A：事件驱动 7 阶段思考链路（英文阶段微标 + 中文动作摘要，严格按需展示） */}
+                      {(() => {
+                        const organizedTrace = organizeTraceTimeline(turn.trace)
+                        const hasLiveThinking = Boolean(!isTurnDone && turn.streamingThinking?.trim())
+                        const hasPlanningInTrace = turn.trace.some((tr) => tr.stage === 'planning')
+                        const visibleSteps = organizedTrace.length + (hasLiveThinking ? 1 : 0)
+                        if (visibleSteps === 0 && !durText && !turn.thinking) return null
+                        return (
+                          <>
+                            <details
+                              className="trace-disclosure"
+                              open={!isTurnDone || undefined}
+                            >
+                              <summary className="trace-summary">
+                                {!isTurnDone && <span className="thinking-dot animate-pulse" aria-hidden />}
+                                <span>
+                                  {durText
+                                    ? `用时 ${durText}`
+                                    : !isTurnDone
+                                      ? '正在思考与调度'
+                                      : '思考与执行链路'}
+                                  {visibleSteps > 0 ? ` · ${visibleSteps} 步` : turn.thinking ? ' · 深度思考' : ''}
+                                </span>
+                                <ChevronRight size={13} className="trace-chevron" aria-hidden />
+                              </summary>
 
-                          <div className="trace-panel">
-                            {turn.thinking && (
-                              <div className="trace-thinking-box">
-                                <div className="trace-thinking-head">
-                                  <Brain size={12.5} aria-hidden />
-                                  <span>{!isTurnDone ? '模型思考推理中…' : '模型思考过程'}</span>
+                              <div className="trace-panel">
+                                {organizedTrace.length > 0 && (
+                                  <ul className="trace-list trace-timeline" aria-label="思考与执行阶段时间线">
+                                    {organizedTrace.map(({ entry: tr, nested }, ti) => {
+                                      const meta = TRACE_STAGE_META[tr.stage] ?? TRACE_STAGE_META.tool_call
+                                      const latText = formatStepLatency(tr.latencyMs)
+                                      const isFail = tr.ok === false
+                                      const toolSubLabel =
+                                        tr.stage === 'tool_call'
+                                          ? formatAgentTraceBadge('tool', tr.agent, tr.name)
+                                          : null
+                                      return (
+                                        <li
+                                          key={`${tr.stage}-${tr.spanId ?? ''}-${ti}`}
+                                          data-stage={tr.stage}
+                                          className={cn(
+                                            'trace-item',
+                                            nested && 'is-nested',
+                                            isFail && 'is-fail',
+                                            tr.live && 'is-live'
+                                          )}
+                                        >
+                                          <div className="trace-item-main">
+                                            <span className="trace-step-icon" aria-hidden>
+                                              {tr.live ? (
+                                                <span className="thinking-dot animate-pulse" />
+                                              ) : isFail ? (
+                                                <AlertCircle size={13} className="text-[#dc2626]" />
+                                              ) : tr.stage === 'thinking' ? (
+                                                <Brain size={13} className="text-[#4f46e5]" />
+                                              ) : tr.stage === 'planning' ? (
+                                                <CheckCircle2 size={13} className="text-[#0369a1]" />
+                                              ) : tr.stage === 'orchestration' ? (
+                                                <Zap size={13} className="text-[#6d28d9]" />
+                                              ) : tr.stage === 'sub_agent' ? (
+                                                <Bot size={13} className="text-[#27272a]" />
+                                              ) : tr.stage === 'reflection' ? (
+                                                <RotateCcw size={13} className="text-[#b45309]" />
+                                              ) : tr.stage === 'synthesis' ? (
+                                                <CheckCircle2 size={13} className="text-[#15803d]" />
+                                              ) : (
+                                                <Terminal size={13} className="text-[#52525b]" />
+                                              )}
+                                            </span>
+                                            <span
+                                              className={cn(
+                                                'trace-stage-pill',
+                                                meta.tone,
+                                                isFail && 'is-fail'
+                                              )}
+                                            >
+                                              {meta.badge}
+                                            </span>
+                                            {toolSubLabel && (
+                                              <span className="trace-sub-label">{toolSubLabel}</span>
+                                            )}
+                                            <span className="trace-item-summary">
+                                              {isFail && tr.stage === 'tool_call'
+                                                ? `执行失败：${formatDisplayText(tr.summary)}`
+                                                : formatDisplayText(tr.summary).replace(/\s*[（(]degraded[)）]/gi, '（规则兜底）')}
+                                            </span>
+                                            {latText && <span className="trace-latency">{latText}</span>}
+                                          </div>
+
+                                          {tr.stage === 'planning' && tr.planItems && tr.planItems.length > 0 && (
+                                            <ul className="trace-plan-list">
+                                              {tr.planItems.map((p) => (
+                                                <li key={p.id} className="trace-plan-row">
+                                                  <span
+                                                    className={cn(
+                                                      'trace-plan-dot',
+                                                      p.status === 'done' && 'is-done',
+                                                      p.status === 'in_progress' && 'is-active'
+                                                    )}
+                                                    aria-hidden
+                                                  >
+                                                    {p.status === 'done' ? <Check size={9} /> : '·'}
+                                                  </span>
+                                                  <span>{formatDisplayText(p.title)}</span>
+                                                </li>
+                                              ))}
+                                            </ul>
+                                          )}
+
+                                          {tr.stage === 'thinking' && tr.detail && (
+                                            <details className="trace-args-disclosure">
+                                              <summary className="trace-args-summary">展开推理细节</summary>
+                                              <div className="trace-thinking-body trace-detail-box">
+                                                {formatDisplayText(tr.detail)}
+                                              </div>
+                                            </details>
+                                          )}
+
+                                          {tr.stage !== 'thinking' && tr.detail && (
+                                            <div className="trace-note-line">{formatDisplayText(tr.detail)}</div>
+                                          )}
+
+                                          {tr.argsPreview && tr.argsPreview !== '{}' && (
+                                            <details className="trace-args-disclosure">
+                                              <summary className="trace-args-summary">查看调用参数</summary>
+                                              <pre className="trace-args-pre">{tr.argsPreview}</pre>
+                                            </details>
+                                          )}
+                                        </li>
+                                      )
+                                    })}
+                                  </ul>
+                                )}
+
+                                {hasLiveThinking && (
+                                  <div className="trace-thinking-box">
+                                    <div className="trace-thinking-head">
+                                      <Brain size={12.5} className="text-[#4f46e5]" aria-hidden />
+                                      <span className="trace-stage-pill is-thinking">Thinking</span>
+                                      <span>模型实时推理中…</span>
+                                    </div>
+                                    <div className="trace-thinking-body">{turn.streamingThinking}</div>
+                                  </div>
+                                )}
+                              </div>
+                            </details>
+
+                            {turn.plan.length > 0 && !hasPlanningInTrace && (
+                              <div className="my-2.5 rounded-xl border border-[#ebebee] bg-[#fafafa] px-3.5 py-2.5 text-[12.5px]">
+                                <div className="mb-1.5 flex items-center gap-2 font-semibold text-[#18181b]">
+                                  <span className="trace-stage-pill is-planning">Planning</span>
+                                  <span>执行计划</span>
                                 </div>
-                                <div className="trace-thinking-body">{turn.thinking}</div>
+                                <ul className="space-y-1">
+                                  {turn.plan.map((p) => (
+                                    <li key={p.id} className="flex items-center gap-2 text-[#3f3f46]">
+                                      <span
+                                        className={cn(
+                                          'inline-flex h-4 w-4 items-center justify-center rounded-full border text-[10px]',
+                                          p.status === 'done'
+                                            ? 'border-[#15803d] bg-[#15803d] text-white'
+                                            : p.status === 'in_progress'
+                                              ? 'border-[#1d4ed8] text-[#1d4ed8]'
+                                              : 'border-[#d4d4d8] text-[#71717a]'
+                                        )}
+                                        aria-hidden
+                                      >
+                                        {p.status === 'done' ? <Check size={10} /> : '·'}
+                                      </span>
+                                      <span>{p.title}</span>
+                                    </li>
+                                  ))}
+                                </ul>
                               </div>
                             )}
-
-                            {traceCount > 0 && (
-                              <ul className="trace-list">
-                                {turn.trace.map((tr, ti) => {
-                                  const latText = formatStepLatency(tr.latencyMs)
-                                  const isFail = tr.ok === false
-                                  return (
-                                    <li key={ti} className={isFail ? 'trace-item is-fail' : 'trace-item'}>
-                                      <div className="trace-item-main">
-                                        <span className="trace-step-icon" aria-hidden>
-                                          {isFail ? (
-                                            <AlertCircle size={13} className="text-[#dc2626]" />
-                                          ) : tr.kind === 'agent' ? (
-                                            <Bot size={13} className="text-[#52525b]" />
-                                          ) : (
-                                            <Terminal size={13} className="text-[#52525b]" />
-                                          )}
-                                        </span>
-                                        <span className={isFail ? 'trace-badge is-fail' : 'trace-badge'}>
-                                          {tr.kind === 'agent' ? tr.agent : `${tr.agent}.${tr.name}`}
-                                        </span>
-                                        <span className="trace-item-summary">
-                                          {isFail ? `执行失败：${tr.summary}` : tr.summary}
-                                        </span>
-                                        {latText && <span className="trace-latency">{latText}</span>}
-                                      </div>
-                                      {tr.argsPreview && tr.argsPreview !== '{}' && (
-                                        <details className="trace-args-disclosure">
-                                          <summary className="trace-args-summary">查看调用参数</summary>
-                                          <pre className="trace-args-pre">{tr.argsPreview}</pre>
-                                        </details>
-                                      )}
-                                    </li>
-                                  )
-                                })}
-                              </ul>
-                            )}
-                          </div>
-                        </details>
-                      )}
-
-                      {turn.plan.length > 0 && (
-                        <div className="my-2.5 rounded-xl border border-[#ebebee] bg-[#fafafa] px-3.5 py-2.5 text-[12.5px]">
-                          <div className="mb-1.5 font-semibold text-[#18181b]">执行计划</div>
-                          <ul className="space-y-1">
-                            {turn.plan.map((p) => (
-                              <li key={p.id} className="flex items-center gap-2 text-[#3f3f46]">
-                                <span
-                                  className={cn(
-                                    'inline-flex h-4 w-4 items-center justify-center rounded-full border text-[10px]',
-                                    p.status === 'done'
-                                      ? 'border-[#15803d] bg-[#15803d] text-white'
-                                      : p.status === 'in_progress'
-                                        ? 'border-[#1d4ed8] text-[#1d4ed8]'
-                                        : 'border-[#d4d4d8] text-[#71717a]'
-                                  )}
-                                  aria-hidden
-                                >
-                                  {p.status === 'done' ? <Check size={10} /> : '·'}
-                                </span>
-                                <span>{p.title}</span>
-                              </li>
-                            ))}
-                          </ul>
-                        </div>
-                      )}
+                          </>
+                        )
+                      })()}
 
                       {turn.status && (
                         <p className="thinking" role="status" aria-live="polite">
@@ -2083,10 +3447,10 @@ export function CopilotPanel({
                               key={`${citation.tag}-${citation.candidateId}`}
                               type="button"
                               className="citation"
-                              title={citation.quote}
+                              title={formatDisplayText(citation.quote)}
                               onClick={() => void openCitation(citation, turn.jobId)}
                             >
-                              {citation.candidateCode} · [{citation.tag}] ↗
+                              {formatCandidateLabel(citation.candidateCode)} · {formatEvidenceTag(citation.tag)} ↗
                             </button>
                           ))}
                         </div>
@@ -2134,8 +3498,8 @@ export function CopilotPanel({
                   <button
                     type="button"
                     className="codex-job-inline"
-                    onClick={() => jobSelectRef.current?.focus()}
-                    title="点击切换下方目标岗位"
+                    onClick={() => inputRef.current?.focus()}
+                    title="在下方输入框键入 @ 即可切换岗位"
                   >
                     {activeJobObj.title}
                   </button>
@@ -2168,6 +3532,31 @@ export function CopilotPanel({
           </div>
 
           <div className="agent-home-bottom">{renderComposer(true)}</div>
+        </div>
+      )}
+
+      {previewImage && (
+        <div
+          className="composer-lightbox"
+          role="dialog"
+          aria-modal="true"
+          aria-label={`图片预览 ${previewImage.name}`}
+          onClick={() => setPreviewImage(null)}
+        >
+          <div className="composer-lightbox-card" onClick={(e) => e.stopPropagation()}>
+            <div className="composer-lightbox-head">
+              <span className="truncate text-[13px] font-medium text-[#18181b]">{previewImage.name}</span>
+              <button
+                type="button"
+                className="composer-lightbox-close"
+                aria-label="关闭预览"
+                onClick={() => setPreviewImage(null)}
+              >
+                <X size={16} aria-hidden />
+              </button>
+            </div>
+            <img src={previewImage.url} alt={previewImage.name} className="composer-lightbox-img" />
+          </div>
         </div>
       )}
     </section>

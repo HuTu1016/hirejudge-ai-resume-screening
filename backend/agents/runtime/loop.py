@@ -14,6 +14,7 @@ import json
 import logging
 import time
 from typing import Any
+from uuid import uuid4
 
 from pydantic import ValidationError
 
@@ -24,6 +25,7 @@ from agents.runtime.context import (
     EventEmitter,
     RunContext,
     StepRecord,
+    TraceStage,
 )
 from agents.runtime.registry import (
     REGISTRY,
@@ -62,6 +64,64 @@ def _preview_args(args: dict[str, Any]) -> str:
     return raw if len(raw) <= 140 else raw[:137] + "..."
 
 
+async def record_stage_step(
+    ctx: RunContext,
+    emit: EventEmitter | None,
+    *,
+    stage: TraceStage,
+    agent: str,
+    name: str,
+    summary: str,
+    ok: bool = True,
+    latency_ms: float = 0.0,
+    args_preview: str = "",
+    detail: str | None = None,
+    plan_items: list[dict[str, str]] | None = None,
+    parent_agent: str | None = None,
+    span_id: str | None = None,
+    kind: str = "stage",
+) -> StepRecord:
+    """将阶段性思考/规划/调度/反思/汇总节点写入 RunContext.steps 并同步推送至 SSE。"""
+    norm_kind = kind if kind in ("stage", "agent", "tool") else "stage"
+    step = StepRecord(
+        agent=agent,
+        tool=name,
+        args_preview=args_preview,
+        ok=ok,
+        summary=summary,
+        latency_ms=round(latency_ms, 1),
+        stage=stage,
+        kind=norm_kind,  # type: ignore[arg-type]
+        detail=detail,
+        plan_items=plan_items,
+        parent_agent=parent_agent,
+        span_id=span_id,
+    )
+    ctx.steps.append(step)
+    if emit is not None:
+        payload: dict[str, Any] = {
+            "kind": norm_kind,
+            "stage": stage,
+            "agent": agent,
+            "name": name,
+            "summary": summary,
+            "ok": ok,
+            "latencyMs": step.latency_ms,
+        }
+        if args_preview:
+            payload["argsPreview"] = args_preview
+        if detail:
+            payload["detail"] = detail
+        if plan_items:
+            payload["planItems"] = plan_items
+        if parent_agent:
+            payload["parentAgent"] = parent_agent
+        if span_id:
+            payload["spanId"] = span_id
+        await emit("stage", payload)
+    return step
+
+
 async def execute_registered_tool(
     agent_name: str,
     domain: str,
@@ -69,14 +129,22 @@ async def execute_registered_tool(
     allowed_map: dict[str, ToolSpec],
     ctx: RunContext,
     emit: EventEmitter | None = None,
+    parent_agent: str | None = None,
+    span_id: str | None = None,
 ) -> ToolResult:
     """在强鉴权、强参数校验与污染追踪下执行单个已注册工具。"""
     t0 = time.perf_counter()
     args_prev = _preview_args(call.arguments)
-    if emit is not None:
+    if emit is not None and call.name not in ("delegate", "delegate_parallel"):
         await emit(
             "tool_call",
-            {"agent": agent_name, "tool": call.name, "argsPreview": args_prev},
+            {
+                "agent": agent_name,
+                "tool": call.name,
+                "argsPreview": args_prev,
+                "parentAgent": parent_agent,
+                "spanId": span_id,
+            },
         )
 
     # 1. JSON 参数语法错误回传自纠
@@ -87,7 +155,9 @@ async def execute_registered_tool(
             error=call.parse_error,
             hint="请检查参数 JSON 格式，确保传入合法的键值对对象后重试。",
         )
-        await _record_and_emit_result(agent_name, call.name, args_prev, res, t0, ctx, emit)
+        await _record_and_emit_result(
+            agent_name, call.name, args_prev, res, t0, ctx, emit, parent_agent=parent_agent, span_id=span_id
+        )
         return res
 
     # 2. 白名单与角色/污染越权硬拦截
@@ -107,7 +177,9 @@ async def execute_registered_tool(
             err_msg = f"未知或不属于当前智能体域（{domain}）的工具：'{call.name}'。"
             hint = f"请仅从可用工具列表中选择：{', '.join(allowed_map.keys())}"
         res = ToolResult(ok=False, summary=err_msg, error=err_msg, hint=hint)
-        await _record_and_emit_result(agent_name, call.name, args_prev, res, t0, ctx, emit)
+        await _record_and_emit_result(
+            agent_name, call.name, args_prev, res, t0, ctx, emit, parent_agent=parent_agent, span_id=span_id
+        )
         return res
 
     # 3. Pydantic 强类型参数校验（失败回传字段级提示让模型自纠）
@@ -120,7 +192,9 @@ async def execute_registered_tool(
             error=str(v_exc.errors(include_url=False)),
             hint="请根据上述字段错误修正参数类型或补齐必填项后重新调用。",
         )
-        await _record_and_emit_result(agent_name, call.name, args_prev, res, t0, ctx, emit)
+        await _record_and_emit_result(
+            agent_name, call.name, args_prev, res, t0, ctx, emit, parent_agent=parent_agent, span_id=span_id
+        )
         return res
 
     # 4. 执行工具 handler 并捕获业务异常回传
@@ -149,7 +223,9 @@ async def execute_registered_tool(
     if res.proposals:
         ctx.proposals.extend(res.proposals)
 
-    await _record_and_emit_result(agent_name, call.name, args_prev, res, t0, ctx, emit)
+    await _record_and_emit_result(
+        agent_name, call.name, args_prev, res, t0, ctx, emit, parent_agent=parent_agent, span_id=span_id
+    )
     return res
 
 
@@ -161,8 +237,42 @@ async def _record_and_emit_result(
     t0: float,
     ctx: RunContext,
     emit: EventEmitter | None,
+    parent_agent: str | None = None,
+    span_id: str | None = None,
 ) -> None:
     ms = round((time.perf_counter() - t0) * 1000.0, 1)
+
+    # delegate / delegate_parallel 已在进入子智能体前发射过 Orchestration 阶段节点；仅在失败时记录 Reflection
+    if tool_name in ("delegate", "delegate_parallel"):
+        if not res.ok:
+            await record_stage_step(
+                ctx,
+                emit,
+                stage="reflection",
+                agent=agent_name,
+                name=tool_name,
+                summary=f"调度受限并触发自纠：{res.summary}",
+                ok=False,
+                latency_ms=ms,
+                args_preview=args_prev,
+                detail=res.hint or res.error,
+            )
+        return
+
+    if tool_name == "plan_tasks" and res.ok:
+        await record_stage_step(
+            ctx,
+            emit,
+            stage="planning",
+            agent=agent_name,
+            name=tool_name,
+            summary=res.summary,
+            ok=res.ok,
+            latency_ms=ms,
+            plan_items=list(ctx.plan_items) if ctx.plan_items else None,
+        )
+        return
+
     step = StepRecord(
         agent=agent_name,
         tool=tool_name,
@@ -170,19 +280,44 @@ async def _record_and_emit_result(
         ok=res.ok,
         summary=res.summary,
         latency_ms=ms,
+        stage="tool_call",
+        kind="tool",
+        parent_agent=parent_agent,
+        span_id=span_id,
     )
     ctx.steps.append(step)
     if emit is not None:
-        await emit(
-            "tool_result",
-            {
-                "agent": agent_name,
-                "tool": tool_name,
-                "argsPreview": args_prev,
-                "ok": res.ok,
-                "summary": res.summary,
-                "latencyMs": ms,
-            },
+        payload: dict[str, Any] = {
+            "kind": "tool",
+            "stage": "tool_call",
+            "agent": agent_name,
+            "tool": tool_name,
+            "argsPreview": args_prev,
+            "ok": res.ok,
+            "summary": res.summary,
+            "latencyMs": ms,
+        }
+        if parent_agent:
+            payload["parentAgent"] = parent_agent
+        if span_id:
+            payload["spanId"] = span_id
+        await emit("tool_result", payload)
+
+    # 工具失败或被安全/参数校验拦截时，显式记录 Observation / Reflection 自纠节点
+    if not res.ok:
+        detail_msg = res.hint or res.error or "已将错误约束回喂模型，准备调整参数或切换策略重试。"
+        await record_stage_step(
+            ctx,
+            emit,
+            stage="reflection",
+            agent=agent_name,
+            name="self_correction",
+            summary=f"观察到工具执行受阻，已触发自动反思与纠偏",
+            ok=False,
+            latency_ms=0.0,
+            detail=detail_msg,
+            parent_agent=parent_agent,
+            span_id=span_id,
         )
 
 
@@ -196,9 +331,52 @@ async def run_agent_loop(
     """运行单个智能体的多轮感知—工具调用—自纠—总结循环。"""
     settings = get_settings()
     max_steps = spec.max_steps if spec.max_steps is not None else settings.agent_max_steps
+    span_id = f"sub_{uuid4().hex[:8]}"
+    t_agent = time.perf_counter()
 
+    sub_step = StepRecord(
+        agent=spec.name,
+        tool=spec.label,
+        args_preview="",
+        ok=True,
+        summary=f"{spec.label}接手子任务并开始执行",
+        latency_ms=0.0,
+        stage="sub_agent",
+        kind="agent",
+        span_id=span_id,
+    )
+    ctx.steps.append(sub_step)
     if emit is not None:
-        await emit("agent_step", {"agent": spec.name, "label": spec.label, "phase": "start", "summary": f"{spec.label}开始处理任务"})
+        await emit(
+            "agent_step",
+            {
+                "agent": spec.name,
+                "label": spec.label,
+                "phase": "start",
+                "stage": "sub_agent",
+                "spanId": span_id,
+                "summary": sub_step.summary,
+            },
+        )
+
+    async def _finish_sub_step(summary_text: str, ok_flag: bool = True) -> None:
+        sub_step.latency_ms = round((time.perf_counter() - t_agent) * 1000.0, 1)
+        sub_step.summary = summary_text
+        sub_step.ok = ok_flag
+        if emit is not None:
+            await emit(
+                "agent_step",
+                {
+                    "agent": spec.name,
+                    "label": spec.label,
+                    "phase": "end",
+                    "stage": "sub_agent",
+                    "spanId": span_id,
+                    "ok": ok_flag,
+                    "latencyMs": sub_step.latency_ms,
+                    "summary": summary_text,
+                },
+            )
 
     messages: list[dict[str, Any]] = [
         {"role": "system", "content": spec.build_system_prompt(ctx)},
@@ -237,9 +415,18 @@ async def run_agent_loop(
 
         if llm_out is None:
             if spec.fallback_handler is not None:
+                await record_stage_step(
+                    ctx,
+                    emit,
+                    stage="reflection",
+                    agent=spec.name,
+                    name="fallback_engine",
+                    summary=f"{spec.label}主模型暂不可用，自动切换确定性规则引擎执行",
+                    parent_agent=spec.name,
+                    span_id=span_id,
+                )
                 fb_out = await spec.fallback_handler(task_prompt, ctx)
-                if emit is not None:
-                    await emit("agent_step", {"agent": spec.name, "label": spec.label, "phase": "end", "summary": f"{spec.label}已通过确定性引擎完成"})
+                await _finish_sub_step(f"{spec.label}已通过规则兜底完成")
                 return fb_out
             stopped_reason = "degraded"
             break
@@ -250,8 +437,8 @@ async def run_agent_loop(
 
         if not turn.tool_calls:
             final_txt = (turn.content or "").strip()
-            if emit is not None:
-                await emit("agent_step", {"agent": spec.name, "label": spec.label, "phase": "end", "summary": f"{spec.label}已完成推理"})
+            obs_note = f"（完成 {len(local_observations)} 次观测）" if local_observations else ""
+            await _finish_sub_step(f"{spec.label}已完成分析{obs_note}")
             return AgentOutcome(
                 agent_name=spec.name,
                 final_text=final_txt,
@@ -283,6 +470,17 @@ async def run_agent_loop(
         for tc in turn.tool_calls:
             fp = _call_fingerprint(tc.name, tc.arguments)
             if fp in seen_fingerprints and not tc.parse_error:
+                await record_stage_step(
+                    ctx,
+                    emit,
+                    stage="reflection",
+                    agent=spec.name,
+                    name="loop_guard",
+                    summary=f"拦截重复工具调用，引导调整查询参数或收敛结论",
+                    detail=f"检测到同参数重复调用 {tc.name}，已由循环熔断器阻断并回喂收敛提示。",
+                    parent_agent=spec.name,
+                    span_id=span_id,
+                )
                 dup_msg = json.dumps(
                     {
                         "ok": False,
@@ -306,6 +504,8 @@ async def run_agent_loop(
                 allowed_map=current_allowed,
                 ctx=ctx,
                 emit=emit,
+                parent_agent=spec.name,
+                span_id=span_id,
             )
             local_observations.append({"tool": tc.name, "ok": t_res.ok, "summary": t_res.summary, "data": t_res.data})
             messages.append(
@@ -347,10 +547,28 @@ async def run_agent_loop(
         if local_observations:
             final_summary = "\n".join(f"- {o['summary']}" for o in local_observations)
         elif spec.fallback_handler is not None:
-            return await spec.fallback_handler(task_prompt, ctx)
+            fb_out = await spec.fallback_handler(task_prompt, ctx)
+            await _finish_sub_step(f"{spec.label}已通过规则兜底完成")
+            return fb_out
 
-    if emit is not None:
-        await emit("agent_step", {"agent": spec.name, "label": spec.label, "phase": "end", "summary": f"{spec.label}已收尾（{stopped_reason}）"})
+    reason_cn = {
+        "completed": "已完成",
+        "degraded": "已由规则兜底完成",
+        "max_steps": "已达步数上限并收尾",
+        "budget_exceeded": "已达额度上限并收尾",
+    }.get(stopped_reason, stopped_reason)
+    if stopped_reason in ("max_steps", "budget_exceeded"):
+        await record_stage_step(
+            ctx,
+            emit,
+            stage="reflection",
+            agent=spec.name,
+            name="budget_converge",
+            summary=f"{spec.label}{reason_cn}，基于已有观测直接汇总结论",
+            parent_agent=spec.name,
+            span_id=span_id,
+        )
+    await _finish_sub_step(f"{spec.label}{reason_cn}")
 
     return AgentOutcome(
         agent_name=spec.name,

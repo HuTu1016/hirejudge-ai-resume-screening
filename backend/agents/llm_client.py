@@ -185,8 +185,8 @@ async def get_free_quota_status() -> dict[str, Any]:
     }
 
 
-def _get_openai_client(slot: ModelSlot) -> AsyncOpenAI:
-    timeout = float(get_settings().llm_timeout_seconds)
+def _get_openai_client(slot: ModelSlot, timeout_seconds: float | None = None) -> AsyncOpenAI:
+    timeout = float(timeout_seconds if timeout_seconds is not None else get_settings().llm_timeout_seconds)
     try:
         loop_id = id(asyncio.get_running_loop())
     except RuntimeError:
@@ -264,6 +264,7 @@ async def call_llm_json_with_model(
     preferred_model: str | None = None,
     exclude_models: set[str] | None = None,
     allow_rotation: bool = True,
+    timeout_seconds: float | None = None,
 ) -> tuple[str, dict[str, Any]] | None:
     """
     跨平台免费模型池有序轮换调用（返回 (命中的 slot_id, JSON结果)）：
@@ -308,7 +309,7 @@ async def call_llm_json_with_model(
 
     for slot in candidates:
         t0 = time.perf_counter()
-        client = _get_openai_client(slot)
+        client = _get_openai_client(slot, timeout_seconds=timeout_seconds)
         try:
             parsed = await _invoke_single_slot_json(
                 client=client,
@@ -352,6 +353,7 @@ async def call_llm_json(
     system_prompt: str,
     user_prompt: str,
     model: str | None = None,
+    timeout_seconds: float | None = None,
 ) -> dict[str, Any] | None:
     """兼容原有签名：返回解析后的 JSON 字典；全部免费额度耗尽时抛出 AllFreeModelsExhaustedError。"""
     res = await call_llm_json_with_model(
@@ -359,6 +361,7 @@ async def call_llm_json(
         user_prompt=user_prompt,
         preferred_model=model,
         allow_rotation=True,
+        timeout_seconds=timeout_seconds,
     )
     return res[1] if res is not None else None
 
@@ -933,7 +936,10 @@ async def call_dashscope_builtin_search(
         [
             {
                 "role": "system",
-                "content": "请基于最新联网检索结果客观回答用户查询，列出关键数据与信息来源名称。",
+                "content": (
+                    "请基于最新联网检索结果客观回答用户查询，列出关键数据与信息来源名称。"
+                    "严禁在输出中使用任何表情符号（Emoji）、图标符号或颜文字，保持正式客观的书面表达。"
+                ),
             },
             {"role": "user", "content": query},
         ],
@@ -996,7 +1002,7 @@ async def generate_thread_title_llm(user_message: str, assistant_answer: str) ->
                     "1. 长度严格控制在 6~16 个汉字（含英文/数字术语总长不超过 22 字符）；\n"
                     "2. 直击核心任务或主题（如「AI产品经理候选人横向对比」「个人简历 HTML 页面生成」「试用期社保政策查询」）；\n"
                     "3. 若用户输入存在乱码、误触或意图不清，请概括核心意图或澄清主题（如「套餐取消意图澄清」）；\n"
-                    "4. 只输出标题纯文本本身，禁止包含引号、书名号、序号、前缀（如「标题：」）或结尾句号。"
+                    "4. 只输出标题纯文本本身，禁止包含任何表情符号（Emoji）、图标符号、颜文字、引号、书名号、序号、前缀（如「标题：」）或结尾句号。"
                 ),
             },
             {
@@ -1026,6 +1032,93 @@ async def generate_thread_title_llm(user_message: str, assistant_answer: str) ->
             if is_quota_exhausted_error(exc):
                 await mark_model_exhausted(slot.slot_id, str(exc))
             logger.debug("Async thread title generation failed on %s: %s", slot.slot_id, exc)
+            continue
+    return None
+
+
+async def analyze_image_with_vision_llm(
+    image_bytes: bytes,
+    mime: str = "image/png",
+    hint: str = "",
+) -> tuple[str, str] | None:
+    """
+    调用支持视觉输入的多模态模型提取图片中的文字、表格与关键信息。
+    优先选择名称包含 omni / vl / vision 的槽位；若当前槽位不支持图片输入则自动尝试下一个槽位。
+    """
+    import base64
+
+    settings = get_settings()
+    slots = list(settings.ordered_model_slots)
+    if not slots or not image_bytes:
+        return None
+
+    exhausted_map = await _sync_exhausted_from_redis()
+    candidates = [s for s in slots if s.slot_id not in exhausted_map]
+    if not candidates:
+        return None
+
+    def _vision_rank(s: ModelSlot) -> int:
+        m = s.model.lower()
+        if any(k in m for k in ("omni", "-vl", "vision", "gpt-4o", "gemini")):
+            return 0
+        return 1
+
+    ordered = sorted(candidates, key=_vision_rank)
+    b64 = base64.b64encode(image_bytes).decode("ascii")
+    data_url = f"data:{mime};base64,{b64}"
+
+    instruction = (
+        "请准确识别并提取这张图片中的所有可见文字、表格数据、数字指标及核心信息，"
+        "按清晰结构化的中文纯文本输出。严禁编造图中不存在的内容，严禁使用任何表情符号（Emoji）或颜文字。"
+    )
+    if hint:
+        instruction += f"\n补充说明：{hint[:200]}"
+
+    _NO_IMAGE_MARKERS = (
+        "未附上图片",
+        "没有附上图片",
+        "无法看到该图片",
+        "无法看到图片",
+        "看不到图片",
+        "不支持图片",
+        "无法查看图片",
+        "请您重新上传该图片",
+        "cannot see the image",
+        "no image attached",
+    )
+
+    for slot in ordered:
+        client = _get_openai_client(slot)
+        kwargs: dict[str, Any] = {
+            "model": slot.model,
+            "temperature": 0.1,
+            "max_tokens": 1400,
+            "messages": [
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": instruction},
+                        {"type": "image_url", "image_url": {"url": data_url}},
+                    ],
+                }
+            ],
+        }
+        if slot.thinking_extra_body:
+            kwargs["extra_body"] = dict(slot.thinking_extra_body)
+        try:
+            resp = await asyncio.wait_for(client.chat.completions.create(**kwargs), timeout=25.0)
+            raw = (resp.choices[0].message.content or "").strip()
+            if not raw:
+                continue
+            lowered = raw.lower()
+            if any(marker in raw or marker in lowered for marker in _NO_IMAGE_MARKERS):
+                logger.info("Slot %s ignored image_url input, falling through to next slot", slot.slot_id)
+                continue
+            return slot.slot_id, scrub_output_pii(raw)
+        except Exception as exc:
+            if is_quota_exhausted_error(exc):
+                await mark_model_exhausted(slot.slot_id, str(exc))
+            logger.info("Vision image parse skipped on %s: %s", slot.slot_id, exc)
             continue
     return None
 

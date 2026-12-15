@@ -15,6 +15,7 @@ from agents.copilot_tools import (
     tool_prepare_offer_reminder_draft,
 )
 from agents.runtime.context import ActionProposal, RunContext
+from agents.runtime.guards import format_candidate_display, normalize_candidate_code
 from agents.runtime.registry import ADMIN_ONLY, Risk, ToolResult, register_tool
 from agents.tools.resume_tools import _resolve_resume_row
 from core.config import get_settings
@@ -79,7 +80,7 @@ class CheckOutboxArgs(BaseModel):
 async def tool_check_outbox(args: CheckOutboxArgs, ctx: RunContext) -> ToolResult:
     jid_raw = (args.job_id or ctx.active_job_id or "").strip()
     jid = UUID(jid_raw) if jid_raw else None
-    code = (args.candidate_code or "").strip().upper()
+    code = normalize_candidate_code(args.candidate_code) or ""
     pool = await get_db_pool()
     async with pool.acquire() as conn:
         rows = await conn.fetch(
@@ -414,9 +415,9 @@ async def tool_propose_offer_action(args: ProposeOfferActionArgs, ctx: RunContex
                 "hrbpApproverName": args.hrbp_approver_name,
                 "hrbpApproverEmail": args.hrbp_approver_email,
             },
-            summary=f"为 {r_row['candidate_code']} 发起电子 Offer 二级审批（月薪 {args.base_salary_monthly} 元）",
+            summary=f"为 {format_candidate_display(r_row['candidate_code'])} 发起电子 Offer 二级审批（月薪 {args.base_salary_monthly} 元）",
             preview={
-                "候选人": r_row["candidate_code"],
+                "候选人": format_candidate_display(r_row["candidate_code"]),
                 "职级": args.job_level,
                 "月基本薪资": f"{args.base_salary_monthly} 元",
                 "预计总包": f"{annual} 元/年",

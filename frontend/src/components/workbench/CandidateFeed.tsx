@@ -43,6 +43,9 @@ import {
   effectiveScore,
   fmtInt,
   fmtScore,
+  formatCandidateLabel,
+  formatDisplayText,
+  formatModelMode,
   safeText,
   STATUS_BADGE_META,
   TIER_ANCHOR_CLASS,
@@ -402,7 +405,7 @@ export function CandidateFeed({
             type="checkbox"
             checked={selected}
             onChange={() => toggleSelectCandidate(candidate.id)}
-            aria-label={`选择候选人 ${candidate.maskedName}`}
+            aria-label={`选择候选人 ${formatCandidateLabel(candidate.maskedName)}`}
             className="h-4 w-4 cursor-pointer rounded border-border-control accent-accent"
           />
         </div>
@@ -411,10 +414,10 @@ export function CandidateFeed({
           <div className="flex items-center gap-1.5">
             <GateTrafficIcon candidate={candidate} />
             <span className="tabular-nums-strict text-[13px] font-semibold text-ink-primary">
-              {candidate.maskedName}
+              {formatCandidateLabel(candidate.maskedName)}
             </span>
-            <span className="rounded-full bg-elevated-muted px-1.5 py-0.5 font-mono text-[10px] font-medium text-ink-secondary">
-              {candidate.modelMode}
+            <span className="rounded-full bg-elevated-muted px-1.5 py-0.5 text-[10px] font-medium text-ink-secondary">
+              {formatModelMode(candidate.modelMode)}
             </span>
           </div>
           <TruncatedText
@@ -434,8 +437,8 @@ export function CandidateFeed({
         </div>
 
         <div className="min-w-0 max-lg:hidden">
-          <p className="truncate text-xs text-ink-secondary" title={candidate.aiSummary}>
-            {safeText(candidate.aiSummary, '暂无 AI 初筛摘要，点击行查看原文证据。')}
+          <p className="truncate text-xs text-ink-secondary" title={formatDisplayText(candidate.aiSummary)}>
+            {safeText(formatDisplayText(candidate.aiSummary), '暂无 AI 初筛摘要，点击行查看原文依据。')}
           </p>
           {candidate.matchedSkills.length > 0 && (
             <div className="mt-1.5 flex flex-wrap items-center gap-1">
@@ -530,7 +533,7 @@ export function CandidateFeed({
             type="checkbox"
             checked={selected}
             onChange={() => toggleSelectCandidate(candidate.id)}
-            aria-label={`选择候选人 ${candidate.maskedName}`}
+            aria-label={`选择候选人 ${formatCandidateLabel(candidate.maskedName)}`}
             className="h-4 w-4 cursor-pointer rounded border-border-control accent-accent"
           />
         </div>
@@ -542,10 +545,10 @@ export function CandidateFeed({
               <div className="flex flex-wrap items-center gap-2">
                 <GateTrafficIcon candidate={candidate} />
                 <span className="tabular-nums-strict text-[15px] font-semibold tracking-tight text-ink-primary">
-                  {candidate.maskedName}
+                  {formatCandidateLabel(candidate.maskedName)}
                 </span>
-                <span className="rounded-full bg-elevated-muted px-2 py-0.5 font-mono text-[10px] font-medium text-ink-secondary">
-                  {candidate.modelMode}
+                <span className="rounded-full bg-elevated-muted px-2 py-0.5 text-[10px] font-medium text-ink-secondary">
+                  {formatModelMode(candidate.modelMode)}
                 </span>
                 <Badge variant={TIER_BADGE_VARIANT[candidate.tier]}>{candidate.tier}</Badge>
                 {candidate.pipelineStage && candidate.pipelineStage !== 'screened' && (
@@ -1102,12 +1105,12 @@ export function CandidateFeed({
                 className="rounded-full"
                 onClick={() =>
                   openCopilotWithPrompt(
-                    '对比我当前勾选的候选人，从核心技能深度、量化业绩、岗位 Gap 与风险四个维度输出横向 PK 表格并给出约面优先级建议。'
+                    '对比我当前勾选的候选人，从核心技能深度、量化业绩、岗位差距与风险四个维度输出横向对比表格并给出约面优先级建议。'
                   )
                 }
               >
                 <Bot className="h-3.5 w-3.5 text-accent" strokeWidth={1.85} aria-hidden="true" />
-                <span>AI 横向 PK</span>
+                <span>AI 横向对比</span>
               </Button>
             )}
 
@@ -1173,7 +1176,7 @@ export function CandidateFeed({
                 onClick={() => setPiiExportDialogOpen(true)}
               >
                 <ShieldCheck className="h-3.5 w-3.5 text-admin-fg" strokeWidth={1.75} aria-hidden="true" />
-                <span>含 PII 导出</span>
+                <span>含实名导出</span>
               </Button>
             )}
 
@@ -1187,7 +1190,7 @@ export function CandidateFeed({
       <Dialog open={piiExportDialogOpen} onOpenChange={setPiiExportDialogOpen}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>确认导出包含个人隐私信息（PII）的报表？</DialogTitle>
+            <DialogTitle>确认导出包含候选人实名与联系方式的报表？</DialogTitle>
             <DialogDescription>
               本次将导出 {fmtInt.format(selectedCandidateIds.length)} 位候选人的真实姓名与联系方式明文（永不导出身份证号）。导出动作将强制写入不可篡改审计日志。
             </DialogDescription>

@@ -29,6 +29,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 import { useWorkbenchStore } from '@/stores/workbench-store'
+import { formatCandidateLabel } from '@/utils/formatters'
 import type { OfferRecordItem } from '@/types/hirejudge'
 
 interface OfferCenterDialogProps {
@@ -260,7 +261,7 @@ export function OfferCenterDialog({ onOfferChanged }: OfferCenterDialogProps) {
             >
               <div className="flex items-center justify-between">
                 <div className="font-bold text-ink-primary">
-                  为 {offerDraftTarget.candidateCode}（{offerDraftTarget.jobTitle}）录用定薪并自动套模板发起审批
+                  为 {formatCandidateLabel(offerDraftTarget.candidateCode)}（{offerDraftTarget.jobTitle}）录用定薪并自动套模板发起审批
                 </div>
                 <Button
                   type="button"
@@ -491,7 +492,7 @@ export function OfferCenterDialog({ onOfferChanged }: OfferCenterDialogProps) {
                           </span>
                           <Badge variant={st.variant}>{st.label}</Badge>
                           <Badge variant="neutral">
-                            {offer.candidateCode} · {offer.jobLevel}
+                            {formatCandidateLabel(offer.candidateCode)} · {offer.jobLevel}
                           </Badge>
                           {offer.remindCount > 0 && (
                             <Badge variant="warning">已催办 {offer.remindCount} 次</Badge>

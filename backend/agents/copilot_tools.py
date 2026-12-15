@@ -70,7 +70,10 @@ TOOL_CATALOG: dict[str, dict[str, str]] = {
     },
 }
 
-_CAND_CODE_RE = re.compile(r"CAND-\d{3,5}", re.IGNORECASE)
+_CAND_CODE_RE = re.compile(
+    r"(?:CAND[-_\s]*|候选人\s*#?)(\d{1,5})|(\d{1,5})\s*号候选人",
+    re.IGNORECASE,
+)
 
 
 @dataclass
@@ -94,11 +97,14 @@ def get_allowed_tools(role_mode: Literal["interviewer_blind", "hr_admin"]) -> li
 
 
 def extract_candidate_codes(text: str) -> list[str]:
-    """从用户输入文本中提取去重后的 CAND-XXX 匿名代号。"""
+    """从用户输入文本中提取去重后的候选人编号，并统一标准化为内部代号 CAND-XXX。"""
     seen: set[str] = set()
     ordered: list[str] = []
-    for m in _CAND_CODE_RE.findall(text or ""):
-        code = m.upper()
+    for m in _CAND_CODE_RE.finditer(text or ""):
+        digits = m.group(1) or m.group(2)
+        if not digits:
+            continue
+        code = f"CAND-{int(digits):03d}"
         if code not in seen:
             seen.add(code)
             ordered.append(code)
@@ -157,8 +163,10 @@ async def tool_get_candidate_evidence(
     """工具 1：提取单人脱敏履历、评分依据、现有 P0 提问与 pgvector 最相关原文切片。"""
     pool = await get_db_pool()
     jid = _safe_uuid(job_id)
+    from agents.runtime.guards import format_candidate_display, normalize_candidate_code
+
     cid = _safe_uuid(candidate_id)
-    code_norm = (candidate_code or "").strip().upper()
+    code_norm = normalize_candidate_code(candidate_code) or ""
 
     async with pool.acquire() as conn:
         row = None
@@ -207,7 +215,7 @@ async def tool_get_candidate_evidence(
             return ToolExecResult(
                 tool_name="get_candidate_evidence",
                 label=TOOL_CATALOG["get_candidate_evidence"]["label"],
-                summary="未定位到目标候选人（请先在抽屉中打开候选人或指明如 CAND-001 的匿名代号）",
+                summary="未定位到目标候选人（请先在详情面板中打开候选人，或指明如「候选人 001」的匿名编号）",
                 data={"found": False},
             )
 
@@ -299,7 +307,7 @@ async def tool_get_candidate_evidence(
     return ToolExecResult(
         tool_name="get_candidate_evidence",
         label=TOOL_CATALOG["get_candidate_evidence"]["label"],
-        summary=f"已提取 {row['candidate_code']}（{float(row['effective_score']):.1f} 分 · {row['tier']}）的 {len(evidences)} 条原文证据锚点与脱敏履历",
+        summary=f"已提取 {format_candidate_display(row['candidate_code'])}（{float(row['effective_score']):.1f} 分 · {row['tier']}）的 {len(evidences)} 条原文依据与脱敏履历",
         data=payload,
         evidences=evidences,
     )
@@ -322,10 +330,16 @@ async def tool_compare_candidates_pk(
             data={"candidates": []},
         )
 
+    from agents.runtime.guards import format_candidate_display, normalize_candidate_code
+
     pool = await get_db_pool()
     safe_limit = max(2, min(5, int(top_n or 3)))
     valid_ids = [uid for uid in (_safe_uuid(x) for x in (candidate_ids or [])) if uid is not None][:5]
-    norm_codes = [c.strip().upper() for c in (candidate_codes or []) if c.strip()][:5]
+    norm_codes = [
+        nc
+        for nc in (normalize_candidate_code(c) for c in (candidate_codes or []))
+        if nc
+    ][:5]
 
     async with pool.acquire() as conn:
         job_row = await conn.fetchrow("SELECT title, structured_criteria, scoring_weights FROM jobs WHERE id = $1", jid)
@@ -438,11 +452,11 @@ async def tool_compare_candidates_pk(
             }
         )
 
-    codes_str = " / ".join(x["candidateCode"] for x in items) if items else "暂无"
+    codes_str = " / ".join(format_candidate_display(x["candidateCode"]) for x in items) if items else "暂无"
     return ToolExecResult(
         tool_name="compare_candidates_pk",
-        label=TOOL_CATALOG["compare_candidates_pk"]["label"],
-        summary=f"已加载 {len(items)} 位候选人（{codes_str}）的四维评分、技能与风险数据用于横向 PK",
+        label="多候选人横向对比",
+        summary=f"已加载 {len(items)} 位候选人（{codes_str}）的四维评分、技能与风险数据用于横向对比",
         data={
             "jobTitle": job_row["title"],
             "scoringWeights": _parse_json(job_row["scoring_weights"], {}),

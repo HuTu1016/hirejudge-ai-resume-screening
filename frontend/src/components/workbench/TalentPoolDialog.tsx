@@ -16,6 +16,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 import { useWorkbenchStore } from '@/stores/workbench-store'
+import { formatCandidateLabel } from '@/utils/formatters'
 import type { JobProfile } from '@/types/hirejudge'
 
 interface TalentPoolDialogProps {
@@ -70,7 +71,7 @@ export function TalentPoolDialog({ jobs, onRevived }: TalentPoolDialogProps) {
     try {
       const res = await reviveTalentToJob(entryId, targetJobId, { roleMode: role, viewEpoch })
       showToast(
-        `已成功将 ${candidateCode} 跨岗复捞为 ${res.newCandidateCode}（新岗位评分 ${res.aiScore} 分 · ${res.tier}）`
+        `已成功将 ${formatCandidateLabel(candidateCode)} 跨岗复捞为 ${formatCandidateLabel(res.newCandidateCode)}（新岗位评分 ${res.aiScore} 分 · ${res.tier}）`
       )
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['talentPool'] }),
@@ -187,8 +188,8 @@ export function TalentPoolDialog({ jobs, onRevived }: TalentPoolDialogProps) {
                   <div className="flex flex-wrap items-start justify-between gap-2">
                     <div className="space-y-1">
                       <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-mono text-sm font-bold text-ink-primary">
-                          {item.candidateCode}
+                        <span className="text-sm font-bold text-ink-primary">
+                          {formatCandidateLabel(item.candidateCode)}
                         </span>
                         <Badge variant="success">向量匹配 {item.similarityScore}%</Badge>
                         <Badge variant="neutral">原岗位：{item.sourceJobTitle}</Badge>
@@ -240,8 +241,8 @@ export function TalentPoolDialog({ jobs, onRevived }: TalentPoolDialogProps) {
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <div className="space-y-1">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-mono text-sm font-bold text-ink-primary">
-                        {item.candidateCode}
+                      <span className="text-sm font-bold text-ink-primary">
+                        {formatCandidateLabel(item.candidateCode)}
                       </span>
                       <Badge variant={item.status === 'revived' ? 'success' : 'calibrated'}>
                         {item.status === 'revived' ? '已复捞激活' : '待激活'}

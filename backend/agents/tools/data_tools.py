@@ -5,8 +5,10 @@ DataAgent 工具集（domain='data'，共 4 个通用办公文档与受限表格
 物理禁用 eval/exec 任意代码执行（R16），且所有文本读取自动过轻量 PII 清洗闸门。
 """
 
+import asyncio
 import csv
 import io
+import logging
 from pathlib import Path
 import statistics
 from typing import Any, Literal
@@ -17,11 +19,127 @@ import openpyxl
 from pydantic import BaseModel, Field
 import pymupdf as fitz
 
+from agents.llm_client import analyze_image_with_vision_llm
 from agents.runtime.context import RunContext
 from agents.runtime.guards import scrub_text_pii_with_flag
 from agents.runtime.registry import ALL_ROLES, Risk, ToolResult, register_tool
 from core.config import get_settings
 from db.pool import get_db_pool
+
+logger = logging.getLogger(__name__)
+
+_IMAGE_EXTS = {"png", "jpg", "jpeg", "webp", "bmp", "gif"}
+_RAPID_OCR_ENGINE: Any = None
+_RAPID_OCR_INIT_FAILED = False
+
+
+def _classify_document_type(file_name: str, clean_txt: str) -> tuple[bool, str, str]:
+    """根据文件名与结构化章节特征自动判定文档/截图是否为候选人简历。"""
+    name_lower = (file_name or "").lower()
+    txt_lower = (clean_txt or "").lower()
+    resume_name_hit = any(k in name_lower for k in ("简历", "resume", "cv", "个人简介", "应聘"))
+    resume_section_hits = sum(
+        1
+        for kw in (
+            "教育背景",
+            "教育经历",
+            "工作经历",
+            "工作经验",
+            "项目经历",
+            "项目经验",
+            "实习经历",
+            "专业技能",
+            "求职意向",
+            "自我评价",
+            "毕业院校",
+            "education",
+            "experience",
+            "skills",
+        )
+        if kw in txt_lower
+    )
+    is_resume = resume_section_hits >= 2 or (resume_name_hit and resume_section_hits >= 1)
+    detected_type = "resume" if is_resume else "office_document"
+    type_label = "系统自动识别为候选人简历" if is_resume else "办公文档"
+    return is_resume, detected_type, type_label
+
+
+def _get_rapid_ocr_engine() -> Any | None:
+    """懒加载并缓存 RapidOCR 单例，避免每次识图重复加载 ONNX 权重。"""
+    global _RAPID_OCR_ENGINE, _RAPID_OCR_INIT_FAILED
+    if _RAPID_OCR_ENGINE is not None:
+        return _RAPID_OCR_ENGINE
+    if _RAPID_OCR_INIT_FAILED:
+        return None
+    try:
+        from rapidocr_onnxruntime import RapidOCR  # type: ignore
+
+        _RAPID_OCR_ENGINE = RapidOCR()
+        return _RAPID_OCR_ENGINE
+    except Exception as exc:
+        _RAPID_OCR_INIT_FAILED = True
+        logger.info("RapidOCR unavailable, will fallback: %s", exc)
+        return None
+
+
+def _try_local_image_ocr(file_path: Path) -> tuple[str, str] | None:
+    """若环境安装了本地 OCR 引擎（RapidOCR / Tesseract），优先离线识图提取文字。"""
+    engine = _get_rapid_ocr_engine()
+    if engine is not None:
+        try:
+            result, _ = engine(str(file_path))
+            lines = [str(item[1]).strip() for item in (result or []) if len(item) > 1 and str(item[1]).strip()]
+            if lines:
+                return "rapidocr", "\n".join(lines)
+        except Exception as exc:
+            logger.warning("RapidOCR failed on %s: %s", file_path.name, exc)
+
+    try:
+        import pytesseract  # type: ignore
+        from PIL import Image
+
+        with Image.open(file_path) as img:
+            txt = pytesseract.image_to_string(img, lang="chi_sim+eng").strip()
+            if txt:
+                return "tesseract", txt
+    except Exception:
+        pass
+    return None
+
+
+def _inspect_image_with_pillow(file_path: Path) -> tuple[dict[str, Any], bytes, str]:
+    """使用 Pillow 解析图片基础结构信息并生成适合多模态模型的压缩 JPEG/PNG 字节。"""
+    from PIL import Image
+
+    raw_size = file_path.stat().st_size
+    meta: dict[str, Any] = {"sizeBytes": raw_size}
+    with Image.open(file_path) as img:
+        w, h = img.size
+        meta.update(
+            {
+                "format": img.format or file_path.suffix.lstrip(".").upper(),
+                "width": w,
+                "height": h,
+                "mode": img.mode,
+                "orientation": "横图" if w > h else ("竖图" if h > w else "方图"),
+            }
+        )
+        embedded_texts: list[str] = []
+        for k, v in (img.info or {}).items():
+            if isinstance(v, str) and v.strip() and k.lower() not in ("icc_profile", "exif"):
+                embedded_texts.append(f"{k}: {v.strip()[:200]}")
+        if embedded_texts:
+            meta["embeddedMetadata"] = embedded_texts[:8]
+
+        # 压缩至最长边 <= 1600px，避免多模态 base64 过大
+        work = img.copy()
+        if max(w, h) > 1600:
+            work.thumbnail((1600, 1600))
+        buf = io.BytesIO()
+        if work.mode in ("RGBA", "LA", "P"):
+            work = work.convert("RGB")
+        work.save(buf, format="JPEG", quality=85, optimize=True)
+        return meta, buf.getvalue(), "image/jpeg"
 
 
 async def _load_agent_file_row(file_id: str | None, ctx: RunContext) -> dict[str, Any] | None:
@@ -100,7 +218,7 @@ class ReadOfficeFileArgs(BaseModel):
 
 @register_tool(
     name="read_office_file",
-    description="读取通用办公附件（支持 .xlsx / .csv / .docx / .pdf / .md / .txt）的文本摘要或表格前 15 行预览",
+    description="读取通用办公附件与图片截图（支持 .xlsx / .csv / .docx / .pdf / .md / .txt / .json 以及 .png / .jpg / .jpeg / .webp 图片识图）的文本内容、表格预览或图像解析结果",
     args_model=ReadOfficeFileArgs,
     risk=Risk.READ,
     roles=ALL_ROLES,
@@ -109,13 +227,80 @@ class ReadOfficeFileArgs(BaseModel):
 async def tool_read_office_file(args: ReadOfficeFileArgs, ctx: RunContext) -> ToolResult:
     frow = await _load_agent_file_row(args.file_id, ctx)
     if frow is None:
-        return ToolResult(ok=False, summary="未找到可读取的附件", hint="请先通过附件上传接口上传办公文档或传入有效的 file_id。")
+        return ToolResult(ok=False, summary="未找到可读取的附件", hint="请先通过附件上传接口上传办公文档或图片，或传入有效的 file_id。")
 
     fpath = Path(frow["stored_path"])
     if not fpath.exists():
         return ToolResult(ok=False, summary="附件物理文件不存在")
 
     ext = str(frow["file_ext"]).lower().lstrip(".")
+    if ext in _IMAGE_EXTS:
+        # 1. 本地 OCR 优先（放到线程池避免阻塞异步事件循环）
+        ocr_hit = await asyncio.to_thread(_try_local_image_ocr, fpath)
+        if ocr_hit is not None:
+            engine_name, ocr_text = ocr_hit
+            clean_txt, _ = scrub_text_pii_with_flag(ocr_text)
+            is_resume, detected_type, type_label = _classify_document_type(str(frow["original_name"]), clean_txt)
+            extra_tag = f"，{type_label}" if is_resume else ""
+            return ToolResult(
+                ok=True,
+                summary=f"已通过本地 OCR（{engine_name}）识别图片「{frow['original_name']}」（共 {len(clean_txt)} 字符{extra_tag}）",
+                data={
+                    "fileId": str(frow["id"]),
+                    "fileName": frow["original_name"],
+                    "parseMethod": f"local_ocr:{engine_name}",
+                    "detectedType": "resume" if is_resume else "image_ocr",
+                    "isResume": is_resume,
+                    "totalChars": len(clean_txt),
+                    "contentPreview": clean_txt[: args.max_chars],
+                },
+            )
+
+        # 2. Pillow 解析元数据 + 视觉多模态模型识图
+        try:
+            img_meta, compressed_bytes, out_mime = _inspect_image_with_pillow(fpath)
+        except Exception as exc:
+            return ToolResult(ok=False, summary=f"图片文件损坏或无法解析：{exc}")
+
+        vision_res = await analyze_image_with_vision_llm(
+            compressed_bytes,
+            mime=out_mime,
+            hint=f"文件名：{frow['original_name']}",
+        )
+        if vision_res is not None:
+            slot_id, vision_text = vision_res
+            clean_txt, _ = scrub_text_pii_with_flag(vision_text)
+            return ToolResult(
+                ok=True,
+                summary=f"已通过视觉识图解析图片「{frow['original_name']}」（{img_meta.get('width')}×{img_meta.get('height')}，共 {len(clean_txt)} 字符）",
+                data={
+                    "fileId": str(frow["id"]),
+                    "fileName": frow["original_name"],
+                    "parseMethod": f"vision_llm:{slot_id}",
+                    "imageMeta": img_meta,
+                    "totalChars": len(clean_txt),
+                    "contentPreview": clean_txt[: args.max_chars],
+                },
+            )
+
+        # 3. 后端 Pillow 结构化图像信息兜底（无 OCR 且无视觉模型时）
+        fallback_note = (
+            f"图片格式：{img_meta.get('format')}，尺寸：{img_meta.get('width')}×{img_meta.get('height')}（{img_meta.get('orientation')}），"
+            f"色彩模式：{img_meta.get('mode')}，文件大小：{round(img_meta.get('sizeBytes', 0) / 1024, 1)} KB。"
+            "当前运行环境未安装本地 OCR 且暂无可用视觉模型槽位，已返回图像基础结构信息；如需提取图中大段文字，建议导出为 PDF/DOCX 上传或配置支持视觉的模型。"
+        )
+        return ToolResult(
+            ok=True,
+            summary=f"已解析图片「{frow['original_name']}」基础结构信息（{img_meta.get('width')}×{img_meta.get('height')}）",
+            data={
+                "fileId": str(frow["id"]),
+                "fileName": frow["original_name"],
+                "parseMethod": "pillow_metadata",
+                "imageMeta": img_meta,
+                "contentPreview": fallback_note,
+            },
+        )
+
     if ext in ("xlsx", "csv"):
         headers, rows, sheets = _load_tabular_rows(fpath, ext, args.sheet_name)
         return ToolResult(
@@ -143,12 +328,15 @@ async def tool_read_office_file(args: ReadOfficeFileArgs, ctx: RunContext) -> To
         raw_txt = fpath.read_text(encoding="utf-8", errors="ignore")
 
     clean_txt, _ = scrub_text_pii_with_flag(raw_txt)
+    is_resume, detected_type, type_label = _classify_document_type(str(frow["original_name"]), clean_txt)
     return ToolResult(
         ok=True,
-        summary=f"已读取文档「{frow['original_name']}」（共 {len(clean_txt)} 字符）",
+        summary=f"已读取文档「{frow['original_name']}」（{type_label}，共 {len(clean_txt)} 字符）",
         data={
             "fileId": str(frow["id"]),
             "fileName": frow["original_name"],
+            "detectedType": detected_type,
+            "isResume": is_resume,
             "totalChars": len(clean_txt),
             "contentPreview": clean_txt[: args.max_chars],
         },

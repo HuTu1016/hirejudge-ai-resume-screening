@@ -18,6 +18,7 @@ from agents.copilot_tools import (
 from agents.matching_agent import evaluate_four_dimensions
 from agents.resume_agent import extract_resume_structure
 from agents.runtime.context import ActionProposal, RunContext
+from agents.runtime.guards import format_candidate_display, normalize_candidate_code
 from agents.runtime.registry import ADMIN_ONLY, ALL_ROLES, Risk, ToolResult, register_tool
 from agents.tools.resume_tools import _resolve_resume_row
 from core.config import get_settings
@@ -299,7 +300,7 @@ async def tool_suggest_arbitration(args: SuggestArbitrationArgs, ctx: RunContext
             ORDER BY s.effective_score DESC
             """,
             UUID(jid_raw),
-            (args.candidate_code or "").strip().upper(),
+            normalize_candidate_code(args.candidate_code) or "",
         )
 
     eligible = [
@@ -321,7 +322,7 @@ async def tool_suggest_arbitration(args: SuggestArbitrationArgs, ctx: RunContext
             ActionProposal(
                 action_name="trigger_arbitration",
                 args={"jobId": jid_raw, "candidateIds": cids},
-                summary=f"对 {', '.join(codes)} 发起跨厂商异构三模型（3M）中位数仲裁",
+                summary=f"对 {', '.join(format_candidate_display(c) for c in codes)} 发起三模型盲评复核",
                 preview={"岗位ID": jid_raw, "仲裁对象": "、".join(codes), "触发区间": f"{lo}~{hi} 分"},
                 editable_fields=[],
             )

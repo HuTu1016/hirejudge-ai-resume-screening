@@ -12,6 +12,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 import { useWorkbenchStore } from '@/stores/workbench-store'
+import { formatCandidateLabel } from '@/utils/formatters'
 import type { EmailOutboxItem } from '@/types/hirejudge'
 
 const EMAIL_TYPE_LABEL: Record<EmailOutboxItem['emailType'], string> = {
@@ -106,7 +107,7 @@ export function EmailOutboxDialog() {
                       </div>
                       <div className="mt-1 flex items-center justify-between text-[11px] text-ink-muted">
                         <span className="font-mono">
-                          {item.candidateCode ? `${item.candidateCode} · ` : ''}
+                          {item.candidateCode ? `${formatCandidateLabel(item.candidateCode)} · ` : ''}
                           {item.recipientMasked}
                         </span>
                         <span>{item.createdAt.slice(0, 16)}</span>

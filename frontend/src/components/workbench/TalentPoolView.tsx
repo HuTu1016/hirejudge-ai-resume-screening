@@ -9,6 +9,7 @@ import {
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { useWorkbenchStore } from '@/stores/workbench-store'
+import { formatCandidateLabel, formatDisplayText } from '@/utils/formatters'
 import type { JobProfile } from '@/types/hirejudge'
 import { cn } from '@/lib/utils'
 
@@ -64,7 +65,7 @@ export function TalentPoolView({ jobs, onRevived }: TalentPoolViewProps) {
     try {
       const res = await reviveTalentToJob(entryId, targetJobId, { roleMode: role, viewEpoch })
       showToast(
-        `已成功将 ${candidateCode} 跨岗复捞为 ${res.newCandidateCode}（新岗位评分 ${res.aiScore} 分 · ${res.tier}）`
+        `已成功将 ${formatCandidateLabel(candidateCode)} 跨岗复捞为 ${formatCandidateLabel(res.newCandidateCode)}（新岗位评分 ${res.aiScore} 分 · ${res.tier}）`
       )
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['talentPool'] }),
@@ -92,11 +93,11 @@ export function TalentPoolView({ jobs, onRevived }: TalentPoolViewProps) {
                 <Database className="h-4 w-4" strokeWidth={1.85} aria-hidden="true" />
               </span>
               <h1 className="text-xl font-semibold tracking-tight text-ink-primary sm:text-2xl">
-                企业人才库与跨岗向量召回
+                企业人才库与跨岗智能推荐
               </h1>
             </div>
             <p className="text-xs text-ink-muted">
-              初筛或面试淘汰候选人自动沉淀于此；通过本地 ONNX BGE-512 向量相似度发掘历史遗珠，一键复捞至新岗位重评。
+              初筛或面试淘汰候选人自动沉淀于此，通过语义匹配发掘历史优秀人才，一键复捞至新岗位重新评估。
             </p>
           </div>
 
@@ -146,7 +147,7 @@ export function TalentPoolView({ jobs, onRevived }: TalentPoolViewProps) {
               )}
             >
               <Sparkles className="h-3.5 w-3.5 text-accent" aria-hidden="true" />
-              <span>跨岗向量智能召回（{recommendQuery.data?.length ?? 0}）</span>
+              <span>跨岗智能推荐（{recommendQuery.data?.length ?? 0}）</span>
             </button>
             <button
               type="button"
@@ -182,11 +183,11 @@ export function TalentPoolView({ jobs, onRevived }: TalentPoolViewProps) {
             <div className="rounded-card border border-dashed border-border-control bg-surface/85 px-6 py-16 text-center shadow-card">
               <p className="text-sm font-semibold text-ink-primary">
                 {recommendQuery.isLoading
-                  ? '正在执行 pgvector 512 维语义向量跨岗召回…'
+                  ? '正在智能检索适配的历史候选人…'
                   : '当前人才库暂无待激活候选人'}
               </p>
               <p className="mx-auto mt-1.5 max-w-lg text-xs text-ink-muted">
-                在筛选看板发送婉拒邮件或录入面试淘汰结论后，候选人会自动沉淀至此防止简历吃灰，支持随时跨岗复捞。
+                在筛选看板发送婉拒邮件或录入面试淘汰结论后，候选人会自动沉淀至此，便于后续新岗位快速复用与复捞。
               </p>
             </div>
           ) : (
@@ -200,10 +201,10 @@ export function TalentPoolView({ jobs, onRevived }: TalentPoolViewProps) {
                     <div className="flex flex-wrap items-start justify-between gap-2">
                       <div className="space-y-1">
                         <div className="flex flex-wrap items-center gap-2">
-                          <span className="font-mono text-[15px] font-semibold text-ink-primary">
-                            {item.candidateCode}
+                          <span className="text-[15px] font-semibold text-ink-primary">
+                            {formatCandidateLabel(item.candidateCode)}
                           </span>
-                          <Badge variant="success">向量匹配 {item.similarityScore}%</Badge>
+                          <Badge variant="success">语义匹配 {item.similarityScore}%</Badge>
                           <Badge variant="warning">
                             {item.eliminatedStage === 'screening' ? '初筛沉淀' : '面试沉淀'}
                           </Badge>
@@ -229,7 +230,7 @@ export function TalentPoolView({ jobs, onRevived }: TalentPoolViewProps) {
                       {item.recommendReason}
                     </div>
 
-                    <p className="text-[13px] leading-relaxed text-ink-secondary">{item.aiSummary}</p>
+                    <p className="text-[13px] leading-relaxed text-ink-secondary">{formatDisplayText(item.aiSummary)}</p>
                   </div>
 
                   <div className="flex flex-wrap gap-1.5 border-t border-border-subtle pt-3">
@@ -259,8 +260,8 @@ export function TalentPoolView({ jobs, onRevived }: TalentPoolViewProps) {
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <div className="space-y-1">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-mono text-[15px] font-semibold text-ink-primary">
-                        {item.candidateCode}
+                      <span className="text-[15px] font-semibold text-ink-primary">
+                        {formatCandidateLabel(item.candidateCode)}
                       </span>
                       <Badge variant={item.status === 'revived' ? 'success' : 'calibrated'}>
                         {item.status === 'revived' ? '已复捞激活' : '待激活'}

@@ -241,7 +241,14 @@
 .apple-input:focus {
   outline: none;
   border-color: var(--border-focus);
-  box-shadow: 0 0 0 3px color-mix(in oklab, var(--border-focus) 18%, transparent);
+  box-shadow: 0 0 0 3px color-mix(in oklab, var(--border-focus) 10%, transparent);
+}
+
+/* 嵌在自定义 focus-within 搜索框内的无边框输入框，避免出现双层内框线 */
+.hj-bare-input:focus,
+.hj-bare-input:focus-visible {
+  outline: none;
+  box-shadow: none;
 }
 
 /* 证据锚点轨道与脉冲高亮 */

@@ -170,7 +170,7 @@ export function JdWeightSidebar({
             {activeJob?.vectorDegraded && (
               <Badge variant="warning">
                 <AlertTriangle className="h-3 w-3" aria-hidden="true" />
-                <span>词法降级</span>
+                <span>关键词匹配模式</span>
               </Badge>
             )}
           </div>

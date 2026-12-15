@@ -2,6 +2,7 @@ import * as React from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { ShieldCheck, ShieldAlert, Plus, Trash2, FileText } from 'lucide-react'
 import { useWorkbenchStore } from '@/stores/workbench-store'
+import { formatCandidateLabel } from '@/utils/formatters'
 import { ApiError } from '@/api/client'
 import {
   createSafetyRule,
@@ -156,7 +157,7 @@ export function SafetySandboxDialog() {
             <span>隐私安全舱：双轨脱敏沙箱与不可篡改合规审计</span>
           </DialogTitle>
           <DialogDescription>
-            管理 6+1 隐私掩码词库与风控红线词，高校名称与通用技术词汇受白名单护盾保护；所有按需解敏与人工校准均永久留痕。
+            管理隐私屏蔽词库与风控红线词，高校名称与专业技能词汇受白名单护盾保护；所有实名查看与人工校准均永久留痕。
           </DialogDescription>
         </DialogHeader>
 
@@ -346,7 +347,7 @@ export function SafetySandboxDialog() {
             <div className="max-h-60 overflow-y-auto rounded-card border border-border-subtle bg-canvas p-2.5">
               {rules.length === 0 ? (
                 <div className="py-6 text-center text-xs text-ink-muted">
-                  当前暂无自定义词条，系统默认启用 6+1 内置 PII 脱敏与人口学偏见清洗
+                  当前暂无自定义词条，系统默认启用多维隐私脱敏与公平性偏见清洗
                 </div>
               ) : (
                 <div className="space-y-1.5">
@@ -384,7 +385,7 @@ export function SafetySandboxDialog() {
             <div className="max-h-64 overflow-y-auto rounded-card border border-border-subtle bg-canvas p-2.5">
               {auditLogs.length === 0 ? (
                 <div className="py-6 text-center text-xs text-ink-muted">
-                  当前岗位暂无敏感操作审计记录（按需解密 PII、全量导出与人工校准均自动写入此表）
+                  当前岗位暂无敏感操作审计记录（实名查看、全量导出与人工校准均自动写入此表）
                 </div>
               ) : (
                 <div className="space-y-1.5">
@@ -398,7 +399,7 @@ export function SafetySandboxDialog() {
                           <FileText className="h-3.5 w-3.5 text-accent" strokeWidth={1.75} aria-hidden="true" />
                           <span className="font-semibold text-ink-primary">{log.action}</span>
                           {log.candidateCode && (
-                            <Badge variant="neutral">{log.candidateCode}</Badge>
+                            <Badge variant="neutral">{formatCandidateLabel(log.candidateCode)}</Badge>
                           )}
                           <Badge variant="admin">纪元 #{log.viewEpoch}</Badge>
                         </div>

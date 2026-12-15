@@ -12,6 +12,131 @@ export function safeText(val: unknown, fallback = '-'): string {
   return s.length > 0 ? s : fallback
 }
 
+/** 将内部匿名编号 CAND-001 转为直观中文「候选人 001」，保留原始值兜底。 */
+export function formatCandidateLabel(code?: string | null, fallback = '当前候选人'): string {
+  const s = (code ?? '').trim()
+  if (!s) return fallback
+  const m = /^CAND[-_\s]*(\d+)$/i.exec(s)
+  if (m) return `候选人 ${m[1].padStart(3, '0')}`
+  return s
+}
+
+/** 将内部证据角标 E1 / 1 转为直观中文「依据 1」。 */
+export function formatEvidenceTag(tagOrIndex?: string | number | null): string {
+  if (typeof tagOrIndex === 'number' && Number.isFinite(tagOrIndex)) {
+    return `依据 ${tagOrIndex}`
+  }
+  const s = String(tagOrIndex ?? '').trim()
+  const m = /^(?:E|依据\s*)(\d+)$/i.exec(s)
+  if (m) return `依据 ${m[1]}`
+  return s || '依据'
+}
+
+/** 将评估模型模式 1M / 3M 转为易懂中文。 */
+export function formatModelMode(mode?: string | null): string {
+  if (mode === '3M') return '三模型复核'
+  if (mode === '1M') return '单模型'
+  return mode || '单模型'
+}
+
+/** 将面试题优先级 P0 / P1 转为易懂中文。 */
+export function formatQuestionPriority(priority?: string | null): string {
+  if (priority === 'P0') return '必问'
+  if (priority === 'P1') return '加分追问'
+  return priority || '必问'
+}
+
+const PII_PLACEHOLDER_LABELS: Record<string, string> = {
+  PERSON: '[姓名已隐藏]',
+  NAME: '[姓名已隐藏]',
+  PHONE: '[手机已隐藏]',
+  MOBILE: '[手机已隐藏]',
+  TEL: '[电话已隐藏]',
+  EMAIL: '[邮箱已隐藏]',
+  ID_CARD: '[证件已隐藏]',
+  IDCARD: '[证件已隐藏]',
+  GENDER: '[性别已隐藏]',
+  AGE: '[年龄已隐藏]',
+  BIRTH: '[出生日期已隐藏]',
+  MARITAL: '[婚育已隐藏]',
+  ADDRESS: '[地址已隐藏]',
+  WECHAT: '[微信已隐藏]',
+  QQ: '[QQ已隐藏]',
+}
+
+/**
+ * 将历史或后端返回的晦涩内部标记转为面向业务人员的可读文本：
+ * - `<PERSON_1>` / `<PHONE_1>` 等脱敏占位符 -> `[姓名已隐藏]` / `[手机已隐藏]`
+ * - `[E1]` -> `[依据1]`
+ * - `CAND-001` -> `候选人 001`
+ */
+export function formatDisplayText(text?: string | null): string {
+  if (!text) return ''
+  return text
+    .replace(/<([A-Z_]+?)(?:_\d+)?>/g, (full, key: string) => PII_PLACEHOLDER_LABELS[key] ?? full)
+    .replace(/\[E(\d+)\]/gi, '[依据$1]')
+    .replace(/\bCAND-(\d{1,5})\b/gi, (_, num: string) => `候选人 ${num.padStart(3, '0')}`)
+    .replace(
+      /[（(]?\s*(?:jobId|candidateId|fileId|threadId)\s*[=：:]\s*[0-9a-f-]{8,36}\s*[）)]?[，,、;；]?/gi,
+      ''
+    )
+    .replace(/\bOmniSupervisor\b/g, '智筛助手')
+}
+
+const AGENT_LABELS_CN: Record<string, string> = {
+  OmniSupervisor: '总控调度',
+  JobAgent: '岗位规则助手',
+  ResumeAgent: '简历核查助手',
+  MatchingAgent: '人才匹配助手',
+  SummaryAgent: '对比与面试助手',
+  OutreachAgent: '沟通与录用助手',
+  DataAgent: '文档表格助手',
+  ResearchAgent: '制度与调研助手',
+}
+
+const TOOL_LABELS_CN: Record<string, string> = {
+  delegate: '任务委派',
+  delegate_parallel: '并行委派',
+  plan_tasks: '任务规划',
+  submit_action: '权限审批提交',
+  ask_user: '需求澄清',
+  search_jobs: '查询岗位',
+  get_job_rules: '读取岗位规则',
+  parse_jd: '拆解岗位 JD',
+  diagnose_funnel: '诊断招聘漏斗',
+  simulate_weights: '权重模拟试算',
+  search_evidence: '检索简历依据',
+  get_parse_report: '检查解析质量',
+  audit_timeline: '核验工作时间线',
+  search_candidates: '检索候选人',
+  match_skills: '核验核心技能',
+  check_knockout: '核查硬门槛',
+  score_candidate: '复核四维评分',
+  build_pk_table: '生成横向对比',
+  get_candidate_context: '读取候选人档案',
+  generate_interview_guide: '生成核心面试题',
+  digest_interview_notes: '整理面试评价',
+  build_recruiting_report: '汇总招聘周报',
+  read_office_file: '读取办公文档',
+  profile_table: '分析表格结构',
+  analyze_table: '统计分析表格',
+  export_file: '导出文件',
+  search_kb: '检索企业知识库',
+  web_search: '联网市场调研',
+  fetch_url: '读取网页资料',
+  check_outbox: '核查发件记录',
+  list_pending_offers: '巡检待审批 Offer',
+  parse_meeting_invite: '解析会议邀请',
+}
+
+/** 将执行链路中的英文智能体与工具名映射为直观中文标签。 */
+export function formatAgentTraceBadge(kind: 'agent' | 'tool', agent: string, toolName?: string): string {
+  const agentCn = AGENT_LABELS_CN[agent] ?? agent
+  if (kind === 'agent' || !toolName) return agentCn
+  const toolCn = TOOL_LABELS_CN[toolName] ?? toolName
+  return `${agentCn} · ${toolCn}`
+}
+
 export function effectiveScore(c: Pick<CandidateSummary, 'aiScore' | 'overrideScore'>): number {
   const raw =
     c.overrideScore !== null && c.overrideScore !== undefined && !Number.isNaN(Number(c.overrideScore))

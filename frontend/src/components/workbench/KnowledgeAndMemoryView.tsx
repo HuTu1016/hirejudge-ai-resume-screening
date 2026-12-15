@@ -499,7 +499,7 @@ export function KnowledgeAndMemoryView({ onRequestAdminLogin }: KnowledgeAndMemo
             <div className="flex items-center gap-2">
               <ShieldCheck size={15} className="shrink-0 text-[#15803d]" aria-hidden />
               <span>
-                <strong>R9 公平性防线已启用</strong>：长期记忆仅可保存周报模板、邮件落款、排期时段等办公协作偏好；任何性别/年龄/婚育/地域/院校歧视或明文 PII 均会被服务端硬拦截，且永不参与候选人评分。
+                <strong>公平性保护防线已启用</strong>：长期记忆仅可保存周报模板、邮件落款、排期时段等办公协作偏好；任何性别、年龄、婚育、地域、院校歧视或明文个人隐私均会被服务端自动拦截，且永不参与候选人评分。
               </span>
             </div>
             {!hr && (

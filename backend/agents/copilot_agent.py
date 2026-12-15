@@ -34,6 +34,7 @@ from agents.copilot_tools import (
     tool_search_talent_pool_semantic,
 )
 from agents.llm_client import call_llm_json_with_model, stream_llm_chat_with_model
+from agents.runtime.guards import format_candidate_display
 from core.exceptions import AllFreeModelsExhaustedError
 from db.cache import cache_client
 from db.pool import get_db_pool
@@ -51,7 +52,7 @@ _MEMORY_SESSIONS: dict[str, list[dict[str, str]]] = {}
 _PHONE_SCRUB_RE = re.compile(r"(?<!\d)(1[3-9]\d{9})(?!\d)")
 _EMAIL_SCRUB_RE = re.compile(r"[A-Za-z0-9._%+\-*]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 _IDCARD_SCRUB_RE = re.compile(r"(?<!\d)([1-9]\d{5}(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{3}[\dXx])(?!\d)")
-_CITATION_TAG_RE = re.compile(r"\[E(\d+)\]")
+_CITATION_TAG_RE = re.compile(r"\[(?:E|依据\s*)(\d+)\]", re.IGNORECASE)
 
 # 探测盲筛模式下试图套取 PII 的典型问句特征
 _PII_PROBE_RE = re.compile(
@@ -521,11 +522,11 @@ def _render_deterministic_fallback(state: CopilotGraphState) -> str:
     """当所有免费大模型槽位耗尽或离线时，把工具观测数据渲染为工整可读的 Markdown 分析报告。"""
     if state.get("intent") == "blind_pii_refuse":
         return (
-            "### 盲筛隐私红线拦截\n\n"
-            "当前处于**面试官盲筛（只读）模式**，系统物理隔离了 `candidate_pii_vault` 加密金库，"
-            "AI 助手无法查询或输出候选人的真实姓名、手机号、邮箱或身份证号。\n\n"
-            "- 如需查看简历能力与项目真伪，请直接使用匿名代号（如 `CAND-001`）提问；\n"
-            "- 如需解敏联系候选人，请由授权 HR 管理员登录并走带审计留痕的解敏按钮。"
+            "### 盲筛隐私保护拦截\n\n"
+            "当前处于**面试官盲筛（只读）模式**，系统已物理隔离实名隐私档案，"
+            "无法查询或输出候选人的真实姓名、手机号、邮箱或证件号。\n\n"
+            "- 如需查看简历能力与项目真伪，请直接使用匿名编号（如「候选人 001」）提问；\n"
+            "- 如需查看实名联系方式，请由授权 HR 管理员登录并经审计留痕后查看。"
         )
     if state.get("blocked_admin_intent"):
         return (
@@ -543,9 +544,13 @@ def _render_deterministic_fallback(state: CopilotGraphState) -> str:
         data = item.get("data") or {}
         if tname == "get_candidate_evidence" and data.get("found"):
             dims = data.get("dimensionScores") or {}
-            ev_tags = " ".join(f"[{k}]" for k in list((state.get("evidence_map") or {}).keys())[:4])
+            ev_tags = " ".join(
+                f"[依据{k[1:] if k.upper().startswith('E') else k}]"
+                for k in list((state.get("evidence_map") or {}).keys())[:4]
+            )
+            cand_label = format_candidate_display(data["candidateCode"])
             parts.append(
-                f"### {data['candidateCode']} 深度核验分析（{data['effectiveScore']:.1f} 分 · {data['tier']}）\n\n"
+                f"### {cand_label} 深度核验分析（{data['effectiveScore']:.1f} 分 · {data['tier']}）\n\n"
                 f"- **当前阶段**：{data['pipelineStage']} · **学历院校**：{data.get('school') or '未披露'}\n"
                 f"- **四维得分**：专业能力 `{dims.get('skill', 0)}` / 项目业绩 `{dims.get('project', 0)}` / "
                 f"工作经验 `{dims.get('experience', 0)}` / 教育背景 `{dims.get('education', 0)}`\n"
@@ -560,8 +565,8 @@ def _render_deterministic_fallback(state: CopilotGraphState) -> str:
                 parts.append("当前岗位暂无可供横向对比的候选人。")
             else:
                 lines = [
-                    f"### 「{data.get('jobTitle', '')}」多候选人横向 PK 对比矩阵\n",
-                    "| 代号 | 综合分 | 推荐档位 | 阶段 | 专业/项目/经验/学历 | 核心技能 | 关键风险 |",
+                    f"### 「{data.get('jobTitle', '')}」多候选人横向对比矩阵\n",
+                    "| 候选人 | 综合分 | 推荐档位 | 阶段 | 专业/项目/经验/学历 | 核心技能 | 关键风险 |",
                     "| :--- | :---: | :---: | :---: | :---: | :--- | :--- |",
                 ]
                 for c in cands:
@@ -569,11 +574,14 @@ def _render_deterministic_fallback(state: CopilotGraphState) -> str:
                     dim_txt = f"{d.get('skill', 0)}/{d.get('project', 0)}/{d.get('experience', 0)}/{d.get('education', 0)}"
                     skills_txt = "、".join((c.get("matchedSkills") or [])[:5]) or "-"
                     risk_txt = (c.get("topRisks") or ["无显著风险"])[0][:45]
+                    c_label = format_candidate_display(c["candidateCode"])
                     lines.append(
-                        f"| **{c['candidateCode']}** | **{c['effectiveScore']:.1f}** | {c['tier']} | "
+                        f"| **{c_label}** | **{c['effectiveScore']:.1f}** | {c['tier']} | "
                         f"{c['pipelineStage']} | {dim_txt} | {skills_txt} | {risk_txt} |"
                     )
-                lines.append(f"\n**约面优先级建议**：建议优先安排 **{cands[0]['candidateCode']}**（{cands[0]['effectiveScore']:.1f} 分）。")
+                lines.append(
+                    f"\n**约面优先级建议**：建议优先安排 **{format_candidate_display(cands[0]['candidateCode'])}**（{cands[0]['effectiveScore']:.1f} 分）。"
+                )
                 parts.append("\n".join(lines))
         elif tname == "hybrid_search_candidates":
             matches = data.get("matches") or []
@@ -615,9 +623,12 @@ def _render_deterministic_fallback(state: CopilotGraphState) -> str:
             sim = data.get("whatIfSimulation") or {}
             if sim.get("enabled"):
                 rec = sim.get("recoveredCandidates") or []
-                codes = "、".join(f"{x['candidateCode']}({x['currentScore']}→{x['simulatedScore']})" for x in rec)
+                codes = "、".join(
+                    f"{format_candidate_display(x['candidateCode'])}({x['currentScore']}→{x['simulatedScore']})"
+                    for x in rec
+                )
                 lines.append(
-                    f"\n**规则放宽只读模拟（What-If）**：预计可从淘汰池捞回 **{sim.get('recoveredCount', 0)} 人**"
+                    f"\n**规则放宽模拟试算**：预计可从淘汰池捞回 **{sim.get('recoveredCount', 0)} 人**"
                     + (f"（{codes}）" if codes else "。")
                 )
             parts.append("\n".join(lines))
@@ -665,19 +676,21 @@ def _build_synthesizer_messages(state: CopilotGraphState) -> list[dict[str, str]
         obs_json = obs_json[:_MAX_CONTEXT_CHARS] + "...(已按预算截断)"
 
     ev_list = [
-        f"[{tag}] ({ev.get('candidateCode')}/{ev.get('section')}): {ev.get('quote')}"
+        f"[依据{tag[1:] if tag.upper().startswith('E') else tag}] "
+        f"({format_candidate_display(ev.get('candidateCode'))}/{ev.get('section')}): {ev.get('quote')}"
         for tag, ev in list((state.get("evidence_map") or {}).items())[:8]
     ]
     ev_block = "\n".join(ev_list) if ev_list else "（本次查询无单段原文锚点）"
 
     sys_prompt = (
         f"你是智筛(HireJudge)的企业级招聘智能体副驾驶，当前服务对象角色为：{role_desc}。\n"
-        "严格遵守以下 5 条工程铁律：\n"
-        "1. 只能基于下方提供的【受控工具观测数据】回答，严禁编造简历中不存在的项目、数据或候选人代号；\n"
-        "2. 当引用具体履历事实时，必须在句末使用对应的证据编号（如 [E1]、[E2]），且严禁虚构不存在的编号；\n"
-        "3. 严禁输出任何候选人真实姓名、未脱敏手机号或未脱敏邮箱，统一使用匿名代号（如 CAND-001）；\n"
-        "4. 若本次已生成前端操作确认卡片（发信/复捞/催办），明确告知用户“系统遵循人工确认原则不会静默执行，请点击下方确认卡片核对后操作”；\n"
-        "5. 输出使用精炼专业中文 Markdown：横向对比优先用 Markdown 表格，追问建议给出明确考察点与红旗信号，避免冗长客套。"
+        "严格遵守以下 6 条输出规范：\n"
+        "1. 只能基于下方提供的【受控工具观测数据】回答，严禁编造简历中不存在的项目、数据或候选人信息；\n"
+        "2. 引用具体履历事实时，请在句末标注对应的中文原文依据编号（如 [依据1]、[依据2]），严禁虚构不存在的编号，不要使用 [E1]、[E2] 等英文缩写；\n"
+        "3. 严禁输出任何候选人真实姓名、未脱敏手机号、邮箱或证件号，统一使用清晰直观的中文匿名编号（如「候选人 001」「候选人 002」），不要直接输出 CAND-001、P0、Gap、PK、PII、What-If 等晦涩缩写；\n"
+        "4. 若本次已生成前端操作确认卡片（发信、复捞或催办），请明确告知用户：系统遵循人工确认原则不会自动执行，请点击下方确认卡片核对后再操作；\n"
+        "5. 输出使用清晰正式的中文 Markdown：横向对比优先使用 Markdown 表格，追问建议写明考察重点与风险信号，避免冗长客套；\n"
+        "6. 严禁在回复的任何位置（包括标题、列表、表格与正文）使用表情符号（Emoji）、图标符号或颜文字，统一保持正式、克制的企业级书面风格。"
     )
 
     messages: list[dict[str, str]] = [{"role": "system", "content": sys_prompt}]

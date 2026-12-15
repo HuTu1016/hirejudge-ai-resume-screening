@@ -5,21 +5,22 @@ from agents.llm_client import call_llm_json, is_llm_configured
 from schemas.hirejudge import JobProfile
 
 
-_SUMMARY_SYSTEM_PROMPT = """你是智筛(HireJudge)的 SummaryAgent（全行业资深企业招聘官与人才评估助手，覆盖研发、产品、设计、运营、市场销售、财务审计、法务、人力资源、行政、供应链、医疗、教育等所有企业岗位）。
-请基于已经过代码级防伪核验的四维评分明细、原文引用锚点 [E1]..[En] 与风控信号，使用契合【目标岗位行业与职能】的专业语言，输出简洁、客观、可直接供 HR 与用人部门复核的 JSON：
+_SUMMARY_SYSTEM_PROMPT = """你是智筛(HireJudge)的人才评估摘要专家（覆盖研发、产品、设计、运营、市场销售、财务审计、法务、人力资源、行政、供应链、医疗、教育等所有企业岗位）。
+请基于已核验的四维评分明细、原文依据编号 [依据1]..[依据n] 与风控信号，使用契合【目标岗位行业与职能】的正式专业中文，输出简洁、客观、可直接供 HR 与用人部门复核的 JSON：
 {
   "ai_summary": "一句高信息密度总结（<=65字，包含教育/资历背景、贴合该岗位的核心能力或业绩亮点及综合判断）",
   "dimension_comments": {
-    "skill": "结合该岗位命中的核心能力/专业资质与原文证据的一句话点评（末尾保留对应证据锚点如 [E1]）",
-    "project": "结合代表项目、业务业绩或实操成果的一句话点评（末尾保留对应证据锚点）",
-    "experience": "结合工作年限、行业背景与职责演进的一句话点评（末尾保留对应证据锚点）",
-    "education": "结合院校专业与岗位学历基线的一句话点评（末尾保留对应证据锚点）"
+    "skill": "结合该岗位命中的核心能力/专业资质与原文依据的一句话点评（末尾保留对应来源编号如 [依据1]）",
+    "project": "结合代表项目、业务业绩或实操成果的一句话点评（末尾保留对应来源编号）",
+    "experience": "结合工作年限、行业背景与职责演进的一句话点评（末尾保留对应来源编号）",
+    "education": "结合院校专业与岗位学历基线的一句话点评（末尾保留对应来源编号）"
   },
   "interview_probes": ["针对简历薄弱点或核心业绩/项目指标的1条贴合该职能的实操面试追问建议"]
 }
 严格要求：
 1. 必须随目标岗位自动切换专业视角（如技术岗问架构代码、销售岗问转化与大客户打单、财务岗问合并准则与税务内控、产品岗问指标增长与取舍、HR/法务问实务合规），严禁对非技术岗生硬套用“技术栈/研发”词汇；
-2. 仅基于给定事实，严禁捏造未出现的公司、学历或数字；仅输出合法 JSON。"""
+2. 仅基于给定事实，严禁捏造未出现的公司、学历或数字；仅输出合法 JSON；
+3. 所有输出文本（ai_summary、dimension_comments、interview_probes）严禁使用任何表情符号（Emoji）、图标符号或颜文字，不使用 [E1]、CAND-001、Gap 等晦涩缩写，保持正式、清晰的书面表达。"""
 
 
 async def generate_explainable_summary(
@@ -52,7 +53,7 @@ async def generate_explainable_summary(
 
     if is_llm_configured():
         evidence_lines = [
-            f"- {item['dimension']}: {item['verified_score']}分 | 证据[E{item.get('evidence_index', 1)}]: "
+            f"- {item['dimension']}: {item['verified_score']}分 | 原文依据[依据{item.get('evidence_index', 1)}]: "
             f"{item.get('evidence_quote', 'NONE')[:120]} | 初评: {item.get('reasoning', '')[:80]}"
             for item in breakdown
         ]
@@ -99,17 +100,19 @@ async def generate_explainable_summary(
         if cleared:
             text = f"{label} ({score_val}分)：模型所引证据未通过原文子串核验，已由确定性防伪核验器强制归零拦截。"
         elif llm_comment:
-            anchor = f"[E{ev_idx}]"
-            suffix = "" if anchor in llm_comment else f" {anchor}"
-            text = f"{label} ({score_val}分)：{llm_comment}{suffix}"
+            anchor = f"[依据{ev_idx}]"
+            legacy_anchor = f"[E{ev_idx}]"
+            clean_comment = llm_comment.replace(legacy_anchor, anchor)
+            suffix = "" if anchor in clean_comment else f" {anchor}"
+            text = f"{label} ({score_val}分)：{clean_comment}{suffix}"
         elif dim_key == "skill":
-            text = f"{label} ({score_val}分)：命中岗位核心要求 {top_matched}，与脱敏原文证据 [E{ev_idx}] 高度吻合。"
+            text = f"{label} ({score_val}分)：命中岗位核心要求 {top_matched}，与简历原文依据 [依据{ev_idx}] 高度吻合。"
         elif dim_key == "project":
-            text = f"{label} ({score_val}分)：具备与「{job.title}」直接相关的项目推进与业绩沉淀 [E{ev_idx}]。"
+            text = f"{label} ({score_val}分)：具备与「{job.title}」直接相关的项目推进与业绩沉淀 [依据{ev_idx}]。"
         elif dim_key == "experience":
-            text = f"{label} ({score_val}分)：累计去重工龄约 {exp_years:.1f} 年，历任职责演进清晰 [E{ev_idx}]。"
+            text = f"{label} ({score_val}分)：累计去重工龄约 {exp_years:.1f} 年，历任职责演进清晰 [依据{ev_idx}]。"
         else:
-            text = f"{label} ({score_val}分)：{resume_meta.get('education_plaintext', school)}，满足岗位教育与专业基线 [E{ev_idx}]。"
+            text = f"{label} ({score_val}分)：{resume_meta.get('education_plaintext', school)}，满足岗位教育与专业基线 [依据{ev_idx}]。"
 
         recommend_reasons.append(
             {
@@ -136,7 +139,7 @@ async def generate_explainable_summary(
     for probe in llm_probes:
         risk_points.append(f"面试追问建议：{probe}")
     if not risk_points:
-        risk_points.append("未命中任何风控红线或硬门槛淘汰项；建议面试时结合核心业绩与项目证据 [E1] 开展深度实务追问。")
+        risk_points.append("未命中风控红线或硬门槛淘汰项；建议面试时结合核心业绩与项目原文 [依据1] 开展深度实务追问。")
 
     interview_questions = await generate_p0_interview_questions(
         job=job,

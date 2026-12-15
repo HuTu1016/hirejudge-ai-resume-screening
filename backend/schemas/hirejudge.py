@@ -260,6 +260,8 @@ class JobProfile(CamelModel):
 
     id: str = Field(..., description="岗位全局唯一 UUID", examples=["7d8a3f92-2c18-4f6a-9a3b-1234567890ab"])
     title: str = Field(..., description="岗位名称", examples=["高级 Python 后端与大模型智能体工程师"])
+    department: str = Field(default="", description="所属部门名称", examples=["AI 平台研发部"])
+    description: str = Field(default="", description="岗位职责与任职要求完整正文（JD）")
     capabilities: list[str] = Field(
         default_factory=list,
         description="岗位核心必备与加分能力标签列表",
@@ -319,21 +321,38 @@ class CreateJobRequest(CamelModel):
     )
 
 
-class ParseJdRequest(CamelModel):
-    """AI 智能解析岗位描述（JD）请求体。"""
+class UpdateJobRequest(CreateJobRequest):
+    """编辑招聘岗位请求体（支持修改名称、部门、JD 正文、能力标签、四维权重、硬门槛与红线词）。"""
 
-    title: str = Field(default="", max_length=160, description="岗位参考标题（可为空，由 AI 从 JD 自动提炼）", examples=["高级销售经理"])
+
+class ParseJdRequest(CamelModel):
+    """AI 市场对标生成标准 JD 与岗位画像请求体（仅填岗位名称或简短需求均可触发）。"""
+
+    title: str = Field(default="", max_length=160, description="岗位名称（可单独输入由 AI 对标市场自动补全标准 JD）", examples=["高级后端与系统架构工程师"])
+    department: str = Field(default="", max_length=120, description="所属部门名称（可选）", examples=["技术研发部"])
     description: str = Field(
-        min_length=4,
-        description="原始自然语言岗位职责与任职资格文本（至少 4 个字符）",
-        examples=["负责华东区 B2B SaaS 大客户开拓与年度 800 万业绩目标达成，本科及以上学历，5年以上企业软件直销经验，熟悉招投标与政企客户关系管理。"],
+        default="",
+        max_length=8000,
+        description="原始需求或已有 JD 文本（可为空或简短要点，AI 将结合市场标准全量覆盖扩展）",
+        examples=["负责高并发服务端架构设计与核心业务系统研发，精通主流后端语言，本科及以上学历。"],
     )
+
+    @model_validator(mode="after")
+    def validate_title_or_description(self) -> "ParseJdRequest":
+        if len(self.title.strip()) < 2 and len(self.description.strip()) < 4:
+            raise ValueError("请至少输入岗位名称（2 字以上）或一段岗位需求描述（4 字以上）")
+        return self
 
 
 class ParseJdResponse(CamelModel):
-    """AI 解析 JD 后生成的结构化岗位配置草案。"""
+    """AI 市场对标生成的标准 JD 与结构化岗位配置草案。"""
 
     title: str = Field(..., description="提炼后的标准岗位名称", examples=["华东区 B2B SaaS 高级销售经理"])
+    department: str = Field(default="", description="建议所属部门名称", examples=["市场与销售中心"])
+    description: str = Field(
+        default="",
+        description="对标市场标准且完整覆盖用户输入需求的标准化岗位职责与任职要求（JD）",
+    )
     capabilities: list[str] = Field(
         default_factory=list,
         description="自动抽取的核心能力与专业关键词标签",

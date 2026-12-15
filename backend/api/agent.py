@@ -47,7 +47,21 @@ from schemas.common import CamelModel
 router = APIRouter(prefix="/agent", tags=[TAG_AGENT])
 kb_router = APIRouter(prefix="/kb", tags=[TAG_AGENT])
 
-_ALLOWED_AGENT_EXTS = {"xlsx", "csv", "docx", "pdf", "md", "txt", "json"}
+_ALLOWED_AGENT_EXTS = {
+    "xlsx",
+    "csv",
+    "docx",
+    "pdf",
+    "md",
+    "txt",
+    "json",
+    "png",
+    "jpg",
+    "jpeg",
+    "webp",
+    "bmp",
+    "gif",
+}
 _MAX_FILE_BYTES = 10 * 1024 * 1024
 
 _RL_WINDOW_SEC = 60
@@ -71,7 +85,7 @@ async def _enforce_agent_rate_limit(client_key: str) -> None:
 
 class AgentChatRequest(CamelModel):
     thread_id: str | None = Field(default=None, max_length=64, description="多轮会话与检查点线程 ID")
-    message: str = Field(..., min_length=1, max_length=3000, description="用户任务或提问内容")
+    message: str = Field(..., min_length=1, max_length=6000, description="用户任务或提问内容")
     job_id: str | None = Field(default=None, description="当前选中的岗位 UUID（可选）")
     candidate_id: str | None = Field(default=None, description="当前打开核验抽屉的候选人 UUID（可选）")
     selected_candidate_ids: list[str] = Field(default_factory=list, description="当前批量勾选的候选人 UUID 列表")
@@ -140,11 +154,24 @@ class AgentThreadRenameRequest(CamelModel):
 
 
 class AgentThreadTraceItem(CamelModel):
-    kind: Literal["agent", "tool"] = Field(default="tool")
+    kind: Literal["stage", "agent", "tool"] = Field(default="tool")
+    stage: Literal[
+        "thinking",
+        "planning",
+        "orchestration",
+        "sub_agent",
+        "tool_call",
+        "reflection",
+        "synthesis",
+    ] = Field(default="tool_call")
     agent: str
     name: str
     summary: str
     args_preview: str | None = None
+    detail: str | None = None
+    plan_items: list[dict[str, str]] | None = None
+    parent_agent: str | None = None
+    span_id: str | None = None
     ok: bool | None = None
     latency_ms: float | None = None
 
@@ -718,13 +745,60 @@ async def get_agent_thread_detail_endpoint(
                     turn_brief = str(st.get("brief") or turn_brief)
                     turn_thinking = str(st.get("thinking") or turn_thinking)
                     continue
+                raw_kind = str(st.get("kind") or "tool")
+                norm_kind: Literal["stage", "agent", "tool"] = (
+                    raw_kind if raw_kind in ("stage", "agent", "tool") else "tool"
+                )
+                tool_name = str(st.get("tool") or st.get("name") or "step")
+                raw_stage = str(st.get("stage") or "")
+                valid_stages = {
+                    "thinking",
+                    "planning",
+                    "orchestration",
+                    "sub_agent",
+                    "tool_call",
+                    "reflection",
+                    "synthesis",
+                }
+                if raw_stage in valid_stages:
+                    norm_stage = raw_stage
+                elif tool_name == "plan_tasks":
+                    norm_stage = "planning"
+                elif tool_name in ("delegate", "delegate_parallel"):
+                    norm_stage = "orchestration"
+                elif norm_kind == "agent":
+                    norm_stage = "sub_agent"
+                elif st.get("ok") is False:
+                    norm_stage = "reflection"
+                else:
+                    norm_stage = "tool_call"
+
+                raw_plan = st.get("planItems")
+                plan_items_clean = (
+                    [
+                        {
+                            "id": str(p.get("id") or ""),
+                            "title": str(p.get("title") or ""),
+                            "status": str(p.get("status") or "pending"),
+                        }
+                        for p in raw_plan
+                        if isinstance(p, dict) and p.get("title")
+                    ]
+                    if isinstance(raw_plan, list)
+                    else None
+                )
                 trace_items.append(
                     AgentThreadTraceItem(
-                        kind="tool",
+                        kind=norm_kind,
+                        stage=norm_stage,  # type: ignore[arg-type]
                         agent=str(st.get("agent") or "OmniSupervisor"),
-                        name=str(st.get("tool") or st.get("name") or "step"),
+                        name=tool_name,
                         summary=str(st.get("summary") or ""),
                         args_preview=str(st["argsPreview"]) if st.get("argsPreview") else None,
+                        detail=str(st["detail"]) if st.get("detail") else None,
+                        plan_items=plan_items_clean or None,
+                        parent_agent=str(st["parentAgent"]) if st.get("parentAgent") else None,
+                        span_id=str(st["spanId"]) if st.get("spanId") else None,
                         ok=st.get("ok") if isinstance(st.get("ok"), bool) else None,
                         latency_ms=float(st["latencyMs"]) if isinstance(st.get("latencyMs"), (int, float)) else None,
                     )

@@ -35,6 +35,8 @@ export interface DimensionWeights {
 export interface JobProfile {
   id: string
   title: string
+  department?: string
+  description?: string
   capabilities: string[]
   weights: DimensionWeights
   hardGatesSummary: string
@@ -190,6 +192,8 @@ export interface CreateJobInput {
 
 export interface ParsedJdDraft {
   title: string
+  department?: string
+  description?: string
   capabilities: string[]
   weights: DimensionWeights
   hardGatesSummary: string
@@ -428,16 +432,44 @@ export interface ExecutionModeSnapshot {
   remainingSeconds: number
 }
 
+export type AgentTraceStage =
+  | 'thinking'
+  | 'planning'
+  | 'orchestration'
+  | 'sub_agent'
+  | 'tool_call'
+  | 'reflection'
+  | 'synthesis'
+
 export interface AgentPlanItem {
   id: string
   title: string
   status: 'pending' | 'in_progress' | 'done'
 }
 
+export interface AgentStageEvent {
+  kind?: 'stage' | 'agent' | 'tool'
+  stage: AgentTraceStage
+  agent: string
+  name: string
+  summary: string
+  ok?: boolean
+  latencyMs?: number
+  argsPreview?: string
+  detail?: string
+  planItems?: AgentPlanItem[]
+  parentAgent?: string
+  spanId?: string
+}
+
 export interface AgentStepEvent {
   agent: string
   label?: string
   phase: 'start' | 'end'
+  stage?: AgentTraceStage
+  spanId?: string
+  ok?: boolean
+  latencyMs?: number
   summary: string
 }
 
@@ -445,15 +477,21 @@ export interface AgentToolCallEvent {
   agent: string
   tool: string
   argsPreview: string
+  parentAgent?: string
+  spanId?: string
 }
 
 export interface AgentToolResultEvent {
+  kind?: 'stage' | 'agent' | 'tool'
+  stage?: AgentTraceStage
   agent: string
   tool: string
   argsPreview?: string
   ok: boolean
   summary: string
   latencyMs: number
+  parentAgent?: string
+  spanId?: string
 }
 
 export interface AgentApprovalRequest {
@@ -520,11 +558,16 @@ export interface AgentThreadSummary {
 }
 
 export interface AgentThreadTraceItem {
-  kind: 'agent' | 'tool'
+  kind: 'stage' | 'agent' | 'tool'
+  stage?: AgentTraceStage
   agent: string
   name: string
   summary: string
   argsPreview?: string | null
+  detail?: string | null
+  planItems?: AgentPlanItem[] | null
+  parentAgent?: string | null
+  spanId?: string | null
   ok?: boolean | null
   latencyMs?: number | null
 }

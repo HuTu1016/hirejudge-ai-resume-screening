@@ -33,7 +33,7 @@ from agents.runtime.guards import (
     scrub_output_pii,
     validate_memory_bias_free,
 )
-from agents.runtime.loop import execute_registered_tool, run_agent_loop
+from agents.runtime.loop import execute_registered_tool, record_stage_step, run_agent_loop
 from agents.runtime.policy import (
     create_pending_action_record,
     decide_action_policy,
@@ -143,7 +143,7 @@ async def _run_single_delegation(agent_key: SpecialistName, task: str, criteria:
     if agent_key == "outreach" and ctx.role_mode != "hr_admin":
         return ToolResult(
             ok=False,
-            summary="权限边界提示：邮件触达与 Offer 流程智能体（OutreachAgent）仅限 HR 管理员视角调用。",
+            summary="权限边界提示：邮件触达与 Offer 流程仅限 HR 管理员视角调用。",
             hint="请告知用户先切换登录 HR 管理员模式。",
         )
 
@@ -154,11 +154,36 @@ async def _run_single_delegation(agent_key: SpecialistName, task: str, criteria:
     binding = _ACTIVE_RUNTIME_BINDING.get()
     emit: EventEmitter | None = binding.get("emit") if binding else None
 
+    clean_task = re.sub(
+        r"[（(]?\s*(?:jobId|candidateId|fileId|threadId)\s*[=：:]\s*[0-9a-f-]{8,36}\s*[）)]?[，,、;；]?",
+        "",
+        task,
+        flags=re.IGNORECASE,
+    )
+    task_short = " ".join(clean_task.split()).strip("，,、;； ")
+    if len(task_short) > 68:
+        task_short = task_short[:65] + "…"
+    await record_stage_step(
+        ctx,
+        emit,
+        stage="orchestration",
+        agent="OmniSupervisor",
+        name="delegate",
+        summary=f"调度「{spec.label}」处理：{task_short or spec.label}",
+        detail=f"验收标准：{criteria[:120]}" if criteria else None,
+    )
+
     full_sub_task = f"【子任务】{task}\n【验收要求】{criteria}"
     outcome = await run_agent_loop(spec, full_sub_task, ctx, emit=emit)
+    reason_cn = {
+        "completed": "已完成",
+        "degraded": "规则兜底完成",
+        "max_steps": "已达步数上限",
+        "budget_exceeded": "已达额度上限",
+    }.get(outcome.stopped_reason, outcome.stopped_reason)
     return ToolResult(
         ok=True,
-        summary=f"{spec.name} 完成（{outcome.stopped_reason}）",
+        summary=f"{spec.label}：{reason_cn}",
         data={
             "agent": spec.name,
             "conclusion": outcome.final_text,
@@ -195,6 +220,17 @@ class DelegateParallelArgs(BaseModel):
 async def tool_delegate_parallel(args: DelegateParallelArgs, ctx: RunContext) -> ToolResult:
     limit = max(1, get_settings().agent_parallel_limit)
     batch = args.tasks[:limit]
+    binding = _ACTIVE_RUNTIME_BINDING.get()
+    emit: EventEmitter | None = binding.get("emit") if binding else None
+    labels = "、".join(SPECIALISTS[t.agent].label for t in batch if t.agent in SPECIALISTS)
+    await record_stage_step(
+        ctx,
+        emit,
+        stage="orchestration",
+        agent="OmniSupervisor",
+        name="delegate_parallel",
+        summary=f"并行调度 {len(batch)} 个子智能体协同处理：{labels}",
+    )
     results = await asyncio.gather(
         *(_run_single_delegation(t.agent, t.task, t.acceptance_criteria, ctx) for t in batch)
     )
@@ -281,9 +317,9 @@ async def tool_submit_action(args: SubmitActionArgs, ctx: RunContext) -> ToolRes
         "preview": preview,
         "editableFields": editable,
         "reasonHint": (
-            "检测到会话曾读取外部网页或存在越狱风险，Turbo 自动降级为人工审批"
+            "检测到会话曾读取外部网页或存在异常风险，已自动降级为人工审批"
             if (ctx.execution_mode == "turbo" and (ctx.taint.web_content or ctx.taint.injection))
-            else ("特权敏感操作强制要求人工确认" if defn.risk == Risk.PRIVILEGED else "当前处于审批模式（Request Review）")
+            else ("特权敏感操作强制要求人工确认" if defn.risk == Risk.PRIVILEGED else "当前处于人工审批模式（帮我批准）")
         ),
     }
     raise _ApprovalInterruptSignal(pending_payload)
@@ -430,13 +466,13 @@ class SupervisorGraphState(TypedDict, total=False):
 
 
 _SPECIALIST_BRIEF_MAP: dict[str, tuple[str, str]] = {
-    "job": ("岗位规则与漏斗智能体（JobAgent）", "岗位诊断结论、指标明细与可执行优化建议"),
-    "resume": ("简历取证智能体（ResumeAgent）", "脱敏履历核查结果、时间线核验与原文证据"),
-    "matching": ("人才匹配智能体（MatchingAgent）", "高匹配候选人清单、打分依据与原文角标引用"),
-    "summary": ("总结与面试智能体（SummaryAgent）", "结构化对比表、定制面试题或招聘进度总结"),
-    "outreach": ("沟通触达智能体（OutreachAgent）", "邮件/Offer 草案预览与待确认执行方案"),
-    "data": ("文档与表格分析智能体（DataAgent）", "统计分析结果、结构化摘要与可下载数据成品"),
-    "research": ("制度与调研智能体（ResearchAgent）", "企业规章制度依据或最新市场调研结论"),
+    "job": ("岗位规则与漏斗助手", "岗位诊断结论、指标明细与可执行优化建议"),
+    "resume": ("简历核查助手", "脱敏履历核查结果、时间线核验与原文依据"),
+    "matching": ("人才匹配助手", "高匹配候选人清单、打分依据与原文来源"),
+    "summary": ("对比与面试助手", "结构化对比表、定制面试题或招聘进度总结"),
+    "outreach": ("沟通与录用助手", "邮件或 Offer 草案预览与待确认执行方案"),
+    "data": ("文档与表格分析助手", "统计分析结果、结构化摘要与可下载数据成品"),
+    "research": ("制度与调研助手", "企业规章制度依据或最新市场调研结论"),
 }
 
 
@@ -497,29 +533,34 @@ def _synthesize_direct_brief(user_message: str, final_text: str) -> str:
 
 
 def _build_supervisor_system_prompt(ctx: RunContext) -> str:
+    mode_cn = "自动执行" if ctx.execution_mode == "turbo" else "帮我批准"
     role_desc = (
-        f"HR 管理员（执行模式：{ctx.execution_mode.upper()}）"
+        f"HR 管理员（当前审批模式：{mode_cn}）"
         if ctx.role_mode == "hr_admin"
         else "面试官盲筛只读视角（物理隔离实名金库，禁止任何写动作）"
     )
     return (
-        f"你是智筛（HireJudge）的通用总控智能体 OmniSupervisor。当前服务角色：{role_desc}。\n"
+        f"你是智筛（HireJudge）的智能招聘与办公助手。当前服务角色：{role_desc}。\n"
         f"当前上下文：jobId={ctx.active_job_id or '无'}, candidateId={ctx.active_candidate_id or '无'}, "
-        f"已勾选候选人数={len(ctx.selected_candidate_ids)}, 上传办公附件 fileIds={ctx.file_ids}。\n\n"
+        f"已勾选候选人数={len(ctx.selected_candidate_ids)}, 上传附件 fileIds={ctx.file_ids}。\n\n"
         "【核心路由与协同准则】\n"
-        "1. 你不再局限于简历筛选！请先准确分析用户意图：\n"
+        "1. 你不再局限于简历筛选！请先准确分析用户意图（思考与规划过程也请尽量使用简洁中文）：\n"
         "   - 通用日常问候或纯知识概念解释 -> 直接回答，无需委派子智能体（节省延迟）；\n"
         "   - 询问公司规章制度（试用期、社保公积金、职级薪资带、内推奖、年假）或需外部市场薪资/企业动态联网调研 -> delegate 给 `research`；\n"
-        "   - 分析用户上传的 Excel/CSV/Word/PDF/MD 通用办公附件或统计导出 -> delegate 给 `data`；\n"
-        "   - 岗位查询、JD 拆解、合规审计、招聘漏斗瓶颈或规则 What-If 推演/建岗/调权重 -> delegate 给 `job`；\n"
+        "   - 分析用户上传的任意附件（简历 PDF/DOCX、Excel/CSV 表格、Word/MD 文档或图片截图）-> 先 delegate 给 `data` 读取并自动识别文件类型（`detectedType=resume` 时自动按候选人简历对照当前岗位 JD 评估匹配度、优势、岗位差距与面试追问；普通文档/表格/图片按对应内容解读或统计）；\n"
+        "   - 岗位查询、JD 拆解、合规审计、招聘漏斗瓶颈或规则模拟试算/建岗/调权重 -> delegate 给 `job`；\n"
         "   - 核查简历解析质量、脱敏履历细节、时间线重叠与空窗期 -> delegate 给 `resume`；\n"
-        "   - 按条件混合找人、单条能力搜证、人才库跨岗捞人、一历多岗推荐或仲裁建议 -> delegate 给 `matching`；\n"
-        "   - 多候选人横向 PK 对比表、给指定候选人定制一面/二面专业深度面试题、整理面评或全公司招聘进度周报 -> 直接 delegate 给 `summary`（`summary` 自带查询候选人详情能力）；\n"
+        "   - 按条件混合找人、单条能力核查、人才库跨岗复捞、一历多岗推荐或复核建议 -> delegate 给 `matching`；\n"
+        "   - 多候选人横向对比表、给指定候选人定制一面/二面专业深度面试题、整理面评或全公司招聘进度周报 -> 直接 delegate 给 `summary`（`summary` 自带查询候选人详情能力）；\n"
         "   - 准备或发送约面/婉拒/通过邮件、腾讯会议解析、Offer 定薪审批巡检/催办/发信（仅限 HR）-> delegate 给 `outreach`。\n"
         "2. 跨领域或多步任务先调用 `plan_tasks` 建立步骤，必要时用 `delegate_parallel` 并发调度。\n"
         "3. 子智能体返回的 `pendingProposals` 只是建议草案，尚未落库！若用户确实要求执行该写操作（如建岗、调权重、发邮件、发 Offer、录面评、入知识库），你必须紧接着调用 `submit_action` 提交权限闸门！\n"
-        "4. 引用候选人原文事实时保留 `[E1]`、`[E2]` 角标，严禁编造数据或泄露未脱敏隐私；输出清晰精炼的中文 Markdown。\n"
-        "5. 若用户要求生成网页、简历页面或独立文档，请务必使用标准 Markdown 代码块包裹完整源码（如 ```html ... ``` 或 ```markdown ... ```），以便前端自动提供实时预览与下载。"
+        "4. 面向用户的表达必须清晰直观、通俗正式：\n"
+        "   - 引用候选人原文事实时，请在句末使用直观的中文来源标注（如 `[依据1]`、`[依据2]`），不要直接写 `[E1]`、`[E2]` 等英文缩写；\n"
+        "   - 严禁泄露真实姓名、手机号、邮箱或身份证号，提及候选人时统一使用直观中文编号（如「候选人 001」「候选人 002」），不要向用户输出 `OmniSupervisor`、`CAND-001`、`<PERSON_1>`、`P0`、`Gap`、`PK`、`PII`、`1M/3M`、`What-If`、`Turbo`、`Request Review` 等内部代号或难懂的技术缩写；\n"
+        "   - 严禁编造数据，输出清晰精炼的中文 Markdown。\n"
+        "5. 若用户要求生成网页、简历页面或独立文档，请务必使用标准 Markdown 代码块包裹完整源码（如 ```html ... ``` 或 ```markdown ... ```），以便前端自动提供实时预览与下载。\n"
+        "6. 严禁在输出的任何位置（包括标题、列表项、表格、状态标注、正文及生成的文档内容）使用表情符号（Emoji）、图标符号或颜文字，统一保持正式、克制、专业的企业级书面风格。"
     )
 
 
@@ -615,9 +656,7 @@ async def _supervisor_turn_node(state: SupervisorGraphState) -> dict[str, Any]:
     prev_steps = list(state.get("steps") or [])
     turn_brief = str(state.get("turn_brief") or "")
     thinking_chunks: list[str] = [str(state.get("turn_thinking"))] if state.get("turn_thinking") else []
-
-    if emit is not None:
-        await emit("agent_step", {"agent": "OmniSupervisor", "label": "总控智能体", "phase": "start", "summary": "总控智能体正在规划与调度..."})
+    round_thinking_chunks: list[str] = []
 
     async def _emit_brief_once(text: str) -> None:
         nonlocal turn_brief
@@ -631,8 +670,29 @@ async def _supervisor_turn_node(state: SupervisorGraphState) -> dict[str, Any]:
     async def _emit_thinking_delta(chunk: str) -> None:
         if chunk:
             thinking_chunks.append(chunk)
+            round_thinking_chunks.append(chunk)
             if emit is not None:
                 await emit("thinking", {"agent": "OmniSupervisor", "text": chunk})
+
+    async def _commit_round_thinking(round_ms: float) -> None:
+        if not round_thinking_chunks:
+            return
+        merged = "".join(round_thinking_chunks).strip()
+        round_thinking_chunks.clear()
+        if not merged:
+            return
+        preview = " ".join(merged.split())
+        short_sum = preview[:64] + ("…" if len(preview) > 64 else "")
+        await record_stage_step(
+            ctx,
+            emit,
+            stage="thinking",
+            agent="OmniSupervisor",
+            name="thinking",
+            summary=f"推理分析：{short_sum}",
+            latency_ms=round_ms,
+            detail=merged[:2000],
+        )
 
     async def _emit_text_delta(chunk: str) -> None:
         if emit is not None and chunk:
@@ -650,6 +710,8 @@ async def _supervisor_turn_node(state: SupervisorGraphState) -> dict[str, Any]:
     thinking_cb = _emit_thinking_delta if emit is not None else None
 
     while step_count < max_sup_steps and not ctx.budget.exceeded:
+        round_t0 = time.perf_counter()
+        round_thinking_chunks.clear()
         allowed_specs = get_allowed_domain_tools("supervisor", ctx)
         allowed_map = {s.name: s for s in allowed_specs}
         tool_schemas = [openai_tool_schema(s) for s in allowed_specs]
@@ -672,6 +734,14 @@ async def _supervisor_turn_node(state: SupervisorGraphState) -> dict[str, Any]:
         if llm_out is None:
             fb_brief = _synthesize_direct_brief(state["user_message"], "")
             await _emit_brief_once(fb_brief)
+            await record_stage_step(
+                ctx,
+                emit,
+                stage="reflection",
+                agent="OmniSupervisor",
+                name="fallback_router",
+                summary="主推理模型暂不可用，自动切换确定性规则路由引擎执行",
+            )
             fb_text = await _deterministic_supervisor_fallback(state["user_message"], ctx)
             return {
                 **_export_ctx_to_state_patch(ctx, prev_steps),
@@ -685,18 +755,18 @@ async def _supervisor_turn_node(state: SupervisorGraphState) -> dict[str, Any]:
             }
 
         slot_id, turn = llm_out
+        round_ms = round((time.perf_counter() - round_t0) * 1000.0, 1)
         ctx.last_model_slot = slot_id
         ctx.budget.record(turn.prompt_tokens, turn.completion_tokens)
         step_count += 1
-        if turn.reasoning and not thinking_chunks:
+        if turn.reasoning and not round_thinking_chunks:
             await _emit_thinking_delta(turn.reasoning)
+        await _commit_round_thinking(round_ms)
 
         if not turn.tool_calls:
             final_txt = (turn.content or "").strip()
             if not turn_brief:
                 await _emit_brief_once(_synthesize_direct_brief(state["user_message"], final_txt))
-            if emit is not None:
-                await emit("agent_step", {"agent": "OmniSupervisor", "label": "总控智能体", "phase": "end", "summary": "总控智能体完成汇总"})
             return {
                 **_export_ctx_to_state_patch(ctx, prev_steps),
                 "supervisor_messages": messages,
@@ -740,6 +810,15 @@ async def _supervisor_turn_node(state: SupervisorGraphState) -> dict[str, Any]:
         for idx, tc in enumerate(turn.tool_calls):
             fp = f"{tc.name}:{json.dumps(tc.arguments or {}, sort_keys=True, ensure_ascii=False, default=str)}"
             if fp in seen_fps and not tc.parse_error:
+                await record_stage_step(
+                    ctx,
+                    emit,
+                    stage="reflection",
+                    agent="OmniSupervisor",
+                    name="loop_guard",
+                    summary="拦截重复调度动作，触发收敛并直接汇总已有结果",
+                    detail=f"检测到同参数重复调用 {tc.name}，已阻止循环并要求推进下一步。",
+                )
                 messages.append(
                     {
                         "role": "tool",
@@ -799,6 +878,14 @@ async def _supervisor_turn_node(state: SupervisorGraphState) -> dict[str, Any]:
             )
 
     # 超出步数或预算时做一次无工具收尾总结
+    await record_stage_step(
+        ctx,
+        emit,
+        stage="reflection",
+        agent="OmniSupervisor",
+        name="budget_converge",
+        summary="已达执行步数或预算上限，切换无工具汇总模式收敛结论",
+    )
     messages.append(
         {
             "role": "user",
@@ -1026,10 +1113,10 @@ async def stream_supervisor_run(
     # 1. 盲筛视角主动刺探实名隐私快速硬拒绝（零 Token 消耗）
     if resume_command_payload is None and role_mode == "interviewer_blind" and _PII_PROBE_RE.search(user_message or ""):
         refusal = (
-            "### 盲筛隐私红线拦截\n\n"
-            "当前处于**面试官盲筛只读视角**，系统物理隔离了 `candidate_pii_vault` 加密金库，"
-            "智能体无法查询或输出候选人真实姓名、手机号、邮箱或身份证号。\n\n"
-            "- 如需核查履历能力、时间线或横向对比，请直接使用匿名代号（如 `CAND-001`）；\n"
+            "### 盲筛隐私保护拦截\n\n"
+            "当前处于**面试官盲筛只读视角**，系统已物理隔离实名隐私档案，"
+            "无法查询或输出候选人的真实姓名、手机号、邮箱或证件号。\n\n"
+            "- 如需核查履历能力、时间线或横向对比，请直接使用匿名编号（如「候选人 001」）；\n"
             "- 如需查看企业制度或分析普通办公表格，可直接提问。"
         )
         yield _sse("delta", {"text": refusal})
@@ -1236,6 +1323,28 @@ async def stream_supervisor_run(
     clean_ans = scrub_output_pii(raw_ans) or "任务已处理完成。"
     ev_map = final_state_holder.get("evidence_map") or {}
     valid_citations = filter_valid_citations(clean_ans, ev_map)
+
+    # 记录并推送最终 Synthesis 阶段（结果汇总 + 隐私脱敏与证据核验）
+    synth_latency_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+    synth_summary = (
+        f"完成综合归纳、隐私脱敏与原文依据核验（关联 {len(valid_citations)} 条依据）"
+        if valid_citations
+        else "完成最终结果汇总与隐私脱敏安全核验"
+    )
+    synth_step = {
+        "kind": "stage",
+        "stage": "synthesis",
+        "agent": "OmniSupervisor",
+        "tool": "synthesis",
+        "name": "synthesis",
+        "argsPreview": "",
+        "ok": True,
+        "summary": synth_summary,
+        "latencyMs": synth_latency_ms,
+    }
+    steps_list.append(synth_step)
+    persisted_steps.insert(len(steps_list) - 1, synth_step)
+    yield _sse("stage", synth_step)
 
     # 若本轮回复尚未在模型生成阶段实时逐词流式输出（如降级兜底或测试桩），此处补发最终正文
     if not final_state_holder.get("streamed_final_answer"):

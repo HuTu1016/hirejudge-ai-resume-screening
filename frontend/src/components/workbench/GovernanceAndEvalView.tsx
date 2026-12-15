@@ -23,6 +23,7 @@ import {
   triggerEvalSuite,
 } from '@/api/hirejudge'
 import { useWorkbenchStore, type GovernanceTab } from '@/stores/workbench-store'
+import { formatCandidateLabel, formatDisplayText } from '@/utils/formatters'
 import type { SafetyPreviewResult } from '@/types/hirejudge'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -215,7 +216,7 @@ export function GovernanceAndEvalView() {
               </h1>
             </div>
             <p className="text-xs text-ink-muted">
-              覆盖 6+1 隐私脱敏、高校/技术栈白名单防误杀、只追加 PostgreSQL 审计触发器与 V1→V3 九项量化门控验证。
+              覆盖多维隐私脱敏、高校与专业词汇白名单保护、不可篡改审计追踪与九项质量门控评测。
             </p>
           </div>
 
@@ -413,7 +414,7 @@ export function GovernanceAndEvalView() {
             <div className="rounded-card border border-border-subtle bg-canvas/60 p-3">
               {rules.length === 0 ? (
                 <div className="py-10 text-center text-xs text-ink-muted">
-                  当前暂无自定义词条，系统默认启用 6+1 内置 PII 脱敏与人口学偏见清洗。
+                  当前暂无自定义词条，系统默认启用多维隐私自动脱敏与公平性偏见清洗。
                 </div>
               ) : (
                 <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
@@ -457,7 +458,7 @@ export function GovernanceAndEvalView() {
             <div>
               <h2 className="text-sm font-semibold text-ink-primary">实时脱敏与风险红线规则沙盒演练</h2>
               <p className="mt-0.5 text-xs text-ink-muted">
-                不落库演练 6+1 隐私脱敏、自定义屏蔽替换与红线命中，自动校验白名单防误杀保护。
+                不落库演练多维隐私自动脱敏、自定义屏蔽替换与红线命中，自动校验白名单保护机制。
               </p>
             </div>
 
@@ -536,7 +537,7 @@ export function GovernanceAndEvalView() {
                   </div>
                 </div>
                 <pre className="wrap-anywhere whitespace-pre-wrap rounded-control border border-border-subtle bg-surface p-3.5 font-mono text-xs text-ink-primary">
-                  {result.annotatedText}
+                  {formatDisplayText(result.annotatedText)}
                 </pre>
               </div>
             )}
@@ -548,9 +549,9 @@ export function GovernanceAndEvalView() {
           <section className="space-y-4 rounded-card border border-border-subtle bg-surface p-6 shadow-card">
             <div className="flex items-center justify-between gap-2">
               <div>
-                <h2 className="text-sm font-semibold text-ink-primary">不可篡改 PII 与敏感操作审计日志</h2>
+                <h2 className="text-sm font-semibold text-ink-primary">隐私与敏感操作审计日志</h2>
                 <p className="mt-0.5 text-xs text-ink-muted">
-                  受 PostgreSQL BEFORE UPDATE / DELETE 触发器保护，完整记录解敏、改分、重算、导出与复捞动作。
+                  不可篡改记录，完整留痕实名查看、人工调分、规则重算、报表导出与跨岗复捞等关键操作。
                 </p>
               </div>
               <Button
@@ -580,7 +581,7 @@ export function GovernanceAndEvalView() {
                       <div className="flex flex-wrap items-center gap-2">
                         <FileText className="h-3.5 w-3.5 text-accent" aria-hidden="true" />
                         <span className="font-mono font-semibold text-ink-primary">{log.action}</span>
-                        {log.candidateCode && <Badge variant="neutral">{log.candidateCode}</Badge>}
+                        {log.candidateCode && <Badge variant="neutral">{formatCandidateLabel(log.candidateCode)}</Badge>}
                         <Badge variant="admin">纪元 #{log.viewEpoch}</Badge>
                       </div>
                       <div className="text-ink-secondary">{log.reason}</div>

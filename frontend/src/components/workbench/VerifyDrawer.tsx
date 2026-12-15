@@ -39,6 +39,11 @@ import { useEvidenceScroll } from '@/hooks/use-evidence-scroll'
 import {
   effectiveScore,
   fmtScore,
+  formatCandidateLabel,
+  formatDisplayText,
+  formatEvidenceTag,
+  formatModelMode,
+  formatQuestionPriority,
   safeText,
   STATUS_BADGE_META,
   TIER_BADGE_VARIANT,
@@ -385,7 +390,7 @@ export function VerifyDrawer({
       setUnmaskedPii(data)
       showToast('已解敏并记入审计日志；切回盲筛模式将毫秒级销毁该明文态')
     } catch (err) {
-      showToast(err instanceof Error ? err.message : '解密候选人 PII 失败')
+      showToast(err instanceof Error ? err.message : '查看实名信息失败')
     } finally {
       setIsUnlockingPii(false)
     }
@@ -442,7 +447,7 @@ export function VerifyDrawer({
         { roleMode: role, viewEpoch }
       )
       setOverrideDirty(false)
-      showToast(`已提交 ${candidateDetail.maskedName} 的人工校准评分`)
+      showToast(`已提交 ${formatCandidateLabel(candidateDetail.maskedName)} 的人工校准评分`)
       onOverrideSuccess()
     } catch (err) {
       if (err instanceof ApiError && err.status === 409) {
@@ -466,13 +471,13 @@ export function VerifyDrawer({
         viewEpoch,
       })
       showToast(
-        `已为 ${candidateDetail.maskedName} 生成 ${res.questions.length} 道多维度 P0 级面试题（${
+        `已为 ${formatCandidateLabel(candidateDetail.maskedName)} 生成 ${res.questions.length} 道核心必问面试题（${
           res.generatedBy === 'llm' ? '大模型深度分析' : '规则锚定兜底'
         }）`
       )
       onOverrideSuccess()
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'P0 面试题生成失败')
+      showToast(err instanceof Error ? err.message : '核心面试题生成失败')
     } finally {
       setIsGeneratingQuestions(false)
     }
@@ -482,11 +487,11 @@ export function VerifyDrawer({
     const qs = candidateDetail?.interviewQuestions ?? []
     if (!candidateDetail || qs.length === 0) return
     const lines = [
-      `# ${candidateDetail.maskedName}（${jobTitle || '目标岗位'}）P0 级面试提问单`,
+      `# ${formatCandidateLabel(candidateDetail.maskedName)}（${jobTitle || '目标岗位'}）核心面试提问单`,
       '',
       ...qs.flatMap((q, idx) => [
-        `## ${idx + 1}. [${q.priority} · ${q.dimensionLabel}] ${q.question}`,
-        `- **简历事实锚点**：${q.targetEvidence}`,
+        `## ${idx + 1}. [${formatQuestionPriority(q.priority)} · ${q.dimensionLabel.replace(/岗位\s*Gap/gi, '岗位差距')}] ${q.question}`,
+        `- **简历事实依据**：${formatDisplayText(q.targetEvidence)}`,
         ...q.followUps.map((f, fIdx) => `- **递进追问 ${fIdx + 1}**：${f}`),
         `- **评分参考**：${q.evaluationRubric}`,
         '',
@@ -494,7 +499,7 @@ export function VerifyDrawer({
     ]
     try {
       await navigator.clipboard.writeText(lines.join('\n'))
-      showToast('已复制 Markdown 格式 P0 面试提问单，可直接发给面试官')
+      showToast('已复制 Markdown 格式面试提问单，可直接发给面试官')
     } catch {
       showToast('剪贴板受限，请手动选择复制')
     }
@@ -522,8 +527,8 @@ export function VerifyDrawer({
       )
       showToast(
         feedbackDecision === 'pass'
-          ? `已记录 ${candidateDetail.maskedName} 面试通过，可发送通过通知并发起定薪 Offer`
-          : `已记录面试淘汰并自动沉淀至企业人才库（防吃灰）`
+          ? `已记录 ${formatCandidateLabel(candidateDetail.maskedName)} 面试通过，可发送通过通知并发起定薪 Offer`
+          : '已记录面试淘汰并自动沉淀至企业人才库，便于后续岗位复捞'
       )
       setFeedbackSummary('')
       onOverrideSuccess()
@@ -559,7 +564,7 @@ export function VerifyDrawer({
               { roleMode: role, viewEpoch }
             )
       const first = res.results[0]
-      showToast(first ? `${first.candidateCode}：${first.message}` : '结果邮件处理完成')
+      showToast(first ? `${formatCandidateLabel(first.candidateCode)}：${first.message}` : '结果邮件处理完成')
       onOverrideSuccess()
     } catch (err) {
       showToast(err instanceof Error ? err.message : '发送面试结果邮件失败')
@@ -574,7 +579,7 @@ export function VerifyDrawer({
 
   const inspectorTabs: Array<{ id: InspectorTab; label: string; badge?: string; adminOnly?: boolean }> = [
     { id: 'evidence', label: '评估证据' },
-    { id: 'questions', label: 'P0 面试题', badge: questionCount > 0 ? String(questionCount) : undefined },
+    { id: 'questions', label: '核心面试题', badge: questionCount > 0 ? String(questionCount) : undefined },
     { id: 'interview', label: '面试与定薪', adminOnly: true },
     { id: 'override', label: '人工校准', badge: overrideDirty ? '草稿' : undefined, adminOnly: true },
   ]
@@ -641,7 +646,7 @@ export function VerifyDrawer({
         <header className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border-subtle bg-surface px-5 py-3">
           <div className="flex min-w-0 items-center gap-2.5">
             <span className="tabular-nums-strict text-base font-semibold tracking-tight text-ink-primary">
-              {candidateDetail?.maskedName ?? '加载候选人核验信息…'}
+              {candidateDetail ? formatCandidateLabel(candidateDetail.maskedName) : '加载候选人核验信息…'}
             </span>
             {candidateDetail && (
               <>
@@ -702,7 +707,7 @@ export function VerifyDrawer({
                   showToast('请先保存或放弃当前校准草稿。')
                   return
                 }
-                openCopilotWithPrompt('核查 ' + (candidateDetail?.maskedName ?? '当前候选人') + ' 的评分依据，列出原文和需要在面试中核实的问题。')
+                openCopilotWithPrompt('核查 ' + formatCandidateLabel(candidateDetail?.maskedName) + ' 的评分依据，列出原文和需要在面试中核实的问题。')
               }}
               aria-label="打开 AI 单人深挖追问"
             >
@@ -844,7 +849,7 @@ export function VerifyDrawer({
                       onClick={() => void handleUnlockPii()}
                     >
                       <Unlock className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
-                      <span>按需解敏 PII</span>
+                      <span>查看实名信息</span>
                     </Button>
                   )}
                 </div>
@@ -900,11 +905,11 @@ export function VerifyDrawer({
                     className="rounded-card border border-border-subtle bg-surface p-4 shadow-card"
                   >
                     <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-border-subtle pb-2.5">
-                      <h3 className="text-[13px] font-semibold text-ink-primary">{section.org}</h3>
+                      <h3 className="text-[13px] font-semibold text-ink-primary">{formatDisplayText(section.org)}</h3>
                       <span className="font-mono text-[11px] text-ink-muted">{section.period}</span>
                     </div>
                     <p className="wrap-anywhere mt-2.5 text-[13px] leading-relaxed text-ink-secondary">
-                      {section.description}
+                      {formatDisplayText(section.description)}
                     </p>
 
                     {section.evidences.length > 0 && (
@@ -925,9 +930,9 @@ export function VerifyDrawer({
                               )}
                             >
                               <div className="flex items-start gap-2">
-                                <span className="evidence-badge shrink-0">E{ev.index}</span>
+                                <span className="evidence-badge shrink-0">{formatEvidenceTag(ev.index)}</span>
                                 <span className="wrap-anywhere text-xs leading-relaxed text-ink-primary">
-                                  {ev.text}
+                                  {formatDisplayText(ev.text)}
                                 </span>
                               </div>
                             </button>
@@ -957,8 +962,8 @@ export function VerifyDrawer({
                       {fmtScore.format(effectiveScore(candidateDetail))}
                     </span>
                     <div className="text-xs text-ink-muted">
-                      <div>AI 原分 {fmtScore.format(candidateDetail.aiScore)} · {candidateDetail.modelMode}</div>
-                      <div className="mt-0.5 text-[11px]">快捷键 J/K 跳证据 · ↑/↓ 切候选人</div>
+                      <div>AI 初评 {fmtScore.format(candidateDetail.aiScore)} · {formatModelMode(candidateDetail.modelMode)}</div>
+                      <div className="mt-0.5 text-[11px]">快捷键 J/K 跳依据 · ↑/↓ 切候选人</div>
                     </div>
                   </div>
 
@@ -1023,7 +1028,7 @@ export function VerifyDrawer({
                     <div className="rounded-card border border-danger-border bg-danger-bg p-4 text-danger-fg">
                       <div className="flex items-center gap-2 text-xs font-semibold">
                         <ShieldAlert className="h-4 w-4 shrink-0" strokeWidth={1.85} aria-hidden="true" />
-                        <span>检测到疑似 Prompt 注入指令，已自动拦截并剥离</span>
+                        <span>检测到疑似诱导评分指令，已自动拦截并剥离</span>
                       </div>
                       {isAdmin && candidateDetail.payloadSanitizedDiff && (
                         <div className="mt-2">
@@ -1033,7 +1038,7 @@ export function VerifyDrawer({
                             className="inline-flex items-center gap-1 text-xs font-semibold underline underline-offset-2"
                           >
                             <FileCode2 className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
-                            <span>{showPayloadDiff ? '收起清洗前 Diff' : '查看清洗前 Payload Diff'}</span>
+                            <span>{showPayloadDiff ? '收起拦截原文对比' : '查看拦截原文对比'}</span>
                           </button>
                           {showPayloadDiff && (
                             <pre className="wrap-anywhere mt-2 overflow-x-auto whitespace-pre-wrap rounded-control border border-danger-border bg-surface p-3 font-mono text-[11px] text-ink-primary">
@@ -1072,7 +1077,7 @@ export function VerifyDrawer({
                                 onClick={() => handleEvidenceJump(reason.evidenceIndex)}
                                 className="evidence-badge mt-0.5 shrink-0"
                               >
-                                E{reason.evidenceIndex}
+                                {formatEvidenceTag(reason.evidenceIndex)}
                               </button>
                               <span
                                 className={cn(
@@ -1080,7 +1085,7 @@ export function VerifyDrawer({
                                   reason.clearedByVerification && 'text-ink-muted line-through'
                                 )}
                               >
-                                {reason.text}
+                                {formatDisplayText(reason.text)}
                               </span>
                             </li>
                           ))}
@@ -1091,12 +1096,12 @@ export function VerifyDrawer({
                         <div className="rounded-card border border-warning-border bg-warning-bg/55 p-4">
                           <h3 className="flex items-center gap-1.5 text-xs font-semibold text-warning-fg">
                             <AlertTriangle className="h-4 w-4" strokeWidth={1.85} aria-hidden="true" />
-                            <span>待核查的风险与岗位 Gap</span>
+                            <span>待核查风险与岗位差距</span>
                           </h3>
                           <ul className="mt-2.5 list-disc space-y-1.5 pl-5 text-[13px] leading-relaxed text-ink-primary">
                             {candidateDetail.riskPoints.map((risk, idx) => (
                               <li key={idx} className="wrap-anywhere">
-                                {risk}
+                                {formatDisplayText(risk)}
                               </li>
                             ))}
                           </ul>
@@ -1150,7 +1155,7 @@ export function VerifyDrawer({
                         <div className="flex items-center gap-2">
                           <MessageSquareText className="h-4 w-4 text-accent" aria-hidden="true" />
                           <h3 className="text-sm font-semibold text-ink-primary">
-                            多维度 P0 级必问面试题（{questionCount} 题）
+                            核心必问面试题（{questionCount} 题）
                           </h3>
                         </div>
                         <div className="flex items-center gap-2">
@@ -1176,7 +1181,7 @@ export function VerifyDrawer({
                               onClick={() => void handleGenerateP0Questions()}
                             >
                               <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
-                              <span>{questionCount > 0 ? 'AI 重新生成' : 'AI 生成 5 道 P0 题'}</span>
+                              <span>{questionCount > 0 ? 'AI 重新生成' : 'AI 生成 5 道必问题'}</span>
                             </Button>
                           )}
                         </div>
@@ -1186,7 +1191,7 @@ export function VerifyDrawer({
                         <div className="rounded-card border border-dashed border-border-control bg-canvas/60 p-8 text-center">
                           <p className="text-xs font-medium text-ink-primary">暂未生成该候选人的深度面试题</p>
                           <p className="mt-1 text-xs text-ink-muted">
-                            HR 管理员点击右上角按钮，即可基于脱敏简历与岗位 Gap 自动生成 5 道带追问与评分参考的必问题。
+                            HR 管理员点击右上角按钮，即可基于脱敏简历与岗位差距自动生成 5 道带追问与评分参考的核心面试题。
                           </p>
                         </div>
                       ) : (
@@ -1199,15 +1204,15 @@ export function VerifyDrawer({
                             >
                               <summary className="cursor-pointer list-none font-semibold text-ink-primary">
                                 <div className="flex flex-wrap items-center gap-2">
-                                  <Badge variant="danger">{q.priority}</Badge>
-                                  <Badge variant="calibrated">{q.dimensionLabel}</Badge>
+                                  <Badge variant="danger">{formatQuestionPriority(q.priority)}</Badge>
+                                  <Badge variant="calibrated">{q.dimensionLabel.replace(/岗位\s*Gap/gi, '岗位差距')}</Badge>
                                   <span className="text-[13px] leading-snug">{q.question}</span>
                                 </div>
                               </summary>
                               <div className="mt-3 space-y-2 border-t border-border-subtle pt-3 text-xs text-ink-secondary">
                                 <div>
-                                  <strong className="text-ink-primary">简历事实锚点：</strong>
-                                  {q.targetEvidence}
+                                  <strong className="text-ink-primary">简历事实依据：</strong>
+                                  {formatDisplayText(q.targetEvidence)}
                                 </div>
                                 {q.followUps.length > 0 && (
                                   <div>

@@ -35,7 +35,7 @@ ACTION_CATALOG: dict[str, ActionDefinition] = {
     "create_job": ActionDefinition("create_job", "新建招聘岗位", Risk.WRITE_INTERNAL, ["title", "department", "minEducation", "minYears"]),
     "update_job_rules": ActionDefinition("update_job_rules", "更新岗位四维权重并重算", Risk.WRITE_INTERNAL, ["preserveOverrides"]),
     "set_job_status": ActionDefinition("set_job_status", "变更岗位状态", Risk.WRITE_INTERNAL, ["status"]),
-    "save_interview_guide": ActionDefinition("save_interview_guide", "生成并保存 P0 面试题单", Risk.WRITE_INTERNAL, []),
+    "save_interview_guide": ActionDefinition("save_interview_guide", "生成并保存核心面试题单", Risk.WRITE_INTERNAL, []),
     "save_interview_feedback": ActionDefinition("save_interview_feedback", "录入面试评价并推进阶段", Risk.WRITE_INTERNAL, ["score", "summary", "interviewerName"]),
     "revive_talent": ActionDefinition("revive_talent", "人才库跨岗复捞候选人", Risk.WRITE_INTERNAL, []),
     "trigger_arbitration": ActionDefinition("trigger_arbitration", "触发三模型异构盲评仲裁", Risk.WRITE_INTERNAL, []),

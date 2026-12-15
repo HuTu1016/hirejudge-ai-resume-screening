@@ -10,6 +10,7 @@ import {
   X,
 } from 'lucide-react'
 import { useWorkbenchStore } from '@/stores/workbench-store'
+import { formatCandidateLabel } from '@/utils/formatters'
 import type {
   CandidateSummary,
   FunnelStats,
@@ -73,7 +74,7 @@ export function ContextInspectorPane({
     return [...candidates]
       .filter((c) => {
         if (!q) return true
-        return [c.maskedName, c.schoolPlaintext, c.aiSummary, ...c.matchedSkills]
+        return [c.maskedName, formatCandidateLabel(c.maskedName), c.schoolPlaintext, c.aiSummary, ...c.matchedSkills]
           .join(' ')
           .toLowerCase()
           .includes(q)
@@ -229,7 +230,7 @@ export function ContextInspectorPane({
                       onClick={() => store.openDrawer(person.id)}
                     >
                       <div className="inspector-row-top">
-                        <span className="inspector-name">{person.maskedName}</span>
+                        <span className="inspector-name">{formatCandidateLabel(person.maskedName)}</span>
                         <span className={`tier ${tierCls}`}>{person.tier}</span>
                         <span className="inspector-score">{finalScore}</span>
                       </div>
@@ -251,11 +252,11 @@ export function ContextInspectorPane({
                     <button
                       type="button"
                       className="inspector-ask-btn"
-                      title={`向智能体追问 ${person.maskedName}`}
-                      aria-label={`向智能体追问 ${person.maskedName}`}
+                      title={`向智能体追问 ${formatCandidateLabel(person.maskedName)}`}
+                      aria-label={`向智能体追问 ${formatCandidateLabel(person.maskedName)}`}
                       onClick={() =>
                         store.openCopilotWithPrompt(
-                          `详细分析候选人 ${person.maskedName} 的简历证据、匹配亮点与面试核实建议。`
+                          `详细分析 ${formatCandidateLabel(person.maskedName)} 的简历原文依据、匹配亮点与面试核实建议。`
                         )
                       }
                     >

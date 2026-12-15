@@ -25,6 +25,7 @@ from schemas.hirejudge import (
     ParseJdResponse,
     QuarantineDocument,
     RecalculateWeightsRequest,
+    UpdateJobRequest,
 )
 
 router = APIRouter(prefix="/jobs", tags=[TAG_JOBS])
@@ -61,6 +62,8 @@ def _row_to_job_profile(row: dict) -> JobProfile:
     return JobProfile(
         id=str(row["id"]),
         title=row["title"],
+        department=str(row.get("department") or ""),
+        description=str(row.get("description") or ""),
         capabilities=[str(x) for x in caps],
         weights=DimensionWeights(
             skill=float(weights_raw.get("skill", 45)),
@@ -121,44 +124,19 @@ _DEFAULT_JOBS = [
     "",
     summary="获取招聘岗位列表",
     description=(
-        "查询所有未归档的招聘岗位档案（含核心能力标签、四维评估权重、一票否决硬门槛与红线关键词），按更新时间倒序返回。\n\n"
-        "- 若数据库首次初始化且无任何岗位记录，系统将自动灌入 2 个内置演示岗位并返回。"
+        "查询所有未归档的招聘岗位档案（含核心能力标签、四维评估权重、一票否决硬门槛与红线关键词），按更新时间倒序返回。"
     ),
     response_model=list[JobProfile],
     response_description="未归档岗位档案列表",
     responses=build_error_responses(503),
 )
 async def list_jobs() -> list[JobProfile]:
-    """获取全部未归档的招聘岗位与规则配置列表。"""
+    """获取全部未归档的招聘岗位与规则配置列表（不再自动灌入演示假岗位）。"""
     pool = await get_db_pool()
     async with pool.acquire() as conn:
         rows = await conn.fetch(
             "SELECT * FROM jobs WHERE status != 'archived' ORDER BY updated_at DESC"
         )
-        if not rows:
-            async with conn.transaction():
-                await conn.execute("SELECT pg_advisory_xact_lock(948271)")
-                rows = await conn.fetch(
-                    "SELECT * FROM jobs WHERE status != 'archived' ORDER BY updated_at DESC"
-                )
-                if not rows:
-                    for item in _DEFAULT_JOBS:
-                        await conn.execute(
-                            """
-                            INSERT INTO jobs (title, department, description, structured_criteria, hard_filters, scoring_weights, redline_keywords)
-                            VALUES ($1, $2, $3, $4::jsonb, $5::jsonb, $6::jsonb, $7::jsonb)
-                            """,
-                            item["title"],
-                            item["department"],
-                            item["description"],
-                            json.dumps(item["structured_criteria"], ensure_ascii=False),
-                            json.dumps(item["hard_filters"], ensure_ascii=False),
-                            json.dumps(item["scoring_weights"], ensure_ascii=False),
-                            json.dumps(item["redline_keywords"], ensure_ascii=False),
-                        )
-                    rows = await conn.fetch(
-                        "SELECT * FROM jobs WHERE status != 'archived' ORDER BY updated_at ASC"
-                    )
     return [_row_to_job_profile(dict(r)) for r in rows]
 
 
@@ -214,17 +192,130 @@ async def create_job(
     return profile
 
 
+@router.put(
+    "/{job_id}",
+    summary="编辑并保存招聘岗位详情与评估规则",
+    description="仅限 HR 管理员视角：更新指定岗位的名称、所属部门、JD 正文、核心能力、四维评估权重、硬门槛与风险红线词，并同步刷新缓存。",
+    response_model=JobProfile,
+    responses=build_error_responses(401, 403, 404, 422),
+)
+async def update_job(
+    body: UpdateJobRequest,
+    job_id: str = ApiPath(..., description="目标岗位 UUID"),
+    _ctx: RequestContext = Depends(require_hr_admin),
+) -> JobProfile:
+    """编辑已有招聘岗位档案并持久化至 PostgreSQL 与 Redis。"""
+    jid = _validate_uuid(job_id)
+    pool = await get_db_pool()
+    criteria = {"required_skills": body.capabilities, "preferred_skills": []}
+    hard_filters = {
+        "enabled": bool(body.hard_gates_summary.strip()),
+        "cap_score": 50.0,
+        "summary": body.hard_gates_summary.strip(),
+    }
+    weights_dict = body.weights.model_dump()
+    async with pool.acquire() as conn:
+        async with conn.transaction():
+            existing = await conn.fetchrow(
+                "SELECT scoring_weights FROM jobs WHERE id = $1 FOR UPDATE",
+                jid,
+            )
+            if not existing:
+                raise HireJudgeError(404, "岗位不存在", "JOB_NOT_FOUND")
+            old_weights = _parse_json(existing["scoring_weights"], {}) or {}
+            weights_changed = any(
+                int(old_weights.get(k, -1)) != int(weights_dict[k])
+                for k in ("skill", "project", "experience", "education")
+            )
+
+            row = await conn.fetchrow(
+                """
+                UPDATE jobs
+                SET title = $2,
+                    department = $3,
+                    description = $4,
+                    structured_criteria = $5::jsonb,
+                    hard_filters = $6::jsonb,
+                    scoring_weights = $7::jsonb,
+                    redline_keywords = $8::jsonb,
+                    updated_at = NOW()
+                WHERE id = $1
+                RETURNING *
+                """,
+                jid,
+                body.title,
+                body.department,
+                body.description,
+                json.dumps(criteria, ensure_ascii=False),
+                json.dumps(hard_filters, ensure_ascii=False),
+                json.dumps(weights_dict, ensure_ascii=False),
+                json.dumps(body.redline_keywords, ensure_ascii=False),
+            )
+
+            if weights_changed:
+                screenings = await conn.fetch(
+                    """
+                    SELECT id, dimension_scores, knockout_failed, has_prompt_injection, override_score
+                    FROM screenings WHERE job_id = $1
+                    """,
+                    jid,
+                )
+                w = body.weights
+                for s in screenings:
+                    dims = _parse_json(s["dimension_scores"], {}) or {}
+                    raw_score = (
+                        float(dims.get("skill", 0)) * (w.skill / 100.0)
+                        + float(dims.get("project", 0)) * (w.project / 100.0)
+                        + float(dims.get("experience", 0)) * (w.experience / 100.0)
+                        + float(dims.get("education", 0)) * (w.education / 100.0)
+                    )
+                    new_ai = round(min(raw_score, 50.0) if s["knockout_failed"] else raw_score, 2)
+                    if s["knockout_failed"] or new_ai < 60:
+                        new_tier = "不予推荐"
+                    elif s["has_prompt_injection"] or new_ai < 80:
+                        new_tier = "建议复核"
+                    else:
+                        new_tier = "强烈推荐"
+                    if s["override_score"] is not None:
+                        await conn.execute(
+                            """
+                            UPDATE screenings
+                            SET ai_score = $2, override_stale = TRUE, status_badge = 'rule_changed', version = version + 1
+                            WHERE id = $1
+                            """,
+                            s["id"],
+                            new_ai,
+                        )
+                    else:
+                        await conn.execute(
+                            """
+                            UPDATE screenings
+                            SET ai_score = $2, tier = $3, version = version + 1
+                            WHERE id = $1
+                            """,
+                            s["id"],
+                            new_ai,
+                            new_tier,
+                        )
+    profile = _row_to_job_profile(dict(row))
+    await cache_client.set_json(
+        f"hirejudge:job:{profile.id}:profile",
+        profile.model_dump(by_alias=True),
+        ttl_seconds=3600,
+    )
+    return profile
+
+
 @router.post(
     "/parse-jd",
-    summary="AI 智能解析 JD 生成岗位配置草案",
+    summary="AI 对标市场标准生成岗位 JD 与结构化画像",
     description=(
         "**权限要求**：仅限 **HR 管理员视角**。\n\n"
-        "调用 `JobAgent` 智能体对自然语言岗位职责与任职要求（JD）进行结构化抽取，自动生成：\n"
-        "- 标准化岗位标题（支持全行业研发、产品、销售、财务、法务、HR 等职能）；\n"
-        "- 核心能力与技能标签列表；\n"
-        "- 适配该职能的四维权重推荐配比；\n"
-        "- 一票否决硬门槛摘要与建议风险红线词。\n\n"
-        "> 本接口仅返回解析草案，不会直接写入数据库；确认修改后请调用 `POST /api/v1/jobs` 正式建岗。"
+        "对照招聘市场主流标准并 100% 覆盖融合用户输入的原始需求，自动生成：\n"
+        "- 标准化「岗位职责 + 任职要求」完整 JD 正文；\n"
+        "- 精炼核心能力与资质标签列表；\n"
+        "- 适配该职能的默认四维权重配比；\n"
+        "- 一票否决硬门槛摘要与建议风险红线词。"
     ),
     response_model=ParseJdResponse,
     response_description="结构化岗位配置草案",
@@ -234,17 +325,19 @@ async def parse_job_description(
     body: ParseJdRequest,
     _ctx: RequestContext = Depends(require_hr_admin),
 ) -> ParseJdResponse:
-    """调用 JobAgent 解析原始 JD 文本并输出结构化岗位配置草案。"""
-    draft = await parse_jd_to_job_draft(body.title, body.description)
+    """对照市场招聘标准并融合用户输入，生成完整 JD 与结构化岗位配置草案。"""
+    draft = await parse_jd_to_job_draft(body.title, body.description, body.department)
     w = draft["weights"]
     return ParseJdResponse(
         title=draft["title"],
+        department=draft.get("department", ""),
+        description=draft.get("description", ""),
         capabilities=draft["capabilities"],
         weights=DimensionWeights(
-            skill=float(w.get("skill", 45)),
-            project=float(w.get("project", 25)),
-            experience=float(w.get("experience", 15)),
-            education=float(w.get("education", 15)),
+            skill=float(w.get("skill", 40)),
+            project=float(w.get("project", 30)),
+            experience=float(w.get("experience", 20)),
+            education=float(w.get("education", 10)),
         ),
         hard_gates_summary=draft["hard_gates_summary"],
         redline_keywords=draft["redline_keywords"],

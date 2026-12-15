@@ -24,7 +24,7 @@ import { Badge } from '@/components/ui/badge'
 const STAGE_LABEL: Record<BatchMicroStage, string> = {
   uploading: '正在校验与上传',
   ocr_parsing: '正文与结构化解析',
-  pii_masking: '隐私 PII 脱敏剥离',
+  pii_masking: '敏感隐私脱敏保护',
   scoring: '多维度模型打分中',
   completed: '已完成入库',
   person_conflict: '检测到同人历史记录冲突',

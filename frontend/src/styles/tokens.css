@@ -33,7 +33,7 @@
   --border-subtle: rgba(0, 0, 0, 0.07);
   --border-control: rgba(0, 0, 0, 0.16);
   --border-control-hover: rgba(0, 0, 0, 0.28);
-  --border-focus: #0071e3;
+  --border-focus: #18181b;
   --overlay-scrim: rgba(15, 23, 42, 0.24);
 
   /* 5. Apple 系统墨色层级（WCAG AA >= 4.5:1） */
@@ -118,7 +118,7 @@
   --drawer-max-width: 94vw;
   --drawer-b-width: clamp(1040px, 82vw, 1400px);
 
-  accent-color: var(--accent-primary);
+  accent-color: #18181b;
 }
 
 .dark,
@@ -145,7 +145,7 @@
   --border-subtle: rgba(255, 255, 255, 0.08);
   --border-control: rgba(255, 255, 255, 0.18);
   --border-control-hover: rgba(255, 255, 255, 0.3);
-  --border-focus: #409cff;
+  --border-focus: #e4e4e7;
   --overlay-scrim: rgba(0, 0, 0, 0.56);
 
   --text-primary: #f5f5f7;

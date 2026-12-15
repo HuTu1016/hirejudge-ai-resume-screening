@@ -15,7 +15,35 @@ _IDCARD_EGRESS_RE = re.compile(
     r"(?<!\d)([1-9]\d{5}(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{3}[\dXx])(?!\d)"
 )
 _EMAIL_EGRESS_RE = re.compile(r"[A-Za-z0-9._%+\-*]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
-_CITATION_TAG_RE = re.compile(r"\[E(\d+)\]")
+_CITATION_TAG_RE = re.compile(r"\[(?:E|依据\s*)(\d+)\]", re.IGNORECASE)
+_CAND_ANY_CODE_RE = re.compile(
+    r"(?:CAND[-_\s]*|候选人\s*#?|第\s*)(\d{1,5})(?:\s*号)?|^(\d{1,5})\s*号(?:候选人)?$",
+    re.IGNORECASE,
+)
+
+
+def normalize_candidate_code(raw: str | None) -> str | None:
+    """将用户输入或模型传入的「候选人 001」「001号」「CAND-001」统一标准化为数据库存储代号 CAND-001。"""
+    s = (raw or "").strip()
+    if not s:
+        return None
+    m = _CAND_ANY_CODE_RE.search(s)
+    if m:
+        digits = m.group(1) or m.group(2)
+        if digits:
+            return f"CAND-{int(digits):03d}"
+    return s.upper()
+
+
+def format_candidate_display(code: str | None) -> str:
+    """将内部匿名代号 CAND-001 转为面向业务人员的自然中文「候选人 001」。"""
+    s = (code or "").strip()
+    if not s:
+        return "当前候选人"
+    m = re.fullmatch(r"CAND[-_\s]*(\d{1,5})", s, re.IGNORECASE)
+    if m:
+        return f"候选人 {int(m.group(1)):03d}"
+    return s
 
 # 长期记忆禁止写入的候选人群体特征与就业歧视模式
 _MEMORY_BIAS_RE = re.compile(

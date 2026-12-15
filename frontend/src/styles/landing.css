@@ -221,6 +221,42 @@
   border-color: var(--off-dark-line);
 }
 
+.hj-official .off-lang-switch {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--off-dark-line);
+  background: transparent;
+  padding: 2px;
+  gap: 2px;
+}
+
+.hj-official .off-lang-opt {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-inline-size: 30px;
+  min-block-size: 28px;
+  padding-inline: 7px;
+  border: 0;
+  background: transparent;
+  color: var(--off-dark-muted);
+  font-family: var(--off-font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.hj-official .off-lang-opt:hover {
+  color: var(--off-dark-ink);
+}
+
+.hj-official .off-lang-opt[aria-pressed='true'] {
+  background: var(--off-dark-ink);
+  color: var(--off-dark);
+}
+
 .hj-official .off-signin-link {
   position: relative;
   display: inline-flex;
@@ -490,9 +526,19 @@
   color: var(--off-cream-muted);
 }
 
-/* ==================== Hero 区块 ==================== */
+/* ==================== Hero 区块（首屏精准占满 100dvh，无底部浅色露边） ==================== */
+.hj-official .off-first-screen {
+  display: flex;
+  flex-direction: column;
+  min-block-size: calc(100dvh - 64px);
+  background: var(--off-dark);
+}
+
 .hj-official .off-hero {
-  padding-block: clamp(54px, 6.5vw, 96px) clamp(56px, 6vw, 84px);
+  flex: 1;
+  display: flex;
+  align-items: center;
+  padding-block: clamp(48px, 6dvh, 92px);
 }
 
 .hj-official .off-hero-grid {

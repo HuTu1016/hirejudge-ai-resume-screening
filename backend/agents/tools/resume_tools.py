@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field
 
 from agents.copilot_tools import tool_get_candidate_evidence
 from agents.runtime.context import RunContext
+from agents.runtime.guards import normalize_candidate_code
 from agents.runtime.registry import ALL_ROLES, Risk, ToolResult, register_tool
 from db.pool import get_db_pool
 from pipeline.parser import count_effective_chars
@@ -50,29 +51,30 @@ async def _resolve_resume_row(
                 return row
         except ValueError:
             pass
-    if candidate_code and job_id:
+    norm_code = normalize_candidate_code(candidate_code)
+    if norm_code and job_id:
         try:
             jid = UUID(job_id.strip())
             row = await conn.fetchrow(
                 "SELECT * FROM resumes WHERE job_id = $1 AND UPPER(candidate_code) = $2 AND is_archived = FALSE",
                 jid,
-                candidate_code.strip().upper(),
+                norm_code,
             )
             if row:
                 return row
         except ValueError:
             pass
-    if candidate_code:
+    if norm_code:
         return await conn.fetchrow(
             "SELECT * FROM resumes WHERE UPPER(candidate_code) = $1 AND is_archived = FALSE ORDER BY updated_at DESC LIMIT 1",
-            candidate_code.strip().upper(),
+            norm_code,
         )
     return None
 
 
 class GetParseReportArgs(BaseModel):
     job_id: str | None = Field(default=None, description="岗位 UUID（不传默认当前岗位）")
-    candidate_code: str | None = Field(default=None, description="可选，指定匿名代号如 CAND-001")
+    candidate_code: str | None = Field(default=None, description="可选，指定候选人匿名编号（如 候选人 001 或 CAND-001）")
 
 
 @register_tool(
@@ -140,7 +142,7 @@ async def tool_get_parse_report(args: GetParseReportArgs, ctx: RunContext) -> To
 
 
 class GetSanitizedSectionsArgs(BaseModel):
-    candidate_code: str | None = Field(default=None, description="候选人代号如 CAND-001（不传取当前打开的候选人）")
+    candidate_code: str | None = Field(default=None, description="候选人匿名编号，如 候选人 001 或 CAND-001（不传取当前打开的候选人）")
     job_id: str | None = Field(default=None, description="岗位 UUID")
 
 
@@ -167,7 +169,7 @@ async def tool_get_sanitized_sections(args: GetSanitizedSectionsArgs, ctx: RunCo
         return ToolResult(
             ok=False,
             summary="未定位到目标候选人脱敏简历",
-            hint="请传入有效的 candidate_code（如 CAND-001）。",
+            hint="请传入有效的候选人编号（如 候选人 001）。",
         )
 
     inj_hit, _ = detect_prompt_injection(row["sanitized_full_text"] or "")
@@ -204,7 +206,7 @@ async def tool_get_sanitized_sections(args: GetSanitizedSectionsArgs, ctx: RunCo
 
 class SearchEvidenceArgs(BaseModel):
     query: str = Field(..., min_length=1, description="要核实的技能、项目关键词或具体问题")
-    candidate_code: str | None = Field(default=None, description="候选人代号如 CAND-001")
+    candidate_code: str | None = Field(default=None, description="候选人匿名编号，如 候选人 001 或 CAND-001")
     job_id: str | None = Field(default=None, description="岗位 UUID")
 
 
@@ -239,7 +241,7 @@ async def tool_resume_search_evidence(args: SearchEvidenceArgs, ctx: RunContext)
 
 
 class AuditTimelineArgs(BaseModel):
-    candidate_code: str | None = Field(default=None, description="候选人代号如 CAND-001")
+    candidate_code: str | None = Field(default=None, description="候选人匿名编号，如 候选人 001 或 CAND-001")
     job_id: str | None = Field(default=None, description="岗位 UUID")
 
 

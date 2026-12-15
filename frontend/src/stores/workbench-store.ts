@@ -2,7 +2,7 @@ import { create } from 'zustand'
 import type { QueryClient } from '@tanstack/react-query'
 import { getMemoryAdminToken, setMemoryAdminToken } from '@/api/auth-token'
 import { logoutHrAdmin } from '@/api/hirejudge'
-import type { ExecutionMode, RecommendationTier, RoleMode } from '@/types/hirejudge'
+import type { ExecutionMode, JobProfile, RecommendationTier, RoleMode } from '@/types/hirejudge'
 
 export type WorkspaceView =
   | 'agent'
@@ -92,6 +92,7 @@ export interface WorkbenchState {
   islandOpen: boolean
   safetyDialogOpen: boolean
   jobCreateDialogOpen: boolean
+  editingJob: JobProfile | null
   evalLabDialogOpen: boolean
   emailOutboxDialogOpen: boolean
   talentPoolDialogOpen: boolean
@@ -127,6 +128,7 @@ export interface WorkbenchState {
   toggleIsland: (force?: boolean) => void
   setSafetyDialogOpen: (open: boolean) => void
   setJobCreateDialogOpen: (open: boolean) => void
+  openJobEditDialog: (job: JobProfile) => void
   setEvalLabDialogOpen: (open: boolean) => void
   setEmailOutboxDialogOpen: (open: boolean) => void
   setTalentPoolDialogOpen: (open: boolean) => void
@@ -176,6 +178,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   islandOpen: false,
   safetyDialogOpen: false,
   jobCreateDialogOpen: false,
+  editingJob: null,
   evalLabDialogOpen: false,
   emailOutboxDialogOpen: false,
   talentPoolDialogOpen: false,
@@ -298,7 +301,9 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       safetyDialogOpen: false,
       ...(open ? { activeWorkspaceView: 'governance', governanceTab: 'sandbox', activeCandidateId: null } : {}),
     }),
-  setJobCreateDialogOpen: (jobCreateDialogOpen) => set({ jobCreateDialogOpen }),
+  setJobCreateDialogOpen: (open) =>
+    set(open ? { jobCreateDialogOpen: true, editingJob: null } : { jobCreateDialogOpen: false, editingJob: null }),
+  openJobEditDialog: (job) => set({ jobCreateDialogOpen: true, editingJob: job }),
   setEvalLabDialogOpen: (open) =>
     set({
       evalLabDialogOpen: false,
@@ -428,6 +433,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       overrideDirty: false,
       safetyDialogOpen: false,
       jobCreateDialogOpen: false,
+      editingJob: null,
       evalLabDialogOpen: false,
       emailOutboxDialogOpen: false,
       talentPoolDialogOpen: false,

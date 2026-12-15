@@ -7,6 +7,7 @@ import {
   fetchJobs,
   recalculateJobWeights,
   setExecutionMode,
+  updateJobStatus,
   uploadResumeBatch,
 } from '@/api/hirejudge'
 import { useWorkbenchStore, type WorkspaceView } from '@/stores/workbench-store'
@@ -37,7 +38,7 @@ import {
   Users,
 } from 'lucide-react'
 import { useWorkbenchHotkeys } from '@/hooks/use-workbench-hotkeys'
-import type { DimensionWeights, RecommendationTier } from '@/types/hirejudge'
+import type { DimensionWeights, JobProfile, RecommendationTier } from '@/types/hirejudge'
 import { JdWeightSidebar } from '@/components/workbench/JdWeightSidebar'
 import { CandidateWorkspace } from '@/components/workbench/CandidateWorkspace'
 import { QueueIsland } from '@/components/workbench/QueueIsland'
@@ -53,6 +54,7 @@ import { AdminLoginPopoverBody } from '@/components/workbench/AdminLoginPopoverB
 import { BatchEmailDialog, type BatchEmailMode } from '@/components/workbench/BatchEmailDialog'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { precheckResumeBatch, type PrecheckResult } from '@/utils/file-precheck'
 import '@/styles/workspace.css'
 
@@ -123,6 +125,7 @@ export default function App() {
     setActiveWorkspaceView,
     setOfferCenterTab,
     setJobCreateDialogOpen,
+    openJobEditDialog,
     setExecutionModeState,
     switchToBlindMode,
   } = useWorkbenchStore()
@@ -144,7 +147,14 @@ export default function App() {
   const [deleteThreadRequest, setDeleteThreadRequest] = React.useState<{ id: string; seq: number } | null>(null)
   const [pinThreadRequest, setPinThreadRequest] = React.useState<{ id: string; pinned: boolean; seq: number } | null>(null)
   const [renameThreadRequest, setRenameThreadRequest] = React.useState<{ id: string; title: string; seq: number } | null>(null)
-  const [jdMenuOpen, setJdMenuOpen] = React.useState(false)
+  const [topJobMenuOpen, setTopJobMenuOpen] = React.useState(false)
+  const [topJobQuery, setTopJobQuery] = React.useState('')
+  const [jobManageOpen, setJobManageOpen] = React.useState(false)
+  const [jobManageQuery, setJobManageQuery] = React.useState('')
+  const [archivingJobId, setArchivingJobId] = React.useState<string | null>(null)
+  const [moreMenuOpen, setMoreMenuOpen] = React.useState(false)
+  const [moreTipOpen, setMoreTipOpen] = React.useState(false)
+  const [uploadJobPickerOpen, setUploadJobPickerOpen] = React.useState(false)
   const [threadMenuOpenId, setThreadMenuOpenId] = React.useState<string | null>(null)
   const [renamingSidebarId, setRenamingSidebarId] = React.useState<string | null>(null)
   const [sidebarRenameDraft, setSidebarRenameDraft] = React.useState('')
@@ -361,7 +371,7 @@ export default function App() {
       setNowSec(cur)
       if (turboExpiresAt && cur >= turboExpiresAt) {
         setExecutionModeState('review', null)
-        showToast('Turbo 模式已满 30 分钟，自动回落至审批模式')
+        showToast('自动执行模式已满 30 分钟，已自动切回审批模式')
       }
     }, 10_000)
     return () => window.clearInterval(timer)
@@ -374,7 +384,7 @@ export default function App() {
       const snap = await setExecutionMode(nextMode, selectedJobId, { roleMode: role, viewEpoch })
       setNowSec(Math.floor(Date.now() / 1000))
       setExecutionModeState(snap.mode, snap.expiresAt)
-      showToast(snap.mode === 'turbo' ? '已切换为自动执行（Turbo · 30 分钟有效）' : '已切回「帮我批准」审批模式')
+      showToast(snap.mode === 'turbo' ? '已切换为自动执行模式（30 分钟有效）' : '已切回「帮我批准」审批模式')
     } catch (err) {
       showToast(err instanceof Error ? err.message : '切换执行模式失败')
     } finally {
@@ -441,18 +451,40 @@ export default function App() {
     }
   }
 
-  function handleSelectSidebarJob(jobId: string) {
-    if (overrideDirty) {
-      showToast('请先保存或放弃当前校准草稿。')
-      return
+  function openCreateJobFlow() {
+    if (hr) {
+      setJobCreateDialogOpen(true)
+    } else {
+      setAuthOpen(true)
+      showToast('请先登录 HR 管理员视角以新建岗位')
     }
-    if (activeJobId !== jobId) setActiveJobId(jobId)
-    if (activeWorkspaceView === 'agent' || activeWorkspaceView === 'screening' || activeWorkspaceView === 'pipeline') {
-      setNavOpen(false)
-      return
+  }
+
+  function openEditJobFlow(job: JobProfile) {
+    if (hr) {
+      openJobEditDialog(job)
+    } else {
+      setAuthOpen(true)
+      showToast('请先登录 HR 管理员视角以编辑岗位')
     }
-    setActiveWorkspaceView('screening')
-    setNavOpen(false)
+  }
+
+  async function handleArchiveJob(jobId: string, title: string) {
+    if (!hr || archivingJobId) return
+    setArchivingJobId(jobId)
+    try {
+      await updateJobStatus(jobId, 'archived', { roleMode: role, viewEpoch })
+      showToast(`已归档岗位「${title}」`)
+      await queryClient.invalidateQueries({ queryKey: ['jobs'] })
+      if (activeJobId === jobId) {
+        const nextJob = jobs.find((j) => j.id !== jobId) ?? null
+        setActiveJobId(nextJob?.id ?? null)
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '归档岗位失败')
+    } finally {
+      setArchivingJobId(null)
+    }
   }
 
   /** 校验批量文件并展示目标岗位，确认前保持文件本地。 */
@@ -515,15 +547,31 @@ export default function App() {
     }
   }
 
-  const menu = [
+  const primaryMenu = [
     { view: 'agent', title: '招聘智能体', icon: MessageSquare },
     { view: 'screening', title: '岗位与候选人', icon: FileText },
     { view: 'pipeline', title: '招聘进度', icon: Columns2 },
-    { view: 'talent_pool', title: '人才库', icon: Archive },
     { view: 'offers', title: 'Offer 与发件箱', icon: Inbox },
     { view: 'knowledge', title: '知识库与记忆', icon: BookOpen },
-    { view: 'governance', title: '安全与评测', icon: Shield },
   ] as const
+
+  const moreMenu = [
+    {
+      view: 'talent_pool',
+      title: '人才库',
+      desc: '候选人沉淀与跨岗向量复捞',
+      icon: Archive,
+    },
+    {
+      view: 'governance',
+      title: '安全与评测',
+      desc: '隐私脱敏规则与门控评测',
+      icon: Shield,
+    },
+  ] as const
+
+  const menu = [...primaryMenu, ...moreMenu]
+  const isMoreActive = moreMenu.some((item) => item.view === activeWorkspaceView)
 
   const sectionName =
     activeWorkspaceView === 'queue'
@@ -542,8 +590,22 @@ export default function App() {
   const isAgentHome = activeWorkspaceView === 'agent' && !activeThreadObj
 
   const kw = sidebarKeyword.trim().toLowerCase()
-  const filteredJobs = kw
-    ? jobs.filter((job) => job.title.toLowerCase().includes(kw))
+  const topJobKw = topJobQuery.trim().toLowerCase()
+  const filteredTopJobs = topJobKw
+    ? jobs.filter(
+        (job) =>
+          job.title.toLowerCase().includes(topJobKw) ||
+          job.capabilities.some((c) => c.toLowerCase().includes(topJobKw))
+      )
+    : jobs
+  const manageJobKw = jobManageQuery.trim().toLowerCase()
+  const filteredManageJobs = manageJobKw
+    ? jobs.filter(
+        (job) =>
+          job.title.toLowerCase().includes(manageJobKw) ||
+          job.capabilities.some((c) => c.toLowerCase().includes(manageJobKw)) ||
+          job.hardGatesSummary.toLowerCase().includes(manageJobKw)
+      )
     : jobs
   const recentThreads = (
     kw
@@ -599,7 +661,7 @@ export default function App() {
         </button>
 
         <nav className="icon-rail-nav" aria-label="工作区模块">
-          {menu.map(({ view, title, icon: Icon }) => (
+          {primaryMenu.map(({ view, title, icon: Icon }) => (
             <button
               key={view}
               type="button"
@@ -635,20 +697,168 @@ export default function App() {
         </nav>
 
         <div className="icon-rail-foot">
-          <button
-            type="button"
-            className="icon-rail-avatar-btn"
-            title={hr ? '当前视角：HR 管理员（点击切换）' : '当前视角：面试官盲筛（点击切换）'}
-            aria-label="切换角色视角"
-            onClick={() => setAuthOpen(true)}
+          <Popover
+            open={moreMenuOpen}
+            onOpenChange={(open) => {
+              setMoreMenuOpen(open)
+              if (open) setMoreTipOpen(false)
+            }}
           >
-            <span className={hr ? 'icon-rail-avatar is-admin' : 'icon-rail-avatar'} aria-hidden>
-              {hr ? 'HR' : '盲'}
-            </span>
-            {iconRailExpanded && (
-              <span className="icon-rail-label">{hr ? 'HR 管理员' : '面试官盲筛'}</span>
-            )}
-          </button>
+            <Tooltip
+              open={!iconRailExpanded && !moreMenuOpen && moreTipOpen}
+              onOpenChange={setMoreTipOpen}
+            >
+              <TooltipTrigger asChild>
+                <PopoverTrigger asChild>
+                  <button
+                    type="button"
+                    className={
+                      moreMenuOpen || isMoreActive
+                        ? 'icon-rail-btn is-more-active'
+                        : 'icon-rail-btn'
+                    }
+                    aria-label="更多"
+                    aria-haspopup="menu"
+                    aria-expanded={moreMenuOpen}
+                    aria-current={isMoreActive ? 'page' : undefined}
+                  >
+                    <MoreHorizontal size={17} strokeWidth={1.75} className="shrink-0" aria-hidden />
+                    {iconRailExpanded && <span className="icon-rail-label">更多</span>}
+                  </button>
+                </PopoverTrigger>
+              </TooltipTrigger>
+              <TooltipContent
+                side="right"
+                sideOffset={8}
+                className="rounded-full border-0 bg-[#18181b] px-2.5 py-1 text-[11.5px] font-medium text-white shadow-[0_4px_12px_rgba(0,0,0,0.16)]"
+              >
+                更多
+              </TooltipContent>
+            </Tooltip>
+            <PopoverContent
+              side="right"
+              align="end"
+              sideOffset={10}
+              className="hj-floating-menu w-[244px] rounded-2xl border border-[#e4e5e9] bg-white p-1.5 shadow-[0_12px_36px_-8px_rgba(15,23,42,0.14),0_2px_6px_rgba(15,23,42,0.05)]"
+            >
+              <div className="px-2.5 pb-1 pt-1 text-[11px] font-medium text-[#71717a]">
+                更多功能
+              </div>
+              <div
+                role="menu"
+                aria-label="更多功能"
+                className="space-y-0.5"
+                onKeyDown={(e) => {
+                  const items = Array.from(
+                    e.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')
+                  )
+                  const idx = items.indexOf(document.activeElement as HTMLButtonElement)
+                  if (!items.length) return
+                  if (e.key === 'ArrowDown') {
+                    e.preventDefault()
+                    items[(idx + 1) % items.length]?.focus()
+                  } else if (e.key === 'ArrowUp') {
+                    e.preventDefault()
+                    items[(idx - 1 + items.length) % items.length]?.focus()
+                  } else if (e.key === 'Home') {
+                    e.preventDefault()
+                    items[0]?.focus()
+                  } else if (e.key === 'End') {
+                    e.preventDefault()
+                    items[items.length - 1]?.focus()
+                  }
+                }}
+              >
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setMoreMenuOpen(false)
+                    setJobManageOpen(true)
+                  }}
+                  className="flex w-full items-start gap-2.5 rounded-xl px-2.5 py-2 text-left transition-colors hover:bg-[#f4f4f5]"
+                >
+                  <span
+                    className="mt-0.5 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-[#eceef1] bg-[#fafafa] text-[#52525b]"
+                    aria-hidden
+                  >
+                    <JdIcon className="h-[15px] w-[15px]" />
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="flex items-center justify-between gap-2 text-[13px] font-medium leading-tight text-[#18181b]">
+                      <span>岗位与 JD 管理</span>
+                      <span className="rounded-full bg-[#f4f4f5] px-1.5 py-0.5 font-mono text-[10.5px] font-medium text-[#52525b]">
+                        {jobs.length}
+                      </span>
+                    </span>
+                    <span className="mt-0.5 block text-[11.5px] leading-snug text-[#71717a]">
+                      查看全部岗位、切换、新建、编辑或归档
+                    </span>
+                  </span>
+                </button>
+                {moreMenu.map(({ view, title, desc, icon: Icon }) => {
+                  const activeItem = activeWorkspaceView === view
+                  return (
+                    <button
+                      key={view}
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setMoreMenuOpen(false)
+                        navigate(view)
+                      }}
+                      className={`flex w-full items-start gap-2.5 rounded-xl px-2.5 py-2 text-left transition-colors ${
+                        activeItem ? 'bg-[#f4f4f5]' : 'hover:bg-[#f4f4f5]'
+                      }`}
+                    >
+                      <span
+                        className={`mt-0.5 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border ${
+                          activeItem
+                            ? 'border-[#d4d4d8] bg-white text-[#18181b]'
+                            : 'border-[#eceef1] bg-[#fafafa] text-[#52525b]'
+                        }`}
+                        aria-hidden
+                      >
+                        <Icon size={15} strokeWidth={1.75} />
+                      </span>
+                      <span className="min-w-0 flex-1">
+                        <span className="block text-[13px] font-medium leading-tight text-[#18181b]">
+                          {title}
+                        </span>
+                        <span className="mt-0.5 block text-[11.5px] leading-snug text-[#71717a]">
+                          {desc}
+                        </span>
+                      </span>
+                      {activeItem && (
+                        <Check size={14} className="mt-1 shrink-0 text-[#18181b]" aria-hidden />
+                      )}
+                    </button>
+                  )
+                })}
+                <hr aria-hidden="true" className="my-1 border-[#f0f1f3]" />
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setMoreMenuOpen(false)
+                    setAuthOpen(true)
+                  }}
+                  className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-left transition-colors hover:bg-[#f4f4f5]"
+                >
+                  <span
+                    className={`h-2 w-2 shrink-0 rounded-full ${
+                      hr ? 'bg-[#1d4ed8]' : 'bg-[#15803d]'
+                    }`}
+                    aria-hidden
+                  />
+                  <span className="min-w-0 flex-1 truncate text-[12px] text-[#52525b]">
+                    {hr ? 'HR 管理员视角' : '面试官盲筛视角'}
+                  </span>
+                  <span className="shrink-0 text-[11px] font-medium text-[#71717a]">切换</span>
+                </button>
+              </div>
+            </PopoverContent>
+          </Popover>
         </div>
       </aside>
 
@@ -782,139 +992,19 @@ export default function App() {
             </button>
           </nav>
 
-          {/* 招聘岗位JD（图4：JD图标 + 下拉框展示全部 JD，不再默认平铺占满侧边栏） */}
-          <div className="rail-group">
-            <div className="rail-group-head">
-              <span className="rail-label">招聘岗位JD</span>
-              <button
-                type="button"
-                className="icon-btn"
-                title={hr ? '新建岗位 JD' : '新建岗位 JD（需 HR 登录）'}
-                aria-label="新建岗位"
-                onClick={() => {
-                  if (hr) setJobCreateDialogOpen(true)
-                  else {
-                    setAuthOpen(true)
-                    showToast('请先登录 HR 管理员视角以新建岗位')
-                  }
-                }}
-              >
-                <Plus size={14} aria-hidden />
-              </button>
-            </div>
-            {jobs.length > 0 ? (
-              <div className="jd-selector-row">
-                <Popover open={jdMenuOpen} onOpenChange={setJdMenuOpen}>
-                  <PopoverTrigger asChild>
-                    <button
-                      type="button"
-                      className="jd-dropdown-trigger"
-                      aria-label="切换招聘岗位JD"
-                      title={activeJob?.title ?? '选择招聘岗位 JD'}
-                    >
-                      <JdIcon className="icon jd-icon" />
-                      <span className="label">{activeJob?.title ?? '选择招聘岗位 JD'}</span>
-                      <span className="jd-count-pill">{filteredJobs.length}</span>
-                      <ChevronDown size={13} className="jd-chevron" aria-hidden />
-                    </button>
-                  </PopoverTrigger>
-                  <PopoverContent
-                    side="bottom"
-                    align="start"
-                    sideOffset={6}
-                    className="w-[262px] rounded-xl border border-[#e4e5e9] bg-white p-1.5 shadow-xl"
-                  >
-                    <div className="flex items-center justify-between px-2 py-1 text-[11px] font-medium text-[#71717a]">
-                      <span>全部招聘岗位 JD（{filteredJobs.length}）</span>
-                    </div>
-                    <div className="max-h-[260px] space-y-0.5 overflow-y-auto">
-                      {filteredJobs.length ? (
-                        filteredJobs.map((job) => {
-                          const isCurrent = activeJob?.id === job.id
-                          return (
-                            <div
-                              key={job.id}
-                              className={`group flex items-center gap-1 rounded-lg transition-colors ${
-                                isCurrent ? 'bg-[#f4f4f5]' : 'hover:bg-[#f4f4f5]'
-                              }`}
-                            >
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  handleSelectSidebarJob(job.id)
-                                  setJdMenuOpen(false)
-                                }}
-                                className="flex min-w-0 flex-1 items-center gap-2 px-2 py-1.5 text-left text-[12.5px] text-[#18181b]"
-                              >
-                                <JdIcon className="h-4 w-4 shrink-0 text-[#52525b]" />
-                                <span className={`truncate ${isCurrent ? 'font-semibold' : 'font-normal'}`}>
-                                  {job.title}
-                                </span>
-                                {isCurrent && (
-                                  <Check size={13} className="ml-auto shrink-0 text-[#18181b]" aria-hidden />
-                                )}
-                              </button>
-                              <button
-                                type="button"
-                                title={`查看 ${job.title} 候选人列表`}
-                                aria-label={`查看 ${job.title} 候选人列表`}
-                                onClick={(e) => {
-                                  e.stopPropagation()
-                                  setJdMenuOpen(false)
-                                  navigate('screening', job.id)
-                                }}
-                                className="mr-1 inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[#71717a] hover:bg-[#e4e4e7] hover:text-[#18181b]"
-                              >
-                                <ArrowUpRight size={13} aria-hidden />
-                              </button>
-                            </div>
-                          )
-                        })
-                      ) : (
-                        <div className="px-2 py-3 text-center text-[12px] text-[#71717a]">
-                          无匹配岗位 JD
-                        </div>
-                      )}
-                    </div>
-                    <div className="mt-1 border-t border-[#f0f1f3] pt-1">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setJdMenuOpen(false)
-                          if (hr) setJobCreateDialogOpen(true)
-                          else {
-                            setAuthOpen(true)
-                            showToast('请先登录 HR 管理员视角以新建岗位')
-                          }
-                        }}
-                        className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[12px] font-medium text-[#3f3f46] hover:bg-[#f4f4f5] hover:text-[#18181b]"
-                      >
-                        <Plus size={13} aria-hidden />
-                        <span>新建岗位 JD</span>
-                      </button>
-                    </div>
-                  </PopoverContent>
-                </Popover>
-              </div>
-            ) : (
-              <p className="rail-empty">
-                {jobsQuery.isLoading ? (
-                  '正在加载…'
-                ) : jobsQuery.isError ? (
-                  <button type="button" className="link" onClick={() => void jobsQuery.refetch()}>
-                    岗位加载失败 · 重试
-                  </button>
-                ) : (
-                  '暂无岗位'
-                )}
-              </p>
-            )}
-          </div>
-
           {/* 最近会话（每条右侧三点下拉菜单：重命名 / 置顶 / 删除，持久化于 PostgreSQL） */}
           <div className="rail-group">
             <div className="rail-group-head">
               <span className="rail-label">最近</span>
+              <button
+                type="button"
+                className="icon-btn"
+                title="新建会话"
+                aria-label="新建会话"
+                onClick={handleStartNewChat}
+              >
+                <Plus size={14} aria-hidden />
+              </button>
             </div>
             {recentThreads.length ? (
               recentThreads.map((thread) => {
@@ -1157,15 +1247,156 @@ export default function App() {
             ) : !isAgentHome ? (
               <div className="top-title-wrap">
                 <span className="top-title">{sectionName}</span>
-                {activeJob &&
-                  (activeWorkspaceView === 'screening' || activeWorkspaceView === 'pipeline') && (
-                    <>
-                      <span className="top-subtitle" aria-hidden>
-                        /
-                      </span>
-                      <span className="top-subtitle">{activeJob.title}</span>
-                    </>
-                  )}
+                {(activeWorkspaceView === 'screening' || activeWorkspaceView === 'pipeline') && (
+                  <>
+                    <span className="top-subtitle" aria-hidden>
+                      /
+                    </span>
+                    <Popover
+                      open={topJobMenuOpen}
+                      onOpenChange={(open) => {
+                        setTopJobMenuOpen(open)
+                        if (!open) setTopJobQuery('')
+                      }}
+                    >
+                      <PopoverTrigger asChild>
+                        <button
+                          type="button"
+                          className={`top-job-switcher${topJobMenuOpen ? ' is-open' : ''}`}
+                          aria-label="查看、切换或新建招聘岗位"
+                          aria-haspopup="listbox"
+                          aria-expanded={topJobMenuOpen}
+                        >
+                          <JdIcon className="h-[14px] w-[14px] shrink-0 text-[#52525b]" />
+                          <span className="top-job-switcher-label">
+                            {activeJob ? activeJob.title : '暂无岗位 · 新建'}
+                          </span>
+                          <span className="top-job-switcher-count">{jobs.length}</span>
+                          <ChevronDown size={13} className="top-job-switcher-chevron shrink-0" aria-hidden />
+                        </button>
+                      </PopoverTrigger>
+                      <PopoverContent
+                        side="bottom"
+                        align="start"
+                        sideOffset={6}
+                        className="hj-floating-menu w-[308px] rounded-2xl border border-[#e4e5e9] bg-white p-2 shadow-[0_12px_36px_-8px_rgba(15,23,42,0.14),0_2px_6px_rgba(15,23,42,0.05)]"
+                      >
+                        <div className="flex items-center justify-between px-2 pb-1.5 pt-0.5 text-[11.5px] font-medium text-[#71717a]">
+                          <span>全部招聘岗位 JD（{jobs.length}）</span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setTopJobMenuOpen(false)
+                              setJobManageOpen(true)
+                            }}
+                            className="text-[11px] font-medium text-[#52525b] hover:text-[#18181b] hover:underline"
+                          >
+                            岗位管理
+                          </button>
+                        </div>
+                        {jobs.length > 3 && (
+                          <div className="mb-1.5 flex items-center gap-1.5 rounded-lg border border-[#e4e5e9] bg-[#f8f9fa] px-2.5 py-1.5 transition-colors focus-within:border-[#a1a1aa] focus-within:bg-white focus-within:ring-2 focus-within:ring-[#18181b]/[0.07]">
+                            <Search size={13} className="shrink-0 text-[#71717a]" aria-hidden />
+                            <input
+                              type="text"
+                              value={topJobQuery}
+                              onChange={(e) => setTopJobQuery(e.target.value)}
+                              placeholder="搜索岗位名称或技能…"
+                              aria-label="搜索岗位名称或技能"
+                              className="hj-bare-input w-full border-0 bg-transparent text-[12px] text-[#18181b] outline-none placeholder:text-[#71717a]"
+                            />
+                          </div>
+                        )}
+                        <div
+                          role="listbox"
+                          aria-label="招聘岗位列表"
+                          className="hj-floating-scroll max-h-[260px] space-y-0.5 overflow-y-auto"
+                        >
+                          {filteredTopJobs.length ? (
+                            filteredTopJobs.map((job) => {
+                              const isCurrent = activeJob?.id === job.id
+                              return (
+                                <div
+                                  key={job.id}
+                                  className={`group flex items-start gap-1 rounded-xl px-1.5 py-1 transition-colors ${
+                                    isCurrent ? 'bg-[#f4f4f5]' : 'hover:bg-[#f4f4f5]'
+                                  }`}
+                                >
+                                  <button
+                                    type="button"
+                                    role="option"
+                                    aria-selected={isCurrent}
+                                    onClick={() => {
+                                      setTopJobMenuOpen(false)
+                                      navigate(activeWorkspaceView, job.id)
+                                    }}
+                                    className="flex min-w-0 flex-1 items-start gap-2.5 px-1 py-1 text-left"
+                                  >
+                                    <span
+                                      className={`mt-0.5 inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md border ${
+                                        isCurrent
+                                          ? 'border-[#d4d4d8] bg-white text-[#18181b]'
+                                          : 'border-[#eceef1] bg-[#fafafa] text-[#52525b]'
+                                      }`}
+                                      aria-hidden
+                                    >
+                                      <JdIcon className="h-[13px] w-[13px]" />
+                                    </span>
+                                    <span className="min-w-0 flex-1">
+                                      <span
+                                        className={`block truncate text-[12.5px] leading-tight text-[#18181b] ${
+                                          isCurrent ? 'font-semibold' : 'font-medium'
+                                        }`}
+                                      >
+                                        {job.title}
+                                      </span>
+                                      <span className="mt-0.5 block truncate text-[11px] text-[#71717a]">
+                                        {job.capabilities.slice(0, 3).join(' · ') || job.hardGatesSummary || '点击查看该岗位候选人'}
+                                      </span>
+                                    </span>
+                                    {isCurrent && (
+                                      <Check size={14} className="mt-0.5 shrink-0 text-[#18181b]" aria-hidden />
+                                    )}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    title={`编辑岗位：${job.title}`}
+                                    aria-label={`编辑岗位 ${job.title}`}
+                                    onClick={(e) => {
+                                      e.stopPropagation()
+                                      setTopJobMenuOpen(false)
+                                      openEditJobFlow(job)
+                                    }}
+                                    className="mt-1 inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[#71717a] opacity-70 transition-colors hover:bg-white hover:text-[#18181b] hover:opacity-100"
+                                  >
+                                    <Pencil size={12} aria-hidden />
+                                  </button>
+                                </div>
+                              )
+                            })
+                          ) : (
+                            <div className="px-2 py-4 text-center text-[12px] text-[#71717a]">
+                              {jobs.length === 0 ? '暂无在招岗位，点击下方立即新建' : '未找到匹配的岗位'}
+                            </div>
+                          )}
+                        </div>
+                        <div className="mt-1.5 border-t border-[#f0f1f3] pt-1.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setTopJobMenuOpen(false)
+                              openCreateJobFlow()
+                            }}
+                            className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left text-[12.5px] font-medium text-[#18181b] transition-colors hover:bg-[#f4f4f5]"
+                          >
+                            <Plus size={14} aria-hidden />
+                            <span>新建岗位 JD</span>
+                          </button>
+                        </div>
+                      </PopoverContent>
+                    </Popover>
+                  </>
+                )}
               </div>
             ) : null}
           </div>
@@ -1241,6 +1472,9 @@ export default function App() {
                     }}
                     onUpload={() => fileInputRef.current?.click()}
                     onRules={() => setRulesOpen(true)}
+                    onEditJob={() => {
+                      if (activeJob) openEditJobFlow(activeJob)
+                    }}
                     onEmail={(mode, people) => {
                       if (selectedJobId) {
                         setMail({
@@ -1395,21 +1629,76 @@ export default function App() {
                 void submitUpload()
               }}
             >
-              <label className="grid gap-1 text-sm">
-                目标岗位
-                <select
-                  className="apple-input p-2"
-                  value={upload.jobId}
-                  disabled={uploading}
-                  onChange={(event) => setUpload({ ...upload, jobId: event.target.value })}
-                >
-                  {jobs.map((job) => (
-                    <option key={job.id} value={job.id}>
-                      {job.title}
-                    </option>
-                  ))}
-                </select>
-              </label>
+              <div className="grid gap-1.5 text-sm">
+                <span className="text-[12.5px] font-medium text-[#3f3f46]">目标岗位 JD</span>
+                <Popover open={uploadJobPickerOpen} onOpenChange={setUploadJobPickerOpen}>
+                  <PopoverTrigger asChild>
+                    <button
+                      type="button"
+                      disabled={uploading}
+                      aria-label="选择目标岗位 JD"
+                      aria-expanded={uploadJobPickerOpen}
+                      className="flex h-10 w-full items-center gap-2 rounded-xl border border-[#dcdde2] bg-white px-3 text-left text-[13px] font-medium text-[#18181b] transition-colors hover:border-[#c4c7cf] hover:bg-[#fafafa] disabled:opacity-50"
+                    >
+                      <JdIcon className="h-4 w-4 shrink-0 text-[#52525b]" />
+                      <span className="min-w-0 flex-1 truncate">
+                        {jobs.find((j) => j.id === upload.jobId)?.title ?? '选择目标岗位'}
+                      </span>
+                      <ChevronDown
+                        size={14}
+                        className={`shrink-0 text-[#71717a] transition-transform ${
+                          uploadJobPickerOpen ? 'rotate-180' : ''
+                        }`}
+                        aria-hidden
+                      />
+                    </button>
+                  </PopoverTrigger>
+                  <PopoverContent
+                    side="bottom"
+                    align="start"
+                    sideOffset={6}
+                    className="hj-floating-menu w-[var(--radix-popover-trigger-width)] rounded-2xl border border-[#e4e5e9] bg-white p-1.5 shadow-[0_12px_36px_-8px_rgba(15,23,42,0.14),0_2px_6px_rgba(15,23,42,0.05)]"
+                  >
+                    <div className="max-h-[220px] space-y-0.5 overflow-y-auto">
+                      {jobs.map((job) => {
+                        const isSel = job.id === upload.jobId
+                        return (
+                          <button
+                            key={job.id}
+                            type="button"
+                            onClick={() => {
+                              setUpload({ ...upload, jobId: job.id })
+                              setUploadJobPickerOpen(false)
+                            }}
+                            className={`flex w-full items-start gap-2.5 rounded-xl px-2.5 py-2 text-left transition-colors ${
+                              isSel ? 'bg-[#f4f4f5]' : 'hover:bg-[#f4f4f5]'
+                            }`}
+                          >
+                            <JdIcon className="mt-0.5 h-4 w-4 shrink-0 text-[#52525b]" />
+                            <span className="min-w-0 flex-1">
+                              <span
+                                className={`block truncate text-[13px] leading-tight text-[#18181b] ${
+                                  isSel ? 'font-semibold' : 'font-medium'
+                                }`}
+                              >
+                                {job.title}
+                              </span>
+                              {job.capabilities.length > 0 && (
+                                <span className="mt-0.5 block truncate text-[11px] text-[#71717a]">
+                                  {job.capabilities.slice(0, 3).join(' · ')}
+                                </span>
+                              )}
+                            </span>
+                            {isSel && (
+                              <Check size={14} className="mt-0.5 shrink-0 text-[#18181b]" aria-hidden />
+                            )}
+                          </button>
+                        )
+                      })}
+                    </div>
+                  </PopoverContent>
+                </Popover>
+              </div>
               <p role="status">
                 {upload.check
                   ? '已选 ' + upload.check.validFiles.length + ' 份有效简历。'
@@ -1537,6 +1826,158 @@ export default function App() {
         onRetryDetail={() => void detailQuery.refetch()}
         onOverrideSuccess={refreshFeedAndDetail}
       />
+
+      {/* 聚焦弹窗：岗位与 JD 管理（左下角「更多」入口与顶栏直达） */}
+      <Dialog
+        open={jobManageOpen}
+        onOpenChange={(open) => {
+          setJobManageOpen(open)
+          if (!open) setJobManageQuery('')
+        }}
+      >
+        <DialogContent className="max-w-[min(94vw,640px)]">
+          <DialogHeader>
+            <div className="flex items-center justify-between gap-3 pr-6">
+              <div>
+                <DialogTitle>岗位与 JD 管理</DialogTitle>
+                <DialogDescription className="mt-1">
+                  统一查看、切换、新建、编辑或归档在招岗位，修改保存后看板与智能体上下文自动同步。
+                </DialogDescription>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setJobManageOpen(false)
+                  openCreateJobFlow()
+                }}
+                className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-[#18181b] px-3 py-1.5 text-[12.5px] font-medium text-white hover:bg-[#27272a]"
+              >
+                <Plus size={14} aria-hidden />
+                <span>新建岗位 JD</span>
+              </button>
+            </div>
+          </DialogHeader>
+
+          <div className="space-y-3">
+            <div className="flex items-center gap-2 rounded-xl border border-[#e4e5e9] bg-[#f8f9fa] px-3 py-2 transition-colors focus-within:border-[#a1a1aa] focus-within:bg-white focus-within:ring-2 focus-within:ring-[#18181b]/[0.07]">
+              <Search size={14} className="shrink-0 text-[#71717a]" aria-hidden />
+              <input
+                type="text"
+                value={jobManageQuery}
+                onChange={(e) => setJobManageQuery(e.target.value)}
+                placeholder="按岗位名称、核心技能或硬门槛筛选…"
+                aria-label="按岗位名称、核心技能或硬门槛筛选"
+                className="hj-bare-input w-full border-0 bg-transparent text-[13px] text-[#18181b] outline-none placeholder:text-[#71717a]"
+              />
+              <span className="shrink-0 font-mono text-[11px] text-[#71717a]">
+                {filteredManageJobs.length} / {jobs.length}
+              </span>
+            </div>
+
+            <div className="hj-floating-scroll max-h-[54dvh] space-y-2 overflow-y-auto pr-0.5">
+              {filteredManageJobs.length ? (
+                filteredManageJobs.map((job) => {
+                  const isCurrent = activeJob?.id === job.id
+                  return (
+                    <div
+                      key={job.id}
+                      className={`rounded-xl border p-3 transition-colors ${
+                        isCurrent
+                          ? 'border-[#d4d4d8] bg-[#fafafa]'
+                          : 'border-[#eceef1] bg-white hover:border-[#d4d4d8]'
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex min-w-0 flex-wrap items-center gap-2">
+                          <JdIcon className="h-[15px] w-[15px] shrink-0 text-[#3f3f46]" />
+                          <span className="truncate text-[13.5px] font-semibold text-[#18181b]">
+                            {job.title}
+                          </span>
+                          {job.department && (
+                            <span className="shrink-0 rounded-md bg-[#f4f4f5] px-1.5 py-0.5 text-[10.5px] text-[#52525b]">
+                              {job.department}
+                            </span>
+                          )}
+                          {isCurrent && (
+                            <span className="shrink-0 rounded-full bg-[#18181b] px-2 py-0.5 text-[10.5px] font-medium text-white">
+                              当前选中
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setJobManageOpen(false)
+                              openEditJobFlow(job)
+                            }}
+                            className="inline-flex items-center gap-1 rounded-lg border border-[#e4e5e9] bg-white px-2.5 py-1.5 text-[12px] font-medium text-[#18181b] hover:bg-[#f4f4f5]"
+                          >
+                            <Pencil size={12} aria-hidden />
+                            <span>编辑</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setJobManageOpen(false)
+                              navigate('screening', job.id)
+                            }}
+                            className="inline-flex items-center gap-1 rounded-lg border border-[#e4e5e9] bg-white px-2.5 py-1.5 text-[12px] font-medium text-[#18181b] hover:bg-[#f4f4f5]"
+                          >
+                            <span>查看看板</span>
+                            <ArrowUpRight size={13} aria-hidden />
+                          </button>
+                          {hr && (
+                            <button
+                              type="button"
+                              disabled={archivingJobId === job.id}
+                              onClick={() => void handleArchiveJob(job.id, job.title)}
+                              className="inline-flex items-center gap-1 rounded-lg border border-[#eceef1] bg-white px-2 py-1.5 text-[12px] text-[#71717a] hover:border-[#fecaca] hover:bg-[#fef2f2] hover:text-[#b91c1c] disabled:opacity-50"
+                              title="归档此岗位"
+                            >
+                              <Archive size={13} aria-hidden />
+                              <span>{archivingJobId === job.id ? '处理中…' : '归档'}</span>
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      {job.capabilities.length > 0 && (
+                        <div className="mt-2.5 flex flex-wrap gap-1.5">
+                          {job.capabilities.slice(0, 8).map((cap) => (
+                            <span
+                              key={cap}
+                              className="rounded-md border border-[#e4e5e9] bg-white px-2 py-0.5 text-[11px] text-[#52525b]"
+                            >
+                              {cap}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                      <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-[#71717a] tabular-nums">
+                        <span>
+                          权重：技能 {Math.round(job.weights.skill)}% · 项目 {Math.round(job.weights.project)}% · 经验{' '}
+                          {Math.round(job.weights.experience)}% · 学历 {Math.round(job.weights.education)}%
+                        </span>
+                      </div>
+                      {job.hardGatesSummary && (
+                        <p className="mt-1 line-clamp-2 text-[11.5px] leading-relaxed text-[#71717a]">
+                          硬门槛：{job.hardGatesSummary}
+                        </p>
+                      )}
+                    </div>
+                  )
+                })
+              ) : (
+                <div className="rounded-xl border border-dashed border-[#e4e5e9] py-10 text-center text-[13px] text-[#71717a]">
+                  {jobs.length === 0 ? '当前暂无在招岗位，点击右上角「新建岗位 JD」开始创建。' : '未找到匹配的岗位。'}
+                </div>
+              )}
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
 
       {/* 聚焦弹窗：新建岗位与 JD 智能解析 */}
       <JobCreateDialog />
