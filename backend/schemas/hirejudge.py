@@ -102,9 +102,9 @@ class EmbeddingHealthStatus(CamelModel):
 
     model: str = Field(..., description="配置的语义向量模型名称", examples=["BAAI/bge-small-zh-v1.5"])
     dimensions: int = Field(..., description="输出语义向量维度（与 pgvector VECTOR(512) 严格对齐）", examples=[512])
-    engine: Literal["fastembed_onnx", "fastembed_onnx_ready", "hash_fallback"] = Field(
+    engine: Literal["fastembed_onnx", "fastembed_onnx_ready", "hash_fallback", "hash_low_memory_mode"] = Field(
         ...,
-        description="当前推理引擎：`fastembed_onnx`（已加载）、`fastembed_onnx_ready`（就绪待懒加载）、`hash_fallback`（哈希兜底降级）",
+        description="当前推理引擎：`fastembed_onnx`（已加载）、`fastembed_onnx_ready`（就绪待懒加载）、`hash_fallback`（哈希兜底降级）、`hash_low_memory_mode`（云端低内存哈希模式）",
         examples=["fastembed_onnx_ready"],
     )
     vector_degraded: bool = Field(
