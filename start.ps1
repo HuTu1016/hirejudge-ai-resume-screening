@@ -28,6 +28,17 @@ if (-not (Test-Path "$RootDir\backend\.env")) {
     Copy-Item "$RootDir\backend\.env.example" "$RootDir\backend\.env"
 }
 
+if (-not (Test-Path "$RootDir\frontend\node_modules")) {
+    Write-Host "=== 检测到首次拉取代码，正在安装前端依赖 (npm ci) ===" -ForegroundColor Cyan
+    Push-Location "$RootDir\frontend"
+    try {
+        npm ci --no-audit --no-fund
+        if ($LASTEXITCODE -ne 0) { throw "前端依赖安装失败，请检查 Node.js (建议 >= 20) 环境。" }
+    } finally {
+        Pop-Location
+    }
+}
+
 Write-Host "=== [3/4] 启动 FastAPI 后端服务 (http://127.0.0.1:8000) ===" -ForegroundColor Cyan
 Start-Process powershell -ArgumentList "-NoExit", "-Command", "Set-Location '$RootDir\backend'; uv run uvicorn main:app --host 127.0.0.1 --port 8000 --loop core.loops:selector_loop_factory"
 
