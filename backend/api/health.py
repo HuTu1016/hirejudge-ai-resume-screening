@@ -9,7 +9,7 @@ from agents.runtime.registry import REGISTRY
 import agents.supervisor  # noqa: F401 - 确保多智能体工具注册表已初始化
 from core.config import get_settings
 from core.openapi_docs import TAG_HEALTH, build_error_responses
-from core.security import RequestContext, require_hr_admin
+from core.security import RequestContext, require_sys_admin
 from db.cache import cache_client
 from db.pool import check_db_health
 from pipeline.embedder import get_embedding_status
@@ -77,7 +77,7 @@ async def health_check() -> dict[str, object]:
     responses=build_error_responses(401, 403),
 )
 async def reset_quota_cache(
-    _ctx: RequestContext = Depends(require_hr_admin),
+    _ctx: RequestContext = Depends(require_sys_admin),
 ) -> dict[str, object]:
     """在百炼/天翼控制台补充额度或更新 FREE_MODEL_POOL 后，一键清空内存与 Redis 中的已耗尽模型熔断记录。"""
     result = await reset_exhausted_free_models()

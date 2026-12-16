@@ -11,8 +11,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-import pymupdf as fitz
-
 from agents.graph import run_screening_graph
 from agents.matching_agent import evaluate_four_dimensions
 from agents.resume_agent import extract_resume_structure
@@ -53,7 +51,10 @@ def detect_low_density_pages(parse_res: ParsedDocument, min_page_chars: int) -> 
 
 
 def _ocr_selected_pdf_pages_sync(file_path: Path, target_pages: set[int]) -> dict[int, str]:
+    if get_settings().low_memory_mode:
+        return {}
     try:
+        import pymupdf as fitz
         from rapidocr_onnxruntime import RapidOCR  # type: ignore
     except ImportError:
         return {}

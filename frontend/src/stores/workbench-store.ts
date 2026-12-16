@@ -2,7 +2,7 @@ import { create } from 'zustand'
 import type { QueryClient } from '@tanstack/react-query'
 import { getMemoryAdminToken, setMemoryAdminToken } from '@/api/auth-token'
 import { logoutHrAdmin } from '@/api/hirejudge'
-import type { ExecutionMode, JobProfile, RecommendationTier, RoleMode } from '@/types/hirejudge'
+import type { AuthUser, ExecutionMode, JobProfile, RecommendationTier, RoleMode, SystemRole } from '@/types/hirejudge'
 
 export type WorkspaceView =
   | 'agent'
@@ -13,14 +13,16 @@ export type WorkspaceView =
   | 'offers'
   | 'knowledge'
   | 'governance'
+  | 'users'
 export type OfferCenterTab = 'offers' | 'outbox'
 export type GovernanceTab = 'sandbox' | 'lexicon' | 'audit' | 'eval'
 
 const SESSION_JOB_KEY = 'hirejudge:active_job_id'
 const SESSION_BATCHES_KEY = 'hirejudge:active_batch_ids'
 const SESSION_THREAD_KEY = 'hirejudge:active_thread_id'
+const SESSION_TOKEN_KEY = 'hirejudge:auth_token'
 const THEME_STORAGE_KEY = 'hirejudge_theme'
-const WHITELIST_KEYS = new Set([SESSION_JOB_KEY, SESSION_BATCHES_KEY, SESSION_THREAD_KEY])
+const WHITELIST_KEYS = new Set([SESSION_JOB_KEY, SESSION_BATCHES_KEY, SESSION_THREAD_KEY, SESSION_TOKEN_KEY])
 
 function readInitialDarkMode(): boolean {
   try {
@@ -69,6 +71,11 @@ function purgeNonWhitelistStorage() {
 }
 
 export interface WorkbenchState {
+  authInitialized: boolean
+  isAuthenticated: boolean
+  currentUser: AuthUser | null
+  systemRole: SystemRole | null
+  blindView: boolean
   role: RoleMode
   viewEpoch: number
   hasConfirmedAdminInSession: boolean
@@ -144,6 +151,10 @@ export interface WorkbenchState {
   showToast: (msg: string) => void
   registerObjectUrl: (url: string) => void
   setExecutionModeState: (mode: ExecutionMode, expiresAt: number | null) => void
+  setAuthenticatedSession: (token: string, user: AuthUser) => void
+  markAuthAnonymous: () => void
+  toggleBlindView: (queryClient: QueryClient) => void
+  logoutSession: (queryClient: QueryClient) => void
   confirmEnterAdmin: (accessToken: string, username: string) => void
   switchToBlindMode: (queryClient: QueryClient) => void
 }
@@ -155,6 +166,11 @@ let toastTimer: number | null = null
  * 严禁挂载 persist 中间件；角色/JWT/PII/草稿仅保留在纯内存，切回盲筛时执行 <200ms 四层销毁并吊销服务端 Token
  */
 export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
+  authInitialized: false,
+  isAuthenticated: false,
+  currentUser: null,
+  systemRole: null,
+  blindView: true,
   role: 'interviewer_blind',
   viewEpoch: 1,
   hasConfirmedAdminInSession: false,
@@ -370,55 +386,98 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   setExecutionModeState: (mode, expiresAt) =>
     set({ executionMode: mode, turboExpiresAt: mode === 'turbo' ? expiresAt : null }),
 
-  confirmEnterAdmin: (accessToken, username) => {
-    setMemoryAdminToken(accessToken)
-    try {
-      window.sessionStorage.removeItem(SESSION_THREAD_KEY)
-    } catch {
-      // 忽略
-    }
+  setAuthenticatedSession: (token, user) => {
+    setMemoryAdminToken(token)
+    const canManage = user.systemRole === 'admin' || user.systemRole === 'hr'
+    const blindView = canManage ? Boolean(user.blindView) : true
+    const effectiveRole: RoleMode = canManage && !blindView ? 'hr_admin' : 'interviewer_blind'
     set((s) => ({
-      role: 'hr_admin',
-      hasConfirmedAdminInSession: true,
-      adminUsername: username,
+      authInitialized: true,
+      isAuthenticated: true,
+      currentUser: { ...user, blindView },
+      systemRole: user.systemRole,
+      blindView,
+      role: effectiveRole,
+      hasConfirmedAdminInSession: canManage && !blindView,
+      adminUsername: user.username,
       executionMode: 'review',
       turboExpiresAt: null,
       viewEpoch: s.viewEpoch + 1,
     }))
-    get().showToast(`已通过 JWT 认证进入 HR 管理员视角（${username}）`)
   },
 
-  switchToBlindMode: (queryClient) => {
+  markAuthAnonymous: () => {
+    setMemoryAdminToken(null)
+    set({
+      authInitialized: true,
+      isAuthenticated: false,
+      currentUser: null,
+      systemRole: null,
+      blindView: true,
+      role: 'interviewer_blind',
+      hasConfirmedAdminInSession: false,
+      adminUsername: null,
+    })
+  },
+
+  toggleBlindView: (queryClient) => {
     const prev = get()
-    // 0. 立即清除纯内存 JWT 并异步通知服务端吊销黑名单（防注销后复用）
+    if (!prev.currentUser) return
+    if (prev.systemRole !== 'admin' && prev.systemRole !== 'hr') return
+    const nextBlind = !prev.blindView
+    const nextRole: RoleMode = nextBlind ? 'interviewer_blind' : 'hr_admin'
+    const nextEpoch = prev.viewEpoch + 1
+    if (nextBlind) {
+      prev.activeObjectUrls.forEach((url) => URL.revokeObjectURL(url))
+      queryClient.removeQueries({
+        predicate: (query) => query.meta?.hasPlaintextPii === true,
+      })
+    }
+    set({
+      blindView: nextBlind,
+      role: nextRole,
+      hasConfirmedAdminInSession: !nextBlind,
+      currentUser: { ...prev.currentUser, blindView: nextBlind },
+      viewEpoch: nextEpoch,
+      activeObjectUrls: nextBlind ? [] : prev.activeObjectUrls,
+    })
+    queryClient.invalidateQueries({ queryKey: ['candidateFeed'] })
+    if (prev.activeCandidateId) {
+      queryClient.invalidateQueries({ queryKey: ['candidateDetail', prev.activeCandidateId] })
+    }
+    get().showToast(
+      nextBlind
+        ? '已开启投屏盲筛视图：候选人实名与联系方式已隐藏'
+        : '已关闭盲筛视图，恢复完整 HR 操作权限'
+    )
+  },
+
+  logoutSession: (queryClient) => {
+    const prev = get()
     const prevToken = getMemoryAdminToken()
     setMemoryAdminToken(null)
     if (prevToken) {
       void logoutHrAdmin(prevToken)
     }
-
-    // 1. 原子中止所有管理员在途请求 & 递增 viewEpoch
-    prev.adminAbortController.abort('SWITCH_TO_BLIND')
+    prev.adminAbortController.abort('LOGOUT')
     const nextAbort = new AbortController()
     const nextEpoch = prev.viewEpoch + 1
-
-    // 2. 释放 Blob URL 与敏感查询缓存
     prev.activeObjectUrls.forEach((url) => URL.revokeObjectURL(url))
-    queryClient.removeQueries({
-      predicate: (query) =>
-        query.meta?.sensitivity === 'admin_only' || query.meta?.hasPlaintextPii === true,
-    })
-
-    // 3. 扫描清理本地存储（仅留白名单 active_job_id 与 active_batch_ids，同步清空会话指针防跨视角引用）
+    queryClient.clear()
     try {
       window.sessionStorage.removeItem(SESSION_THREAD_KEY)
+      window.sessionStorage.removeItem(SESSION_JOB_KEY)
+      window.sessionStorage.removeItem(SESSION_TOKEN_KEY)
     } catch {
       // 忽略
     }
     purgeNonWhitelistStorage()
-
-    // 4. 瞬间回归盲筛状态树并重水合当前壳体
     set({
+      authInitialized: true,
+      isAuthenticated: false,
+      currentUser: null,
+      systemRole: null,
+      blindView: true,
       role: 'interviewer_blind',
       hasConfirmedAdminInSession: false,
       adminUsername: null,
@@ -427,9 +486,11 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       viewEpoch: nextEpoch,
       adminAbortController: nextAbort,
       activeWorkspaceView: 'agent',
+      activeJobId: null,
       offerCenterTab: 'offers',
       governanceTab: 'sandbox',
       selectedCandidateIds: [],
+      activeCandidateId: null,
       overrideDirty: false,
       safetyDialogOpen: false,
       jobCreateDialogOpen: false,
@@ -445,11 +506,29 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       islandOpen: false,
       activeObjectUrls: [],
     })
+    get().showToast('已安全退出登录，令牌已即刻吊销')
+  },
 
-    queryClient.invalidateQueries({ queryKey: ['candidateFeed'] })
-    if (prev.activeCandidateId) {
-      queryClient.invalidateQueries({ queryKey: ['candidateDetail', prev.activeCandidateId] })
+  confirmEnterAdmin: (accessToken, username) => {
+    get().setAuthenticatedSession(accessToken, {
+      id: '',
+      username,
+      displayName: username,
+      department: '',
+      systemRole: 'admin',
+      blindView: false,
+    })
+    get().showToast(`已登录企业账号（${username}）`)
+  },
+
+  switchToBlindMode: (queryClient) => {
+    const prev = get()
+    if (prev.isAuthenticated && (prev.systemRole === 'admin' || prev.systemRole === 'hr')) {
+      if (!prev.blindView) {
+        get().toggleBlindView(queryClient)
+      }
+      return
     }
-    get().showToast('已退出管理员登录态并切换回盲筛视角，明文与令牌已即刻销毁')
+    get().logoutSession(queryClient)
   },
 }))

@@ -6,7 +6,14 @@ from agents.interview_agent import generate_p0_interview_questions
 from agents.llm_client import is_llm_configured
 from core.exceptions import HireJudgeError
 from core.openapi_docs import TAG_CANDIDATES, build_error_responses
-from core.security import RequestContext, decrypt_pii, get_request_context, require_hr_admin
+from core.security import (
+    RequestContext,
+    assert_job_accessible,
+    decrypt_pii,
+    get_request_context,
+    require_hr_admin,
+    require_interviewer_or_hr,
+)
 from db.pool import get_db_pool
 from schemas.hirejudge import (
     CandidateDetail,
@@ -83,6 +90,7 @@ async def get_candidate_detail(
     pool = await get_db_pool()
 
     async with pool.acquire() as conn:
+        await assert_job_accessible(conn, ctx, jid)
         row = await conn.fetchrow(
             """
             SELECT r.id, r.candidate_code, r.school_plaintext, r.education_plaintext,
@@ -246,12 +254,14 @@ async def unlock_candidate_pii(
 
             await conn.execute(
                 """
-                INSERT INTO pii_audit_logs (job_id, candidate_code, action, role_mode, view_epoch, reason)
-                VALUES ($1, $2, 'unlock_pii', $3, $4, 'HR 管理员抽屉内按需解敏查看')
+                INSERT INTO pii_audit_logs (job_id, candidate_code, action, role_mode, operator_user_id, operator_name, view_epoch, reason)
+                VALUES ($1, $2, 'unlock_pii', $3, $4, $5, $6, '按需解敏查看候选人实名与联系方式')
                 """,
                 jid,
                 res["candidate_code"],
                 ctx.role_mode,
+                ctx.operator_uuid,
+                ctx.operator_label,
                 ctx.view_epoch,
             )
 
@@ -406,7 +416,7 @@ async def submit_score_override(
 async def generate_candidate_interview_questions(
     job_id: str = ApiPath(..., description="所属招聘岗位 UUID", examples=["7d8a3f92-2c18-4f6a-9a3b-1234567890ab"]),
     candidate_id: str = ApiPath(..., description="候选人简历 UUID", examples=["a1b2c3d4-5678-4012-9abc-def012345678"]),
-    _ctx: RequestContext = Depends(require_hr_admin),
+    ctx: RequestContext = Depends(require_interviewer_or_hr),
 ) -> GenerateInterviewQuestionsResponse:
     """结合岗位要求与脱敏简历全文，通过 AI 全面分析生成 5 道多维度 P0 级面试提问并持久化。"""
     jid = _parse_uuid(job_id, "jobId")
@@ -415,6 +425,7 @@ async def generate_candidate_interview_questions(
 
     # 1. 先读取岗位与候选人脱敏上下文（不将外部 LLM 调用包在数据库事务内）
     async with pool.acquire() as conn:
+        await assert_job_accessible(conn, ctx, jid)
         job_row = await conn.fetchrow("SELECT * FROM jobs WHERE id = $1", jid)
         if not job_row:
             raise HireJudgeError(404, "岗位不存在", "JOB_NOT_FOUND")
@@ -502,25 +513,31 @@ async def submit_interview_feedback(
     job_id: str = ApiPath(..., description="所属招聘岗位 UUID", examples=["7d8a3f92-2c18-4f6a-9a3b-1234567890ab"]),
     candidate_id: str = ApiPath(..., description="候选人简历 UUID", examples=["a1b2c3d4-5678-4012-9abc-def012345678"]),
     body: SubmitInterviewFeedbackRequest = ...,
-    ctx: RequestContext = Depends(require_hr_admin),
+    ctx: RequestContext = Depends(require_interviewer_or_hr),
 ) -> CandidateDetail:
-    """录入面试评价结论；若淘汰则自动沉淀进企业人才库供跨岗复捞。"""
+    """录入面试评价结论（支持业务面试官实名提交与 HR 补录）；若淘汰则自动沉淀进企业人才库供跨岗复捞。"""
     jid = _parse_uuid(job_id, "jobId")
     cid = _parse_uuid(candidate_id, "candidateId")
     pool = await get_db_pool()
     tz_cn = timezone(timedelta(hours=8))
     now_str = datetime.now(tz_cn).strftime("%Y-%m-%d %H:%M:%S+08:00")
 
+    author_name = (
+        (ctx.display_name or body.interviewer_name.strip())
+        if ctx.system_role == "interviewer"
+        else (body.interviewer_name.strip() or ctx.display_name or "面试官")
+    )
     feedback_payload = {
         "decision": body.decision,
         "score": int(body.score),
-        "interviewerName": body.interviewer_name.strip(),
+        "interviewerName": author_name,
         "summary": body.summary.strip(),
         "recordedAt": now_str,
     }
     next_stage = "interview_passed" if body.decision == "pass" else "interview_rejected"
 
     async with pool.acquire() as conn:
+        await assert_job_accessible(conn, ctx, jid)
         async with conn.transaction():
             row = await conn.fetchrow(
                 """

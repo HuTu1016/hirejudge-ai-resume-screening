@@ -2,11 +2,12 @@ import base64
 import hashlib
 import hmac
 import json
+import logging
 import os
 import time
 from dataclasses import dataclass
 from typing import Any, Literal
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from fastapi import Header
@@ -15,11 +16,19 @@ from core.config import get_settings
 from core.exceptions import HireJudgeError
 from db.cache import cache_client
 
-RoleMode = Literal["interviewer_blind", "hr_admin"]
+logger = logging.getLogger(__name__)
 
-# 进程级 JWT 吊销黑名单（与 Redis 双写，保障登出或切回盲筛后 Token 立即失效）
+RoleMode = Literal["interviewer_blind", "hr_admin"]
+SystemRole = Literal["admin", "hr", "interviewer", "approver"]
+
+VALID_SYSTEM_ROLES: frozenset[str] = frozenset({"admin", "hr", "interviewer", "approver"})
+_PBKDF2_ITERATIONS = 260_000
+
+# 进程级 JWT 吊销黑名单（与 Redis 双写，保障登出/停用/降级后 Token 立即失效）
 _REVOKED_JTIS: dict[str, int] = {}
 _REDIS_REVOKED_PREFIX = "hirejudge:auth:revoked:"
+_USER_REVOKED_BEFORE: dict[str, int] = {}
+_REDIS_USER_REVOKED_PREFIX = "hirejudge:auth:user_revoked_before:"
 
 
 def _b64url_encode(raw: bytes) -> str:
@@ -31,34 +40,142 @@ def _b64url_decode(data: str) -> bytes:
     return base64.urlsafe_b64decode((data + padding).encode("ascii"))
 
 
+def hash_password(password: str) -> str:
+    """使用 OWASP 推荐的 PBKDF2-HMAC-SHA256 + 16 字节随机盐计算密码摘要。"""
+    salt = os.urandom(16)
+    dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, _PBKDF2_ITERATIONS)
+    return f"pbkdf2_sha256${_PBKDF2_ITERATIONS}${_b64url_encode(salt)}${_b64url_encode(dk)}"
+
+
+def verify_password(password: str, stored_hash: str) -> bool:
+    """恒定时间校验明文口令与数据库存储的 PBKDF2-HMAC-SHA256 哈希。"""
+    try:
+        scheme, iter_s, salt_b64, dk_b64 = (stored_hash or "").split("$", 3)
+        if scheme != "pbkdf2_sha256":
+            return False
+        iterations = int(iter_s)
+        salt = _b64url_decode(salt_b64)
+        expected_dk = _b64url_decode(dk_b64)
+    except Exception:
+        return False
+    computed_dk = hashlib.pbkdf2_hmac("sha256", (password or "").encode("utf-8"), salt, iterations)
+    return hmac.compare_digest(computed_dk, expected_dk)
+
+
 def verify_admin_credentials(username: str, password: str) -> bool:
-    """恒定时间比对 HR 管理员账号密码。"""
+    """兼容兜底校验环境变量中的初始管理员凭据。"""
     settings = get_settings()
     u_ok = hmac.compare_digest((username or "").strip(), settings.admin_username.strip())
     p_ok = hmac.compare_digest(password or "", settings.admin_password)
     return u_ok and p_ok
 
 
-def create_admin_access_token(username: str) -> tuple[str, int, str]:
+async def ensure_default_users(pool: Any) -> None:
     """
-    签发标准 RFC 7519 HS256 JWT（仅限通过凭证校验的 HR 管理员）。
+    幂等初始化四角色基础账号：
+    1. 始终确保环境变量 ADMIN_USERNAME（默认 hr_admin）作为系统管理员存在；
+    2. 仅当 users 表首次初始化为空/仅含主管理员时，预置 3 个最小角色演示账号便于四角色协作；
+    3. 仅当 job_members 表为空时，将存量在招岗位默认分配给预置的面试官与审批主管，便于开箱即用。
+    """
+    settings = get_settings()
+    admin_user = settings.admin_username.strip() or "hr_admin"
+    admin_pwd_hash = hash_password(settings.admin_password)
+
+    async with pool.acquire() as conn:
+        table_exists = await conn.fetchval(
+            "SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'users')"
+        )
+        if not table_exists:
+            return
+
+        total_before = int(await conn.fetchval("SELECT COUNT(*) FROM users") or 0)
+        await conn.execute(
+            """
+            INSERT INTO users (username, password_hash, display_name, department, role, is_active)
+            VALUES ($1, $2, '系统管理员', '人力资源与管理中心', 'admin', TRUE)
+            ON CONFLICT (username) DO NOTHING
+            """,
+            admin_user,
+            admin_pwd_hash,
+        )
+
+        if total_before == 0:
+            starter_accounts = [
+                ("hr_recruiter", "招聘 HR", "人力资源部", "hr"),
+                ("interviewer_tech", "技术面试官", "技术研发部", "interviewer"),
+                ("approver_lead", "部门审批主管", "业务管理部", "approver"),
+            ]
+            for uname, dname, dept, srole in starter_accounts:
+                if uname.lower() == admin_user.lower():
+                    continue
+                await conn.execute(
+                    """
+                    INSERT INTO users (username, password_hash, display_name, department, role, is_active)
+                    VALUES ($1, $2, $3, $4, $5, TRUE)
+                    ON CONFLICT (username) DO NOTHING
+                    """,
+                    uname,
+                    hash_password(settings.admin_password),
+                    dname,
+                    dept,
+                    srole,
+                )
+
+            jm_count = int(await conn.fetchval("SELECT COUNT(*) FROM job_members") or 0)
+            if jm_count == 0:
+                job_rows = await conn.fetch("SELECT id FROM jobs WHERE status != 'archived'")
+                member_rows = await conn.fetch(
+                    "SELECT id, role FROM users WHERE role IN ('interviewer', 'approver') AND is_active = TRUE"
+                )
+                for jr in job_rows:
+                    for mr in member_rows:
+                        await conn.execute(
+                            """
+                            INSERT INTO job_members (job_id, user_id, member_role)
+                            VALUES ($1, $2, $3)
+                            ON CONFLICT (job_id, user_id) DO NOTHING
+                            """,
+                            jr["id"],
+                            mr["id"],
+                            mr["role"],
+                        )
+            logger.info("Seeded default 4-role RBAC accounts (admin/hr/interviewer/approver).")
+
+
+def create_access_token(
+    *,
+    user_id: str,
+    username: str,
+    display_name: str,
+    department: str,
+    system_role: SystemRole,
+) -> tuple[str, int, str]:
+    """
+    签发标准 RFC 7519 HS256 JWT（覆盖全部 4 类企业角色）。
     返回 (access_token, expires_in_seconds, jti)。
     """
     settings = get_settings()
-    now = int(time.time())
+    now_ms = int(time.time() * 1000)
+    now = now_ms // 1000
     expires_in = max(60, int(settings.jwt_expire_minutes) * 60)
     jti = uuid4().hex
+    legacy_role = "hr_admin" if system_role in ("admin", "hr") else "interviewer_blind"
 
     header = {"alg": "HS256", "typ": "JWT"}
     payload = {
+        "uid": str(user_id),
         "sub": username,
-        "role": "hr_admin",
+        "name": display_name,
+        "dept": department,
+        "srole": system_role,
+        "role": legacy_role,
         "jti": jti,
         "iat": now,
+        "iat_ms": now_ms,
         "exp": now + expires_in,
     }
     h_b64 = _b64url_encode(json.dumps(header, separators=(",", ":")).encode("utf-8"))
-    p_b64 = _b64url_encode(json.dumps(payload, separators=(",", ":")).encode("utf-8"))
+    p_b64 = _b64url_encode(json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8"))
     signing_input = f"{h_b64}.{p_b64}".encode("ascii")
     sig = hmac.new(
         settings.jwt_secret_key.encode("utf-8"),
@@ -69,11 +186,22 @@ def create_admin_access_token(username: str) -> tuple[str, int, str]:
     return token, expires_in, jti
 
 
+def create_admin_access_token(username: str) -> tuple[str, int, str]:
+    """向后兼容签名：供既有单元测试快速签发管理员 JWT。"""
+    return create_access_token(
+        user_id="00000000-0000-0000-0000-000000000001",
+        username=username,
+        display_name="系统管理员",
+        department="人力资源与管理中心",
+        system_role="admin",
+    )
+
+
 def _decode_jwt_unrevoked(token: str) -> dict[str, Any]:
     settings = get_settings()
     parts = token.strip().split(".")
     if len(parts) != 3:
-        raise HireJudgeError(401, "访问令牌格式非法，请重新登录 HR 管理员账号", "TOKEN_INVALID")
+        raise HireJudgeError(401, "访问令牌格式非法，请重新登录", "TOKEN_INVALID")
 
     h_b64, p_b64, s_b64 = parts
     try:
@@ -81,7 +209,7 @@ def _decode_jwt_unrevoked(token: str) -> dict[str, Any]:
         payload = json.loads(_b64url_decode(p_b64).decode("utf-8"))
         provided_sig = _b64url_decode(s_b64)
     except Exception as exc:
-        raise HireJudgeError(401, "访问令牌解析失败，请重新登录 HR 管理员账号", "TOKEN_INVALID") from exc
+        raise HireJudgeError(401, "访问令牌解析失败，请重新登录", "TOKEN_INVALID") from exc
 
     if header.get("alg") != "HS256":
         raise HireJudgeError(401, "不支持的令牌签名算法", "TOKEN_INVALID")
@@ -97,27 +225,66 @@ def _decode_jwt_unrevoked(token: str) -> dict[str, Any]:
     now = int(time.time())
     exp = int(payload.get("exp") or 0)
     if exp <= now:
-        raise HireJudgeError(401, "管理员登录会话已过期，请重新登录", "TOKEN_EXPIRED")
+        raise HireJudgeError(401, "登录会话已过期，请重新登录", "TOKEN_EXPIRED")
 
-    if payload.get("role") != "hr_admin" or not payload.get("jti"):
-        raise HireJudgeError(403, "当前令牌不具备 HR 管理员权限", "FORBIDDEN_ROLE")
+    srole = payload.get("srole")
+    if srole is None and payload.get("role") == "hr_admin":
+        srole = "admin"
+        payload["srole"] = "admin"
+    if srole not in VALID_SYSTEM_ROLES or not payload.get("jti"):
+        raise HireJudgeError(403, "当前令牌角色无效", "FORBIDDEN_ROLE")
 
     return payload
 
 
-async def verify_admin_access_token(token: str) -> dict[str, Any]:
-    """严格验证 HS256 JWT 签名、有效期与吊销黑名单。"""
+async def verify_access_token(token: str) -> dict[str, Any]:
+    """严格验证 HS256 JWT 签名、有效期与内存/Redis 双写吊销黑名单。"""
     payload = _decode_jwt_unrevoked(token)
     jti = str(payload["jti"])
     now = int(time.time())
 
-    # 清理过期内存黑名单
     expired_keys = [k for k, exp_ts in _REVOKED_JTIS.items() if exp_ts <= now]
     for k in expired_keys:
         _REVOKED_JTIS.pop(k, None)
 
     if jti in _REVOKED_JTIS or await cache_client.exists(f"{_REDIS_REVOKED_PREFIX}{jti}"):
-        raise HireJudgeError(401, "管理员登录令牌已注销失效，请重新登录", "TOKEN_REVOKED")
+        raise HireJudgeError(401, "登录令牌已注销失效，请重新登录", "TOKEN_REVOKED")
+
+    uid = str(payload.get("uid") or "")
+    iat_ms = int(payload.get("iat_ms") or (int(payload.get("iat") or 0) * 1000))
+    if uid:
+        cutoff = _USER_REVOKED_BEFORE.get(uid)
+        if cutoff is None:
+            rec = await cache_client.get_json(f"{_REDIS_USER_REVOKED_PREFIX}{uid}")
+            if isinstance(rec, dict) and rec.get("cutoff"):
+                cutoff = int(rec["cutoff"])
+                _USER_REVOKED_BEFORE[uid] = cutoff
+        if cutoff is not None and iat_ms <= cutoff:
+            raise HireJudgeError(401, "账号权限或状态已变更，请重新登录", "TOKEN_REVOKED")
+
+    return payload
+
+
+async def revoke_user_tokens(user_id: str) -> None:
+    """吊销指定用户在此之前签发的全部 JWT（用于停用、降级、删号或重置密码后即时生效）。"""
+    uid = str(user_id or "").strip()
+    if not uid:
+        return
+    cutoff = int(time.time() * 1000)
+    _USER_REVOKED_BEFORE[uid] = cutoff
+    ttl = max(300, int(get_settings().jwt_expire_minutes) * 60 + 60)
+    await cache_client.set_json(
+        f"{_REDIS_USER_REVOKED_PREFIX}{uid}",
+        {"cutoff": cutoff},
+        ttl_seconds=ttl,
+    )
+
+
+async def verify_admin_access_token(token: str) -> dict[str, Any]:
+    """向后兼容别名：校验有效访问令牌并要求角色属于 admin/hr。"""
+    payload = await verify_access_token(token)
+    if payload.get("srole") not in ("admin", "hr"):
+        raise HireJudgeError(403, "当前账号不具备 HR 或管理员权限", "FORBIDDEN_ROLE")
     return payload
 
 
@@ -152,128 +319,284 @@ class RequestContext:
     view_epoch: int
     admin_scope: bool
     authenticated_user: str | None = None
+    user_id: str | None = None
+    display_name: str | None = None
+    department: str | None = None
+    system_role: SystemRole | None = None
+    blind_view: bool = True
     token_jti: str | None = None
+
+    @property
+    def is_authenticated(self) -> bool:
+        return self.authenticated_user is not None and self.system_role is not None
+
+    @property
+    def is_sys_admin(self) -> bool:
+        return self.system_role == "admin"
+
+    @property
+    def is_hr_or_admin(self) -> bool:
+        return self.system_role in ("admin", "hr")
 
     @property
     def is_admin(self) -> bool:
         return (
-            self.role_mode == "hr_admin"
+            self.system_role in ("admin", "hr")
+            and not self.blind_view
+            and self.role_mode == "hr_admin"
             and self.admin_scope
             and self.authenticated_user is not None
         )
 
+    @property
+    def can_view_all_jobs(self) -> bool:
+        return self.system_role in ("admin", "hr")
 
-async def get_request_context(
-    authorization: str | None = Header(
-        default=None,
-        alias="Authorization",
-        description="可选，格式 Bearer {HS256_JWT}。仅当同时携带合法未吊销 JWT 且 X-Role-Mode: hr_admin 时才会授予管理员视角，否则自动降级为面试官盲筛视角。",
-        examples=["Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9..."],
-    ),
-    x_role_mode: str = Header(
-        default="interviewer_blind",
-        alias="X-Role-Mode",
-        description="当前界面视角：`interviewer_blind`（面试官盲筛，默认）或 `hr_admin`（HR 管理员，须配合有效 Bearer JWT 生效）。",
-        examples=["interviewer_blind"],
-    ),
-    x_view_epoch: int = Header(
-        default=1,
-        alias="X-View-Epoch",
-        description="前端视角切换代次号（正整数，每次切回盲筛递增，用于审计溯源与防止旧异步请求回流）。",
-        examples=[1],
-    ),
-    x_admin_scope: str | None = Header(
-        default=None,
-        alias="X-Admin-Scope",
-        description="管理员显式操作域声明：`true` 表示已确认处于管理员域（须与合法 JWT 和 `X-Role-Mode: hr_admin` 共同生效）。",
-        examples=["false"],
-    ),
-) -> RequestContext:
-    """
-    解析请求上下文（适用于匿名/盲筛也可读取的接口）：
-    - 严禁仅凭客户端伪造的 X-Role-Mode: hr_admin 提权；
-    - 仅当附带合法且未吊销的 Bearer JWT 时，才承认其管理员身份，否则安全降级为面试官盲筛视角。
-    """
-    token = extract_bearer_token(authorization)
-    auth_user: str | None = None
-    token_jti: str | None = None
-    if token:
+    @property
+    def can_approve_offers(self) -> bool:
+        return self.system_role in ("admin", "approver")
+
+    @property
+    def can_view_offers(self) -> bool:
+        return self.system_role in ("admin", "hr", "approver")
+
+    @property
+    def can_interview(self) -> bool:
+        return self.system_role in ("admin", "hr", "interviewer")
+
+    @property
+    def operator_uuid(self) -> UUID | None:
+        if not self.user_id:
+            return None
         try:
-            payload = await verify_admin_access_token(token)
-            auth_user = str(payload.get("sub") or "hr_admin")
-            token_jti = str(payload.get("jti"))
-        except HireJudgeError:
-            auth_user = None
-            token_jti = None
+            return UUID(self.user_id)
+        except ValueError:
+            return None
 
-    wants_admin = x_role_mode == "hr_admin"
-    role: RoleMode = "hr_admin" if (wants_admin and auth_user is not None) else "interviewer_blind"
-    admin_scope = str(x_admin_scope).lower() == "true" and auth_user is not None
+    @property
+    def operator_label(self) -> str:
+        if self.display_name and self.authenticated_user:
+            return f"{self.display_name} ({self.authenticated_user})"
+        return self.display_name or self.authenticated_user or "system"
+
+
+def _build_context_from_payload(
+    payload: dict[str, Any],
+    *,
+    x_role_mode: str,
+    x_view_epoch: int,
+    x_admin_scope: str | None,
+) -> RequestContext:
+    srole: SystemRole = payload["srole"]
+    # 面试官与审批主管从权限底层锁死盲筛（不可解敏 PII）；admin/hr 可通过 X-Role-Mode: interviewer_blind 主动开启投屏盲筛视图
+    if srole in ("admin", "hr"):
+        blind_view = x_role_mode == "interviewer_blind"
+        role_mode: RoleMode = "interviewer_blind" if blind_view else "hr_admin"
+        admin_scope = (not blind_view) and (str(x_admin_scope).lower() == "true" or x_admin_scope is None)
+    else:
+        blind_view = True
+        role_mode = "interviewer_blind"
+        admin_scope = False
+
     return RequestContext(
-        role_mode=role,
+        role_mode=role_mode,
         view_epoch=max(1, x_view_epoch),
         admin_scope=admin_scope,
-        authenticated_user=auth_user,
-        token_jti=token_jti,
+        authenticated_user=str(payload.get("sub") or ""),
+        user_id=str(payload.get("uid") or "") or None,
+        display_name=str(payload.get("name") or payload.get("sub") or ""),
+        department=str(payload.get("dept") or ""),
+        system_role=srole,
+        blind_view=blind_view,
+        token_jti=str(payload.get("jti") or "") or None,
     )
 
 
-async def require_hr_admin(
+async def require_authenticated_user(
     authorization: str | None = Header(
         default=None,
         alias="Authorization",
-        description="必填，格式 Bearer {HS256_JWT}。通过 POST /api/v1/auth/login 获取，缺失/过期/已注销返回 HTTP 401。",
-        examples=["Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9..."],
+        description="必填，格式 Bearer {HS256_JWT}。通过 POST /api/v1/auth/login 获取。",
     ),
     x_role_mode: str = Header(
-        default="interviewer_blind",
+        default="hr_admin",
         alias="X-Role-Mode",
-        description="管理员写操作必填 `hr_admin`（若保持默认 `interviewer_blind` 将被拦截并返回 HTTP 403 `FORBIDDEN_BLIND_ROLE`）。",
-        examples=["hr_admin"],
+        description="可选，HR/管理员用于切换个人投屏盲筛开关（`interviewer_blind` 开启盲筛）；面试官角色底层强制盲筛。",
     ),
     x_view_epoch: int = Header(
         default=1,
         alias="X-View-Epoch",
-        description="前端视角切换代次号（正整数，默认 1，将记录至不可篡改审计日志 `pii_audit_logs`）。",
-        examples=[2],
+        description="前端视图切换代次号（正整数）。",
     ),
     x_admin_scope: str | None = Header(
         default=None,
         alias="X-Admin-Scope",
-        description="管理员操作域二次防误触开关，管理员操作必填 `true`（否则返回 HTTP 403 `FORBIDDEN_BLIND_ROLE`）。",
-        examples=["true"],
+        description="管理员显式操作域声明。",
     ),
 ) -> RequestContext:
+    """所有工作台业务接口的统一强制登录守卫（方案 B：取消未登录访问内部招聘数据）。"""
+    token = extract_bearer_token(authorization)
+    if not token:
+        raise HireJudgeError(
+            status_code=401,
+            detail="请先登录智筛 HireJudge 账号",
+            code="AUTH_REQUIRED",
+        )
+    payload = await verify_access_token(token)
+    return _build_context_from_payload(
+        payload,
+        x_role_mode=x_role_mode,
+        x_view_epoch=x_view_epoch,
+        x_admin_scope=x_admin_scope,
+    )
+
+
+# 所有历史路由注入 get_request_context 均升级为强制登录态
+get_request_context = require_authenticated_user
+
+
+async def require_hr_admin(
+    authorization: str | None = Header(default=None, alias="Authorization"),
+    x_role_mode: str = Header(default="hr_admin", alias="X-Role-Mode"),
+    x_view_epoch: int = Header(default=1, alias="X-View-Epoch"),
+    x_admin_scope: str | None = Header(default=None, alias="X-Admin-Scope"),
+) -> RequestContext:
     """
-    生产级 HR 管理员权限守卫（双层校验）：
-    1. 强制校验 Authorization: Bearer <JWT> 签名、有效期与吊销状态（无合法 JWT 一律返回 HTTP 401）；
-    2. 强制要求当前处于管理员视角（X-Role-Mode: hr_admin 且 X-Admin-Scope: true），防盲筛态误操作（否则返回 HTTP 403）。
+    HR / 系统管理员写操作与 PII 解敏守卫：
+    1. 强制校验有效未吊销 Bearer JWT 且角色属于 admin 或 hr；
+    2. 若 HR 主动开启了投屏盲筛视图（X-Role-Mode: interviewer_blind），拦截敏感操作防误泄密。
     """
     token = extract_bearer_token(authorization)
     if not token:
         raise HireJudgeError(
             status_code=401,
-            detail="请先登录 HR 管理员账号（缺少有效 Bearer JWT 认证令牌）",
+            detail="请先登录 HR 或管理员账号",
             code="AUTH_REQUIRED",
         )
-    payload = await verify_admin_access_token(token)
-    auth_user = str(payload.get("sub") or "hr_admin")
-    token_jti = str(payload.get("jti"))
-
-    if x_role_mode != "hr_admin" or str(x_admin_scope).lower() != "true":
+    payload = await verify_access_token(token)
+    srole = payload.get("srole")
+    if srole not in ("admin", "hr"):
         raise HireJudgeError(
             status_code=403,
-            detail="仅 HR 管理员视角（需切入管理员视角并携带 X-Admin-Scope: true）可执行该操作",
+            detail="当前角色无权执行该操作（仅限招聘 HR 或系统管理员）",
+            code="FORBIDDEN_ROLE",
+        )
+    if x_role_mode == "interviewer_blind" or (x_admin_scope is not None and str(x_admin_scope).lower() != "true"):
+        raise HireJudgeError(
+            status_code=403,
+            detail="当前处于投屏盲筛保护视图，请先关闭盲筛开关后再执行该操作",
             code="FORBIDDEN_BLIND_ROLE",
         )
-
-    return RequestContext(
-        role_mode="hr_admin",
-        view_epoch=max(1, x_view_epoch),
-        admin_scope=True,
-        authenticated_user=auth_user,
-        token_jti=token_jti,
+    return _build_context_from_payload(
+        payload,
+        x_role_mode="hr_admin",
+        x_view_epoch=x_view_epoch,
+        x_admin_scope="true",
     )
+
+
+async def require_sys_admin(
+    authorization: str | None = Header(default=None, alias="Authorization"),
+    x_view_epoch: int = Header(default=1, alias="X-View-Epoch"),
+) -> RequestContext:
+    """仅限系统管理员（admin）：账号权限管理、安全脱敏词库、系统评测与额度管理。"""
+    token = extract_bearer_token(authorization)
+    if not token:
+        raise HireJudgeError(401, "请先登录系统管理员账号", "AUTH_REQUIRED")
+    payload = await verify_access_token(token)
+    if payload.get("srole") != "admin":
+        raise HireJudgeError(403, "仅系统管理员可执行该操作", "FORBIDDEN_ADMIN_ONLY")
+    return _build_context_from_payload(
+        payload,
+        x_role_mode="hr_admin",
+        x_view_epoch=x_view_epoch,
+        x_admin_scope="true",
+    )
+
+
+async def require_offer_approver(
+    authorization: str | None = Header(default=None, alias="Authorization"),
+    x_view_epoch: int = Header(default=1, alias="X-View-Epoch"),
+) -> RequestContext:
+    """Offer 审批专责守卫（职责分离：仅审批主管 approver 或系统管理员 admin 可执行审批通过/驳回）。"""
+    token = extract_bearer_token(authorization)
+    if not token:
+        raise HireJudgeError(401, "请先登录审批主管或系统管理员账号", "AUTH_REQUIRED")
+    payload = await verify_access_token(token)
+    if payload.get("srole") not in ("admin", "approver"):
+        raise HireJudgeError(
+            403,
+            "Offer 审批需由审批主管或系统管理员执行（HR 仅可发起与发送，遵循职责分离）",
+            "FORBIDDEN_APPROVER_ONLY",
+        )
+    return _build_context_from_payload(
+        payload,
+        x_role_mode="hr_admin" if payload.get("srole") == "admin" else "interviewer_blind",
+        x_view_epoch=x_view_epoch,
+        x_admin_scope="true" if payload.get("srole") == "admin" else "false",
+    )
+
+
+async def require_offer_viewer(
+    authorization: str | None = Header(default=None, alias="Authorization"),
+    x_role_mode: str = Header(default="hr_admin", alias="X-Role-Mode"),
+    x_view_epoch: int = Header(default=1, alias="X-View-Epoch"),
+    x_admin_scope: str | None = Header(default=None, alias="X-Admin-Scope"),
+) -> RequestContext:
+    """Offer 查看权限守卫（admin / hr / approver 可查看，interviewer 禁止接触薪酬与 Offer）。"""
+    token = extract_bearer_token(authorization)
+    if not token:
+        raise HireJudgeError(401, "请先登录账号", "AUTH_REQUIRED")
+    payload = await verify_access_token(token)
+    if payload.get("srole") not in ("admin", "hr", "approver"):
+        raise HireJudgeError(403, "面试官无权查看定薪与 Offer 信息", "FORBIDDEN_OFFER_ACCESS")
+    return _build_context_from_payload(
+        payload,
+        x_role_mode=x_role_mode,
+        x_view_epoch=x_view_epoch,
+        x_admin_scope=x_admin_scope,
+    )
+
+
+async def require_interviewer_or_hr(
+    authorization: str | None = Header(default=None, alias="Authorization"),
+    x_role_mode: str = Header(default="hr_admin", alias="X-Role-Mode"),
+    x_view_epoch: int = Header(default=1, alias="X-View-Epoch"),
+    x_admin_scope: str | None = Header(default=None, alias="X-Admin-Scope"),
+) -> RequestContext:
+    """面试出题与面评提交守卫（admin / hr / interviewer 可执行，需叠加岗位成员校验）。"""
+    token = extract_bearer_token(authorization)
+    if not token:
+        raise HireJudgeError(401, "请先登录账号", "AUTH_REQUIRED")
+    payload = await verify_access_token(token)
+    if payload.get("srole") not in ("admin", "hr", "interviewer"):
+        raise HireJudgeError(403, "当前角色无权执行面试评价操作", "FORBIDDEN_INTERVIEW_ROLE")
+    return _build_context_from_payload(
+        payload,
+        x_role_mode=x_role_mode,
+        x_view_epoch=x_view_epoch,
+        x_admin_scope=x_admin_scope,
+    )
+
+
+async def assert_job_accessible(conn: Any, ctx: RequestContext, job_id: UUID) -> None:
+    """
+    岗位级数据权限校验（防横向越权与资源枚举）：
+    - admin / hr 可访问全部岗位；
+    - interviewer / approver 仅可访问在 job_members 中被分配给自己的岗位；未授权统一返回 404。
+    """
+    if ctx.can_view_all_jobs:
+        return
+    uid = ctx.operator_uuid
+    if uid is None:
+        raise HireJudgeError(404, "岗位不存在或无权访问", "JOB_NOT_FOUND")
+    allowed = await conn.fetchval(
+        "SELECT EXISTS(SELECT 1 FROM job_members WHERE job_id = $1 AND user_id = $2)",
+        job_id,
+        uid,
+    )
+    if not allowed:
+        raise HireJudgeError(404, "岗位不存在或无权访问", "JOB_NOT_FOUND")
 
 
 def encrypt_pii(plaintext: str, key: bytes | None = None) -> tuple[bytes, bytes]:

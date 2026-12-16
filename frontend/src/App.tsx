@@ -1,6 +1,8 @@
 import * as React from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
+  deleteArchivedJob,
+  fetchAuthMe,
   fetchCandidateDetail,
   fetchCandidateFeed,
   fetchExecutionMode,
@@ -10,17 +12,20 @@ import {
   updateJobStatus,
   uploadResumeBatch,
 } from '@/api/hirejudge'
+import { getMemoryAdminToken } from '@/api/auth-token'
 import { useWorkbenchStore, type WorkspaceView } from '@/stores/workbench-store'
 import {
   Archive,
-  ArrowUpRight,
   BookOpen,
   Check,
   ChevronDown,
   Clock,
   Columns2,
+  Eye,
+  EyeOff,
   FileText,
   Inbox,
+  LogOut,
   Menu,
   MessageSquare,
   MoreHorizontal,
@@ -35,10 +40,11 @@ import {
   Shield,
   SquarePen,
   Trash2,
+  UserCog,
   Users,
 } from 'lucide-react'
 import { useWorkbenchHotkeys } from '@/hooks/use-workbench-hotkeys'
-import type { DimensionWeights, JobProfile, RecommendationTier } from '@/types/hirejudge'
+import type { DimensionWeights, JobProfile, RecommendationTier, SystemRole } from '@/types/hirejudge'
 import { JdWeightSidebar } from '@/components/workbench/JdWeightSidebar'
 import { CandidateWorkspace } from '@/components/workbench/CandidateWorkspace'
 import { QueueIsland } from '@/components/workbench/QueueIsland'
@@ -50,7 +56,8 @@ import { KnowledgeAndMemoryView } from '@/components/workbench/KnowledgeAndMemor
 import { TalentPoolView } from '@/components/workbench/TalentPoolView'
 import { OfferAndOutboxView } from '@/components/workbench/OfferAndOutboxView'
 import { GovernanceAndEvalView } from '@/components/workbench/GovernanceAndEvalView'
-import { AdminLoginPopoverBody } from '@/components/workbench/AdminLoginPopoverBody'
+import { UserManagementView } from '@/components/workbench/UserManagementView'
+import { LoginPage } from '@/components/auth/LoginPage'
 import { BatchEmailDialog, type BatchEmailMode } from '@/components/workbench/BatchEmailDialog'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
@@ -94,14 +101,102 @@ function JdIcon({ className }: { className?: string }) {
   )
 }
 
+const SYSTEM_ROLE_LABEL: Record<SystemRole, string> = {
+  admin: '系统管理员',
+  hr: '招聘 HR',
+  interviewer: '业务面试官',
+  approver: '审批主管',
+}
+
 /**
- * 招聘工作区根组件（Codex 极简桌面工作台布局）：
- * 统一组织左侧图标条、可折叠上下文侧栏、极简顶栏、多智能体主区与右侧岗位检视分栏。
+ * 统一认证外壳（方案 B）：
+ * - /workbench 与 /login 均必须持有有效 JWT 会话才可进入工作台，杜绝未登录浏览内部岗位、候选人或企业制度；
+ * - 刷新页面自动校验 sessionStorage 令牌无感恢复登录态，登出或关闭标签页自动清理。
  */
 export default function App() {
+  const {
+    authInitialized,
+    isAuthenticated,
+    setAuthenticatedSession,
+    markAuthAnonymous,
+    toastMessage,
+  } = useWorkbenchStore()
+
+  React.useEffect(() => {
+    let cancelled = false
+    const token = getMemoryAdminToken()
+    if (!token) {
+      markAuthAnonymous()
+      return
+    }
+    void fetchAuthMe({ roleMode: 'hr_admin', viewEpoch: 1 })
+      .then((me) => {
+        if (cancelled) return
+        if (me.authenticated && me.systemRole && me.username) {
+          setAuthenticatedSession(token, {
+            id: me.userId ?? '',
+            username: me.username,
+            displayName: me.displayName ?? me.username,
+            department: me.department ?? '',
+            systemRole: me.systemRole,
+            blindView: Boolean(me.blindView),
+          })
+          if (window.location.pathname.startsWith('/login')) {
+            window.history.replaceState(null, '', '/workbench')
+          }
+        } else {
+          markAuthAnonymous()
+        }
+      })
+      .catch(() => {
+        if (!cancelled) markAuthAnonymous()
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [setAuthenticatedSession, markAuthAnonymous])
+
+  if (!authInitialized) {
+    return (
+      <div className="flex min-h-dvh items-center justify-center bg-[#fafafa] text-xs text-[#71717a]">
+        正在核验登录会话…
+      </div>
+    )
+  }
+
+  if (!isAuthenticated) {
+    return (
+      <>
+        <LoginPage />
+        {toastMessage && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="pointer-events-none fixed bottom-6 left-1/2 z-[60] -translate-x-1/2 px-4"
+          >
+            <div className="glass-dock dock-motion rounded-full px-5 py-2.5 text-xs font-medium text-ink-primary">
+              {toastMessage}
+            </div>
+          </div>
+        )}
+      </>
+    )
+  }
+
+  return <WorkbenchShell />
+}
+
+/**
+ * 招聘工作区主壳体（Codex 极简桌面工作台布局 + 四角色 RBAC 视图隔离）：
+ * 统一组织左侧图标条、可折叠上下文侧栏、极简顶栏、多智能体主区与右侧岗位检视分栏。
+ */
+function WorkbenchShell() {
   const queryClient = useQueryClient()
   const {
     role,
+    systemRole,
+    currentUser,
+    blindView,
     viewEpoch,
     executionMode,
     turboExpiresAt,
@@ -127,8 +222,16 @@ export default function App() {
     setJobCreateDialogOpen,
     openJobEditDialog,
     setExecutionModeState,
-    switchToBlindMode,
+    toggleBlindView,
+    logoutSession,
   } = useWorkbenchStore()
+
+  const isSysAdmin = systemRole === 'admin'
+  const canManageJobs = systemRole === 'admin' || systemRole === 'hr'
+  const canViewOffers = systemRole === 'admin' || systemRole === 'hr' || systemRole === 'approver'
+  const canViewTalentPool = systemRole === 'admin' || systemRole === 'hr'
+  const canViewGovernance = systemRole === 'admin'
+  const roleLabel = systemRole ? SYSTEM_ROLE_LABEL[systemRole] : '访客'
 
   const searchInputRef = React.useRef<HTMLInputElement>(null)
   const fileInputRef = React.useRef<HTMLInputElement>(null)
@@ -149,8 +252,8 @@ export default function App() {
   const [renameThreadRequest, setRenameThreadRequest] = React.useState<{ id: string; title: string; seq: number } | null>(null)
   const [topJobMenuOpen, setTopJobMenuOpen] = React.useState(false)
   const [topJobQuery, setTopJobQuery] = React.useState('')
-  const [jobManageOpen, setJobManageOpen] = React.useState(false)
-  const [jobManageQuery, setJobManageQuery] = React.useState('')
+  const [jobListTab, setJobListTab] = React.useState<'active' | 'archived'>('active')
+  const [selectedArchivedJobId, setSelectedArchivedJobId] = React.useState<string | null>(null)
   const [archivingJobId, setArchivingJobId] = React.useState<string | null>(null)
   const [moreMenuOpen, setMoreMenuOpen] = React.useState(false)
   const [moreTipOpen, setMoreTipOpen] = React.useState(false)
@@ -198,13 +301,26 @@ export default function App() {
     document.getElementById('theme-color-meta')?.setAttribute('content', '#ffffff')
   }, [])
 
-  // 1. 拉取岗位列表
+  // 1. 拉取在招与已归档岗位列表
   const jobsQuery = useQuery({
-    queryKey: ['jobs', role, viewEpoch],
-    queryFn: ({ signal }) => fetchJobs({ signal, roleMode: role, viewEpoch }),
+    queryKey: ['jobs', 'active', role, viewEpoch],
+    queryFn: ({ signal }) => fetchJobs({ signal, roleMode: role, viewEpoch }, 'active'),
+  })
+
+  const archivedJobsQuery = useQuery({
+    queryKey: ['jobs', 'archived', role, viewEpoch],
+    enabled: activeWorkspaceView === 'screening' && canManageJobs,
+    queryFn: ({ signal }) => fetchJobs({ signal, roleMode: role, viewEpoch }, 'archived'),
   })
 
   const jobs = jobsQuery.data ?? []
+  const archivedJobs = archivedJobsQuery.data ?? []
+
+  React.useEffect(() => {
+    if (activeWorkspaceView !== 'screening' && jobListTab !== 'active') {
+      setJobListTab('active')
+    }
+  }, [activeWorkspaceView, jobListTab])
 
   React.useEffect(() => {
     if (jobs.length > 0 && (!activeJobId || !jobs.some((j) => j.id === activeJobId))) {
@@ -212,21 +328,41 @@ export default function App() {
     }
   }, [jobs, activeJobId, setActiveJobId])
 
-  const selectedJobId = activeJobId ?? jobs[0]?.id ?? null
+  React.useEffect(() => {
+    if (
+      archivedJobs.length > 0 &&
+      (!selectedArchivedJobId || !archivedJobs.some((j) => j.id === selectedArchivedJobId))
+    ) {
+      setSelectedArchivedJobId(archivedJobs[0].id)
+    } else if (archivedJobs.length === 0 && selectedArchivedJobId !== null) {
+      setSelectedArchivedJobId(null)
+    }
+  }, [archivedJobs, selectedArchivedJobId])
 
-  // 2. 拉取岗位聚合看板
+  const selectedJobId = activeJobId ?? jobs[0]?.id ?? null
+  const isViewingArchived = activeWorkspaceView === 'screening' && jobListTab === 'archived'
+  const viewingJobId = isViewingArchived
+    ? (selectedArchivedJobId ?? archivedJobs[0]?.id ?? null)
+    : selectedJobId
+
+  // 2. 拉取当前展示岗位的聚合看板
   const feedQuery = useQuery({
-    queryKey: ['candidateFeed', selectedJobId, role, viewEpoch],
-    enabled: Boolean(selectedJobId),
+    queryKey: ['candidateFeed', viewingJobId, role, viewEpoch],
+    enabled: Boolean(viewingJobId),
     queryFn: ({ signal }) =>
-      fetchCandidateFeed(selectedJobId!, { signal, roleMode: role, viewEpoch }),
+      fetchCandidateFeed(viewingJobId!, { signal, roleMode: role, viewEpoch }),
   })
 
   const activeJob =
-    feedQuery.data?.job ?? jobs.find((j) => j.id === selectedJobId) ?? null
-  const candidates = feedQuery.data?.candidates ?? []
-  const quarantined = feedQuery.data?.quarantined ?? []
-  const funnel = feedQuery.data?.funnel ?? null
+    (!isViewingArchived ? feedQuery.data?.job : null) ??
+    jobs.find((j) => j.id === selectedJobId) ??
+    null
+  const viewingJob = isViewingArchived
+    ? (feedQuery.data?.job ?? archivedJobs.find((j) => j.id === viewingJobId) ?? null)
+    : activeJob
+  const candidates = viewingJobId ? (feedQuery.data?.candidates ?? []) : []
+  const quarantined = viewingJobId ? (feedQuery.data?.quarantined ?? []) : []
+  const funnel = viewingJobId ? (feedQuery.data?.funnel ?? null) : null
 
   const hasAnyOverrides = React.useMemo(
     () =>
@@ -254,11 +390,11 @@ export default function App() {
 
   // 3. 拉取当前选中候选人双栏核验详情
   const detailQuery = useQuery({
-    queryKey: ['candidateDetail', activeCandidateId, selectedJobId, role, viewEpoch],
-    enabled: Boolean(selectedJobId && activeCandidateId),
+    queryKey: ['candidateDetail', activeCandidateId, viewingJobId, role, viewEpoch],
+    enabled: Boolean(viewingJobId && activeCandidateId),
     meta: { sensitivity: role === 'hr_admin' ? 'admin_only' : 'blind' },
     queryFn: ({ signal }) =>
-      fetchCandidateDetail(selectedJobId!, activeCandidateId!, {
+      fetchCandidateDetail(viewingJobId!, activeCandidateId!, {
         signal,
         roleMode: role,
         viewEpoch,
@@ -398,10 +534,13 @@ export default function App() {
       : null
 
   const feedIsLoading =
-    jobsQuery.isLoading || (Boolean(selectedJobId) && feedQuery.isLoading)
-  const feedIsError = jobsQuery.isError || feedQuery.isError
+    (isViewingArchived ? archivedJobsQuery.isLoading : jobsQuery.isLoading) ||
+    (Boolean(viewingJobId) && feedQuery.isLoading)
+  const feedIsError =
+    (isViewingArchived ? archivedJobsQuery.isError : jobsQuery.isError) ||
+    (Boolean(viewingJobId) && feedQuery.isError)
   const feedErrorMessage =
-    (jobsQuery.error as Error | undefined)?.message ??
+    ((isViewingArchived ? archivedJobsQuery.error : jobsQuery.error) as Error | undefined)?.message ??
     (feedQuery.error as Error | undefined)?.message ??
     null
 
@@ -454,18 +593,22 @@ export default function App() {
   function openCreateJobFlow() {
     if (hr) {
       setJobCreateDialogOpen(true)
-    } else {
+    } else if (canManageJobs && blindView) {
       setAuthOpen(true)
-      showToast('请先登录 HR 管理员视角以新建岗位')
+      showToast('当前处于投屏盲筛视图，请先关闭盲筛开关后再新建岗位')
+    } else {
+      showToast('当前角色无权新建岗位（仅招聘 HR 或系统管理员可操作）')
     }
   }
 
   function openEditJobFlow(job: JobProfile) {
     if (hr) {
       openJobEditDialog(job)
-    } else {
+    } else if (canManageJobs && blindView) {
       setAuthOpen(true)
-      showToast('请先登录 HR 管理员视角以编辑岗位')
+      showToast('当前处于投屏盲筛视图，请先关闭盲筛开关后再编辑岗位')
+    } else {
+      showToast('当前角色无权编辑岗位（仅招聘 HR 或系统管理员可操作）')
     }
   }
 
@@ -474,7 +617,7 @@ export default function App() {
     setArchivingJobId(jobId)
     try {
       await updateJobStatus(jobId, 'archived', { roleMode: role, viewEpoch })
-      showToast(`已归档岗位「${title}」`)
+      showToast(`已归档岗位「${title}」，可在左侧「已归档」中恢复或彻底删除`)
       await queryClient.invalidateQueries({ queryKey: ['jobs'] })
       if (activeJobId === jobId) {
         const nextJob = jobs.find((j) => j.id !== jobId) ?? null
@@ -482,6 +625,45 @@ export default function App() {
       }
     } catch (err) {
       showToast(err instanceof Error ? err.message : '归档岗位失败')
+    } finally {
+      setArchivingJobId(null)
+    }
+  }
+
+  async function handleRestoreJob(jobId: string, title: string) {
+    if (!hr || archivingJobId) return
+    setArchivingJobId(jobId)
+    try {
+      await updateJobStatus(jobId, 'active', { roleMode: role, viewEpoch })
+      await queryClient.invalidateQueries({ queryKey: ['jobs'] })
+      setJobListTab('active')
+      setActiveJobId(jobId)
+      showToast(`已恢复岗位「${title}」为在招状态`)
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '恢复岗位失败')
+    } finally {
+      setArchivingJobId(null)
+    }
+  }
+
+  async function handleDeleteArchivedJob(jobId: string, title: string) {
+    if (!hr || archivingJobId) return
+    setArchivingJobId(jobId)
+    try {
+      const res = await deleteArchivedJob(jobId, { roleMode: role, viewEpoch })
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['jobs'] }),
+        queryClient.invalidateQueries({ queryKey: ['candidateFeed'] }),
+      ])
+      if (selectedArchivedJobId === jobId) {
+        const nextArchived = archivedJobs.find((j) => j.id !== jobId) ?? null
+        setSelectedArchivedJobId(nextArchived?.id ?? null)
+      }
+      showToast(
+        `已彻底删除岗位「${res.title || title}」${res.deletedResumes > 0 ? `及 ${res.deletedResumes} 份关联简历` : ''}`
+      )
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '彻底删除岗位失败')
     } finally {
       setArchivingJobId(null)
     }
@@ -548,27 +730,41 @@ export default function App() {
   }
 
   const primaryMenu = [
-    { view: 'agent', title: '招聘智能体', icon: MessageSquare },
-    { view: 'screening', title: '岗位与候选人', icon: FileText },
-    { view: 'pipeline', title: '招聘进度', icon: Columns2 },
-    { view: 'offers', title: 'Offer 与发件箱', icon: Inbox },
-    { view: 'knowledge', title: '知识库与记忆', icon: BookOpen },
-  ] as const
+    { view: 'agent' as const, title: '招聘智能体', icon: MessageSquare, visible: true },
+    { view: 'screening' as const, title: '岗位与候选人', icon: FileText, visible: true },
+    { view: 'pipeline' as const, title: '招聘进度', icon: Columns2, visible: true },
+    {
+      view: 'offers' as const,
+      title: systemRole === 'approver' ? 'Offer 审批' : 'Offer 与发件箱',
+      icon: Inbox,
+      visible: canViewOffers,
+    },
+    { view: 'knowledge' as const, title: '知识库与记忆', icon: BookOpen, visible: true },
+  ].filter((item) => item.visible)
 
   const moreMenu = [
     {
-      view: 'talent_pool',
+      view: 'users' as const,
+      title: '账号与权限',
+      desc: '四角色账号增删、启停与密码重置',
+      icon: UserCog,
+      visible: isSysAdmin,
+    },
+    {
+      view: 'talent_pool' as const,
       title: '人才库',
       desc: '候选人沉淀与跨岗向量复捞',
       icon: Archive,
+      visible: canViewTalentPool,
     },
     {
-      view: 'governance',
+      view: 'governance' as const,
       title: '安全与评测',
-      desc: '隐私脱敏规则与门控评测',
+      desc: '隐私脱敏规则、审计与门控评测',
       icon: Shield,
+      visible: canViewGovernance,
     },
-  ] as const
+  ].filter((item) => item.visible)
 
   const menu = [...primaryMenu, ...moreMenu]
   const isMoreActive = moreMenu.some((item) => item.view === activeWorkspaceView)
@@ -596,15 +792,6 @@ export default function App() {
         (job) =>
           job.title.toLowerCase().includes(topJobKw) ||
           job.capabilities.some((c) => c.toLowerCase().includes(topJobKw))
-      )
-    : jobs
-  const manageJobKw = jobManageQuery.trim().toLowerCase()
-  const filteredManageJobs = manageJobKw
-    ? jobs.filter(
-        (job) =>
-          job.title.toLowerCase().includes(manageJobKw) ||
-          job.capabilities.some((c) => c.toLowerCase().includes(manageJobKw)) ||
-          job.hardGatesSummary.toLowerCase().includes(manageJobKw)
       )
     : jobs
   const recentThreads = (
@@ -678,22 +865,24 @@ export default function App() {
             </button>
           ))}
 
-          <button
-            type="button"
-            className="icon-rail-btn"
-            title={iconRailExpanded ? undefined : '上传队列'}
-            aria-label="上传队列"
-            aria-current={activeWorkspaceView === 'queue' ? 'page' : undefined}
-            onClick={() => navigate('queue')}
-          >
-            <Clock size={17} strokeWidth={1.75} className="shrink-0" aria-hidden />
-            {iconRailExpanded && <span className="icon-rail-label">上传队列</span>}
-            {queueActiveCount > 0 && (
-              <span className="icon-rail-badge" aria-label={`${queueActiveCount} 项待处理`}>
-                {queueActiveCount}
-              </span>
-            )}
-          </button>
+          {canManageJobs && (
+            <button
+              type="button"
+              className="icon-rail-btn"
+              title={iconRailExpanded ? undefined : '上传队列'}
+              aria-label="上传队列"
+              aria-current={activeWorkspaceView === 'queue' ? 'page' : undefined}
+              onClick={() => navigate('queue')}
+            >
+              <Clock size={17} strokeWidth={1.75} className="shrink-0" aria-hidden />
+              {iconRailExpanded && <span className="icon-rail-label">上传队列</span>}
+              {canManageJobs && queueActiveCount > 0 && (
+                <span className="icon-rail-badge" aria-label={`${queueActiveCount} 项待处理`}>
+                  {queueActiveCount}
+                </span>
+              )}
+            </button>
+          )}
         </nav>
 
         <div className="icon-rail-foot">
@@ -769,33 +958,6 @@ export default function App() {
                   }
                 }}
               >
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setMoreMenuOpen(false)
-                    setJobManageOpen(true)
-                  }}
-                  className="flex w-full items-start gap-2.5 rounded-xl px-2.5 py-2 text-left transition-colors hover:bg-[#f4f4f5]"
-                >
-                  <span
-                    className="mt-0.5 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-[#eceef1] bg-[#fafafa] text-[#52525b]"
-                    aria-hidden
-                  >
-                    <JdIcon className="h-[15px] w-[15px]" />
-                  </span>
-                  <span className="min-w-0 flex-1">
-                    <span className="flex items-center justify-between gap-2 text-[13px] font-medium leading-tight text-[#18181b]">
-                      <span>岗位与 JD 管理</span>
-                      <span className="rounded-full bg-[#f4f4f5] px-1.5 py-0.5 font-mono text-[10.5px] font-medium text-[#52525b]">
-                        {jobs.length}
-                      </span>
-                    </span>
-                    <span className="mt-0.5 block text-[11.5px] leading-snug text-[#71717a]">
-                      查看全部岗位、切换、新建、编辑或归档
-                    </span>
-                  </span>
-                </button>
                 {moreMenu.map(({ view, title, desc, icon: Icon }) => {
                   const activeItem = activeWorkspaceView === view
                   return (
@@ -835,26 +997,61 @@ export default function App() {
                     </button>
                   )
                 })}
-                <hr aria-hidden="true" className="my-1 border-[#f0f1f3]" />
+                {moreMenu.length > 0 && <hr aria-hidden="true" className="my-1 border-[#f0f1f3]" />}
+                <div className="px-2.5 py-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="truncate text-[12.5px] font-medium text-[#18181b]">
+                      {currentUser?.displayName || currentUser?.username}
+                    </span>
+                    <span className="shrink-0 rounded bg-[#f4f4f5] px-1.5 py-0.5 text-[10.5px] font-medium text-[#52525b]">
+                      {roleLabel}
+                    </span>
+                  </div>
+                  {currentUser?.department && (
+                    <div className="mt-0.5 truncate text-[11px] text-[#71717a]">
+                      {currentUser.department}
+                    </div>
+                  )}
+                </div>
+                {canManageJobs && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setMoreMenuOpen(false)
+                      if (overrideDirty) {
+                        showToast('请先保存或放弃当前校准草稿。')
+                        return
+                      }
+                      toggleBlindView(queryClient)
+                    }}
+                    className="flex w-full items-center gap-2 rounded-xl px-2.5 py-1.5 text-left text-[12px] text-[#3f3f46] transition-colors hover:bg-[#f4f4f5]"
+                  >
+                    {blindView ? (
+                      <Eye size={14} className="shrink-0 text-[#52525b]" aria-hidden />
+                    ) : (
+                      <EyeOff size={14} className="shrink-0 text-[#52525b]" aria-hidden />
+                    )}
+                    <span className="min-w-0 flex-1 truncate">
+                      {blindView ? '关闭投屏盲筛视图' : '开启投屏盲筛视图'}
+                    </span>
+                  </button>
+                )}
                 <button
                   type="button"
                   role="menuitem"
                   onClick={() => {
                     setMoreMenuOpen(false)
-                    setAuthOpen(true)
+                    if (overrideDirty) {
+                      showToast('请先保存或放弃当前校准草稿。')
+                      return
+                    }
+                    logoutSession(queryClient)
                   }}
-                  className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-left transition-colors hover:bg-[#f4f4f5]"
+                  className="flex w-full items-center gap-2 rounded-xl px-2.5 py-1.5 text-left text-[12px] text-[#b91c1c] transition-colors hover:bg-[#fef2f2]"
                 >
-                  <span
-                    className={`h-2 w-2 shrink-0 rounded-full ${
-                      hr ? 'bg-[#1d4ed8]' : 'bg-[#15803d]'
-                    }`}
-                    aria-hidden
-                  />
-                  <span className="min-w-0 flex-1 truncate text-[12px] text-[#52525b]">
-                    {hr ? 'HR 管理员视角' : '面试官盲筛视角'}
-                  </span>
-                  <span className="shrink-0 text-[11px] font-medium text-[#71717a]">切换</span>
+                  <LogOut size={14} className="shrink-0" aria-hidden />
+                  <span>退出登录</span>
                 </button>
               </div>
             </PopoverContent>
@@ -948,7 +1145,7 @@ export default function App() {
               <BookOpen className="icon" aria-hidden />
               <span className="label">企业知识库</span>
             </button>
-            {queueActiveCount > 0 && (
+            {canManageJobs && queueActiveCount > 0 && (
               <button
                 type="button"
                 className="nav-button"
@@ -1247,7 +1444,17 @@ export default function App() {
             ) : !isAgentHome ? (
               <div className="top-title-wrap">
                 <span className="top-title">{sectionName}</span>
-                {(activeWorkspaceView === 'screening' || activeWorkspaceView === 'pipeline') && (
+                {activeWorkspaceView === 'screening' && viewingJob && (
+                  <>
+                    <span className="top-subtitle" aria-hidden>
+                      /
+                    </span>
+                    <span className="top-subtitle truncate max-w-[320px]" title={viewingJob.title}>
+                      {isViewingArchived ? `已归档 · ${viewingJob.title}` : viewingJob.title}
+                    </span>
+                  </>
+                )}
+                {activeWorkspaceView === 'pipeline' && (
                   <>
                     <span className="top-subtitle" aria-hidden>
                       /
@@ -1287,11 +1494,11 @@ export default function App() {
                             type="button"
                             onClick={() => {
                               setTopJobMenuOpen(false)
-                              setJobManageOpen(true)
+                              navigate('screening')
                             }}
                             className="text-[11px] font-medium text-[#52525b] hover:text-[#18181b] hover:underline"
                           >
-                            岗位管理
+                            管理全部岗位
                           </button>
                         </div>
                         {jobs.length > 3 && (
@@ -1408,7 +1615,10 @@ export default function App() {
               onClick={() => setAuthOpen(true)}
             >
               <span className={hr ? 'role-dot admin' : 'role-dot'} aria-hidden />
-              <span>{hr ? 'HR 管理员' : '面试官盲筛'}</span>
+              <span>
+                {currentUser?.displayName || roleLabel}
+                {canManageJobs && blindView ? ' · 盲筛中' : ''}
+              </span>
               <ChevronDown size={13} aria-hidden />
             </button>
 
@@ -1454,33 +1664,58 @@ export default function App() {
             />
 
             {activeWorkspaceView !== 'agent' && activeWorkspaceView !== 'queue' && (
-              <div className="page-scroll">
+              <div className={activeWorkspaceView === 'screening' ? 'page-scroll is-jobs-split' : 'page-scroll'}>
                 {(activeWorkspaceView === 'screening' || activeWorkspaceView === 'pipeline') && (
                   <CandidateWorkspace
-                    key={selectedJobId + '-' + viewEpoch}
+                    key={activeWorkspaceView + '-' + viewEpoch}
                     searchInputRef={searchInputRef}
                     pipeline={activeWorkspaceView === 'pipeline'}
-                    job={activeJob}
+                    jobs={jobs}
+                    archivedJobs={archivedJobs}
+                    jobListTab={jobListTab}
+                    onJobListTabChange={(nextTab) => {
+                      if (overrideDirty) {
+                        showToast('请先保存或放弃当前校准草稿。')
+                        return
+                      }
+                      setJobListTab(nextTab)
+                    }}
+                    job={viewingJob}
                     people={candidates}
                     funnel={funnel}
                     quarantined={quarantined}
                     loading={feedIsLoading}
                     error={feedIsError ? feedErrorMessage ?? '候选人加载失败。' : null}
+                    archivingJobId={archivingJobId}
                     onRetry={() => {
                       void jobsQuery.refetch()
-                      if (selectedJobId) void feedQuery.refetch()
+                      if (isViewingArchived) void archivedJobsQuery.refetch()
+                      if (viewingJobId) void feedQuery.refetch()
                     }}
                     onUpload={() => fileInputRef.current?.click()}
                     onRules={() => setRulesOpen(true)}
-                    onEditJob={() => {
-                      if (activeJob) openEditJobFlow(activeJob)
+                    onSelectJob={(jobId) => {
+                      if (isViewingArchived) {
+                        if (overrideDirty) {
+                          showToast('请先保存或放弃当前校准草稿。')
+                          return
+                        }
+                        setSelectedArchivedJobId(jobId)
+                      } else {
+                        navigate(activeWorkspaceView, jobId)
+                      }
                     }}
+                    onCreateJob={openCreateJobFlow}
+                    onEditJob={(targetJob) => openEditJobFlow(targetJob)}
+                    onArchiveJob={(targetJob) => void handleArchiveJob(targetJob.id, targetJob.title)}
+                    onRestoreJob={(targetJob) => void handleRestoreJob(targetJob.id, targetJob.title)}
+                    onDeleteArchivedJob={(targetJob) => void handleDeleteArchivedJob(targetJob.id, targetJob.title)}
                     onEmail={(mode, people) => {
-                      if (selectedJobId) {
+                      if (viewingJobId) {
                         setMail({
                           epoch: viewEpoch,
                           mode,
-                          jobId: selectedJobId,
+                          jobId: viewingJobId,
                           ids: people.map((person) => person.id),
                         })
                       }
@@ -1488,61 +1723,50 @@ export default function App() {
                   />
                 )}
 
-                {activeWorkspaceView === 'talent_pool' && (
-                  hr ? (
-                    <section className="page">
-                      <header className="page-head">
-                        <h1>人才库</h1>
-                      </header>
-                      <div className="business-view">
-                        <TalentPoolView jobs={jobs} onRevived={refreshFeedAndDetail} />
-                      </div>
-                    </section>
-                  ) : (
-                    <section className="page">
-                      <div className="hr-gate-card">
-                        <AdminLoginPopoverBody
-                          onCancel={() => navigate('agent')}
-                          onSuccess={() => {}}
-                        />
-                      </div>
-                    </section>
-                  )
+                {activeWorkspaceView === 'talent_pool' && canViewTalentPool && (
+                  <section className="page">
+                    <header className="page-head">
+                      <h1>人才库</h1>
+                    </header>
+                    <div className="business-view">
+                      <TalentPoolView jobs={jobs} onRevived={refreshFeedAndDetail} />
+                    </div>
+                  </section>
                 )}
 
-                {activeWorkspaceView === 'offers' && (
-                  hr ? (
-                    <section className="page">
-                      <header className="page-head">
-                        <h1>{sectionName}</h1>
-                      </header>
-                      <div className="business-view">
-                        <OfferAndOutboxView onOfferChanged={refreshFeedAndDetail} />
-                      </div>
-                    </section>
-                  ) : (
-                    <section className="page">
-                      <div className="hr-gate-card">
-                        <AdminLoginPopoverBody
-                          onCancel={() => navigate('agent')}
-                          onSuccess={() => {}}
-                        />
-                      </div>
-                    </section>
-                  )
+                {activeWorkspaceView === 'offers' && canViewOffers && (
+                  <section className="page">
+                    <header className="page-head">
+                      <h1>{sectionName}</h1>
+                    </header>
+                    <div className="business-view">
+                      <OfferAndOutboxView onOfferChanged={refreshFeedAndDetail} />
+                    </div>
+                  </section>
                 )}
 
                 {activeWorkspaceView === 'knowledge' && (
                   <KnowledgeAndMemoryView onRequestAdminLogin={() => setAuthOpen(true)} />
                 )}
 
-                {activeWorkspaceView === 'governance' && (
+                {activeWorkspaceView === 'governance' && canViewGovernance && (
                   <section className="page">
                     <header className="page-head">
                       <h1>安全与评测</h1>
                     </header>
                     <div className="business-view">
                       <GovernanceAndEvalView />
+                    </div>
+                  </section>
+                )}
+
+                {activeWorkspaceView === 'users' && isSysAdmin && (
+                  <section className="page">
+                    <header className="page-head">
+                      <h1>账号与权限管理</h1>
+                    </header>
+                    <div className="business-view">
+                      <UserManagementView />
                     </div>
                   </section>
                 )}
@@ -1749,29 +1973,48 @@ export default function App() {
       </Dialog>
 
       <Dialog open={authOpen} onOpenChange={setAuthOpen}>
-        <DialogContent>
+        <DialogContent className="max-w-[400px]">
           <DialogHeader>
-            <DialogTitle>切换视角</DialogTitle>
+            <DialogTitle>当前账号与视图控制</DialogTitle>
+            <DialogDescription>
+              {currentUser?.displayName || currentUser?.username} · {roleLabel}
+              {currentUser?.department ? `（${currentUser.department}）` : ''}
+            </DialogDescription>
           </DialogHeader>
-          {hr ? (
+          <div className="space-y-2.5">
+            {canManageJobs ? (
+              <button
+                type="button"
+                className="flex w-full items-center justify-between rounded-xl border border-[#e4e5e9] bg-[#fafafa] px-3.5 py-2.5 text-left text-xs text-[#18181b] hover:bg-[#f4f4f5]"
+                onClick={() => {
+                  if (overrideDirty) return showToast('请先保存或放弃当前校准草稿。')
+                  toggleBlindView(queryClient)
+                  setAuthOpen(false)
+                }}
+              >
+                <span className="flex items-center gap-2 font-medium">
+                  {blindView ? <Eye size={14} aria-hidden /> : <EyeOff size={14} aria-hidden />}
+                  <span>{blindView ? '关闭投屏盲筛视图（恢复解敏与编辑）' : '开启投屏盲筛视图（隐藏候选人实名）'}</span>
+                </span>
+              </button>
+            ) : (
+              <div className="rounded-xl border border-[#e4e5e9] bg-[#fafafa] px-3.5 py-2.5 text-xs text-[#52525b]">
+                当前角色（{roleLabel}）底层强制开启盲筛脱敏，仅可访问已分配岗位。
+              </div>
+            )}
             <button
               type="button"
-              className="rounded-lg border border-border-subtle p-3 text-left text-sm hover:bg-surface"
+              className="flex w-full items-center gap-2 rounded-xl border border-[#fecaca] bg-[#fef2f2] px-3.5 py-2.5 text-left text-xs font-medium text-[#b91c1c] hover:bg-[#fee2e2]"
               onClick={() => {
                 if (overrideDirty) return showToast('请先保存或放弃当前校准草稿。')
-                switchToBlindMode(queryClient)
                 setAuthOpen(false)
-                setThreadRequest(null)
+                logoutSession(queryClient)
               }}
             >
-              切换至面试官盲筛
+              <LogOut size={14} aria-hidden />
+              <span>退出当前账号登录</span>
             </button>
-          ) : (
-            <AdminLoginPopoverBody
-              onCancel={() => setAuthOpen(false)}
-              onSuccess={() => setAuthOpen(false)}
-            />
-          )}
+          </div>
         </DialogContent>
       </Dialog>
 
@@ -1814,8 +2057,8 @@ export default function App() {
 
       {/* 双栏证据核验抽屉 */}
       <VerifyDrawer
-        jobId={selectedJobId}
-        jobTitle={activeJob?.title ?? ''}
+        jobId={viewingJobId}
+        jobTitle={viewingJob?.title ?? ''}
         candidateDetail={detailQuery.data}
         isLoading={detailQuery.isLoading}
         isError={detailQuery.isError}
@@ -1827,159 +2070,7 @@ export default function App() {
         onOverrideSuccess={refreshFeedAndDetail}
       />
 
-      {/* 聚焦弹窗：岗位与 JD 管理（左下角「更多」入口与顶栏直达） */}
-      <Dialog
-        open={jobManageOpen}
-        onOpenChange={(open) => {
-          setJobManageOpen(open)
-          if (!open) setJobManageQuery('')
-        }}
-      >
-        <DialogContent className="max-w-[min(94vw,640px)]">
-          <DialogHeader>
-            <div className="flex items-center justify-between gap-3 pr-6">
-              <div>
-                <DialogTitle>岗位与 JD 管理</DialogTitle>
-                <DialogDescription className="mt-1">
-                  统一查看、切换、新建、编辑或归档在招岗位，修改保存后看板与智能体上下文自动同步。
-                </DialogDescription>
-              </div>
-              <button
-                type="button"
-                onClick={() => {
-                  setJobManageOpen(false)
-                  openCreateJobFlow()
-                }}
-                className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-[#18181b] px-3 py-1.5 text-[12.5px] font-medium text-white hover:bg-[#27272a]"
-              >
-                <Plus size={14} aria-hidden />
-                <span>新建岗位 JD</span>
-              </button>
-            </div>
-          </DialogHeader>
-
-          <div className="space-y-3">
-            <div className="flex items-center gap-2 rounded-xl border border-[#e4e5e9] bg-[#f8f9fa] px-3 py-2 transition-colors focus-within:border-[#a1a1aa] focus-within:bg-white focus-within:ring-2 focus-within:ring-[#18181b]/[0.07]">
-              <Search size={14} className="shrink-0 text-[#71717a]" aria-hidden />
-              <input
-                type="text"
-                value={jobManageQuery}
-                onChange={(e) => setJobManageQuery(e.target.value)}
-                placeholder="按岗位名称、核心技能或硬门槛筛选…"
-                aria-label="按岗位名称、核心技能或硬门槛筛选"
-                className="hj-bare-input w-full border-0 bg-transparent text-[13px] text-[#18181b] outline-none placeholder:text-[#71717a]"
-              />
-              <span className="shrink-0 font-mono text-[11px] text-[#71717a]">
-                {filteredManageJobs.length} / {jobs.length}
-              </span>
-            </div>
-
-            <div className="hj-floating-scroll max-h-[54dvh] space-y-2 overflow-y-auto pr-0.5">
-              {filteredManageJobs.length ? (
-                filteredManageJobs.map((job) => {
-                  const isCurrent = activeJob?.id === job.id
-                  return (
-                    <div
-                      key={job.id}
-                      className={`rounded-xl border p-3 transition-colors ${
-                        isCurrent
-                          ? 'border-[#d4d4d8] bg-[#fafafa]'
-                          : 'border-[#eceef1] bg-white hover:border-[#d4d4d8]'
-                      }`}
-                    >
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex min-w-0 flex-wrap items-center gap-2">
-                          <JdIcon className="h-[15px] w-[15px] shrink-0 text-[#3f3f46]" />
-                          <span className="truncate text-[13.5px] font-semibold text-[#18181b]">
-                            {job.title}
-                          </span>
-                          {job.department && (
-                            <span className="shrink-0 rounded-md bg-[#f4f4f5] px-1.5 py-0.5 text-[10.5px] text-[#52525b]">
-                              {job.department}
-                            </span>
-                          )}
-                          {isCurrent && (
-                            <span className="shrink-0 rounded-full bg-[#18181b] px-2 py-0.5 text-[10.5px] font-medium text-white">
-                              当前选中
-                            </span>
-                          )}
-                        </div>
-
-                        <div className="flex shrink-0 items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setJobManageOpen(false)
-                              openEditJobFlow(job)
-                            }}
-                            className="inline-flex items-center gap-1 rounded-lg border border-[#e4e5e9] bg-white px-2.5 py-1.5 text-[12px] font-medium text-[#18181b] hover:bg-[#f4f4f5]"
-                          >
-                            <Pencil size={12} aria-hidden />
-                            <span>编辑</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setJobManageOpen(false)
-                              navigate('screening', job.id)
-                            }}
-                            className="inline-flex items-center gap-1 rounded-lg border border-[#e4e5e9] bg-white px-2.5 py-1.5 text-[12px] font-medium text-[#18181b] hover:bg-[#f4f4f5]"
-                          >
-                            <span>查看看板</span>
-                            <ArrowUpRight size={13} aria-hidden />
-                          </button>
-                          {hr && (
-                            <button
-                              type="button"
-                              disabled={archivingJobId === job.id}
-                              onClick={() => void handleArchiveJob(job.id, job.title)}
-                              className="inline-flex items-center gap-1 rounded-lg border border-[#eceef1] bg-white px-2 py-1.5 text-[12px] text-[#71717a] hover:border-[#fecaca] hover:bg-[#fef2f2] hover:text-[#b91c1c] disabled:opacity-50"
-                              title="归档此岗位"
-                            >
-                              <Archive size={13} aria-hidden />
-                              <span>{archivingJobId === job.id ? '处理中…' : '归档'}</span>
-                            </button>
-                          )}
-                        </div>
-                      </div>
-
-                      {job.capabilities.length > 0 && (
-                        <div className="mt-2.5 flex flex-wrap gap-1.5">
-                          {job.capabilities.slice(0, 8).map((cap) => (
-                            <span
-                              key={cap}
-                              className="rounded-md border border-[#e4e5e9] bg-white px-2 py-0.5 text-[11px] text-[#52525b]"
-                            >
-                              {cap}
-                            </span>
-                          ))}
-                        </div>
-                      )}
-                      <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-[#71717a] tabular-nums">
-                        <span>
-                          权重：技能 {Math.round(job.weights.skill)}% · 项目 {Math.round(job.weights.project)}% · 经验{' '}
-                          {Math.round(job.weights.experience)}% · 学历 {Math.round(job.weights.education)}%
-                        </span>
-                      </div>
-                      {job.hardGatesSummary && (
-                        <p className="mt-1 line-clamp-2 text-[11.5px] leading-relaxed text-[#71717a]">
-                          硬门槛：{job.hardGatesSummary}
-                        </p>
-                      )}
-                    </div>
-                  )
-                })
-              ) : (
-                <div className="rounded-xl border border-dashed border-[#e4e5e9] py-10 text-center text-[13px] text-[#71717a]">
-                  {jobs.length === 0 ? '当前暂无在招岗位，点击右上角「新建岗位 JD」开始创建。' : '未找到匹配的岗位。'}
-                </div>
-              )}
-            </div>
-          </div>
-        </DialogContent>
-      </Dialog>
-
-      {/* 聚焦弹窗：新建岗位与 JD 智能解析 */}
+      {/* 聚焦弹窗：新建/编辑招聘岗位与智能生成 JD */}
       <JobCreateDialog />
 
       {/* 极简悬浮 Toast 胶囊 */}

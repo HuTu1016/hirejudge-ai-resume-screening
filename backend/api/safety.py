@@ -3,7 +3,7 @@ from fastapi import APIRouter, Depends, Path as ApiPath, Query
 
 from core.exceptions import HireJudgeError
 from core.openapi_docs import TAG_SAFETY, build_error_responses
-from core.security import RequestContext, require_hr_admin
+from core.security import RequestContext, require_authenticated_user, require_hr_admin, require_sys_admin
 from db.pool import get_db_pool
 from pipeline.pii_vault import (
     PROTECTED_TECH_WHITELIST,
@@ -90,7 +90,9 @@ async def preview_safety_rules(
     response_description="全局双轨安全规则列表",
     responses=build_error_responses(503),
 )
-async def list_safety_rules() -> list[SafetyRuleItem]:
+async def list_safety_rules(
+    _ctx: RequestContext = Depends(require_authenticated_user),
+) -> list[SafetyRuleItem]:
     """查询全局隐私屏蔽词与风险红线词列表。"""
     pool = await get_db_pool()
     async with pool.acquire() as conn:
@@ -140,7 +142,7 @@ async def list_safety_rules() -> list[SafetyRuleItem]:
 )
 async def create_safety_rule(
     body: CreateSafetyRuleRequest,
-    _ctx: RequestContext = Depends(require_hr_admin),
+    _ctx: RequestContext = Depends(require_sys_admin),
 ) -> SafetyRuleItem:
     """新增自定义隐私屏蔽词或风险红线规则。"""
     kw = body.keyword.strip()
@@ -203,7 +205,7 @@ async def delete_safety_rule(
         description="待删除的安全规则 UUID",
         examples=["22334455-6677-4889-9aab-ccddeeff0011"],
     ),
-    _ctx: RequestContext = Depends(require_hr_admin),
+    _ctx: RequestContext = Depends(require_sys_admin),
 ) -> None:
     """按 UUID 删除指定自定义安全规则。"""
     try:
@@ -243,9 +245,9 @@ async def list_pii_audit_logs(
         description="返回的最大日志条数（默认 30，范围 1~200）",
         examples=[30],
     ),
-    _ctx: RequestContext = Depends(require_hr_admin),
+    _ctx: RequestContext = Depends(require_sys_admin),
 ) -> list[PiiAuditLogItem]:
-    """查询不可篡改的敏感操作与解敏审计日志。"""
+    """查询不可篡改的敏感操作与解敏审计日志（仅系统管理员）。"""
     pool = await get_db_pool()
     async with pool.acquire() as conn:
         if job_id:
@@ -255,7 +257,8 @@ async def list_pii_audit_logs(
                 raise HireJudgeError(404, f"无效的 jobId：{job_id}", "NOT_FOUND") from exc
             rows = await conn.fetch(
                 """
-                SELECT id, job_id::text AS job_id, candidate_code, action, role_mode, view_epoch, reason, created_at::text AS created_at
+                SELECT id, job_id::text AS job_id, candidate_code, action, role_mode,
+                       operator_name, view_epoch, reason, created_at::text AS created_at
                 FROM pii_audit_logs
                 WHERE job_id = $1
                 ORDER BY created_at DESC
@@ -267,7 +270,8 @@ async def list_pii_audit_logs(
         else:
             rows = await conn.fetch(
                 """
-                SELECT id, job_id::text AS job_id, candidate_code, action, role_mode, view_epoch, reason, created_at::text AS created_at
+                SELECT id, job_id::text AS job_id, candidate_code, action, role_mode,
+                       operator_name, view_epoch, reason, created_at::text AS created_at
                 FROM pii_audit_logs
                 ORDER BY created_at DESC
                 LIMIT $1
@@ -282,6 +286,7 @@ async def list_pii_audit_logs(
             candidate_code=r["candidate_code"],
             action=r["action"],
             role_mode=r["role_mode"],
+            operator_name=r["operator_name"],
             view_epoch=int(r["view_epoch"]),
             reason=r["reason"] or "",
             created_at=r["created_at"],

@@ -46,7 +46,7 @@ export function GovernanceAndEvalView() {
   const queryClient = useQueryClient()
   const { role, viewEpoch, activeJobId, governanceTab, setGovernanceTab, showToast } =
     useWorkbenchStore()
-  const isHr = role === 'hr_admin'
+  const isHr = role === 'hr_admin' && useWorkbenchStore.getState().systemRole === 'admin'
 
   // 盲筛模式自动回退到可读的评测或词库页
   React.useEffect(() => {
@@ -581,6 +581,7 @@ export function GovernanceAndEvalView() {
                       <div className="flex flex-wrap items-center gap-2">
                         <FileText className="h-3.5 w-3.5 text-accent" aria-hidden="true" />
                         <span className="font-mono font-semibold text-ink-primary">{log.action}</span>
+                        {log.operatorName && <Badge variant="neutral">经办人：{log.operatorName}</Badge>}
                         {log.candidateCode && <Badge variant="neutral">{formatCandidateLabel(log.candidateCode)}</Badge>}
                         <Badge variant="admin">纪元 #{log.viewEpoch}</Badge>
                       </div>

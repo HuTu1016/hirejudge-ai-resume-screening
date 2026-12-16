@@ -56,6 +56,7 @@ export function OfferAndOutboxView({ onOfferChanged }: OfferAndOutboxViewProps) 
   const queryClient = useQueryClient()
   const {
     role,
+    systemRole,
     viewEpoch,
     offerCenterTab,
     offerDraftTarget,
@@ -64,6 +65,16 @@ export function OfferAndOutboxView({ onOfferChanged }: OfferAndOutboxViewProps) 
     registerObjectUrl,
     showToast,
   } = useWorkbenchStore()
+
+  const canViewOffers = systemRole === 'admin' || systemRole === 'hr' || systemRole === 'approver'
+  const canApproveOffers = systemRole === 'admin' || systemRole === 'approver'
+  const canOperateHrOffers = role === 'hr_admin' && (systemRole === 'admin' || systemRole === 'hr')
+
+  React.useEffect(() => {
+    if (!canOperateHrOffers && offerCenterTab !== 'offers') {
+      setOfferCenterTab('offers')
+    }
+  }, [canOperateHrOffers, offerCenterTab, setOfferCenterTab])
 
   // 定薪表单状态
   const [jobLevel, setJobLevel] = React.useState('P7')
@@ -90,15 +101,15 @@ export function OfferAndOutboxView({ onOfferChanged }: OfferAndOutboxViewProps) 
   const [errorMsg, setErrorMsg] = React.useState<string | null>(null)
 
   const offersQuery = useQuery({
-    queryKey: ['offers', viewEpoch],
-    enabled: role === 'hr_admin',
+    queryKey: ['offers', viewEpoch, systemRole],
+    enabled: canViewOffers,
     meta: { sensitivity: 'admin_only' },
     queryFn: ({ signal }) => fetchOffers(null, { signal, roleMode: role, viewEpoch }),
   })
 
   const outboxQuery = useQuery({
-    queryKey: ['emailOutbox', viewEpoch],
-    enabled: role === 'hr_admin',
+    queryKey: ['emailOutbox', viewEpoch, systemRole],
+    enabled: canOperateHrOffers,
     meta: { sensitivity: 'admin_only' },
     queryFn: ({ signal }) => fetchEmailOutbox(null, { signal, roleMode: role, viewEpoch }),
   })
@@ -257,11 +268,13 @@ export function OfferAndOutboxView({ onOfferChanged }: OfferAndOutboxViewProps) 
                 )}
               </span>
               <h1 className="text-xl font-semibold tracking-tight text-ink-primary sm:text-2xl">
-                录用定薪审批与邮件发件中心
+                {canOperateHrOffers ? '录用定薪审批与邮件发件中心' : '录用定薪审批中心'}
               </h1>
             </div>
             <p className="text-xs text-ink-muted">
-              自动套用 Word (.docx) 模板发起二级审批与一键催办；所有面向候选人的邮件均由 HR 人工确认发送并脱敏留痕。
+              {canOperateHrOffers
+                ? '自动套用 Word (.docx) 模板发起二级审批与一键催办；所有面向候选人的邮件均由 HR 人工确认发送并脱敏留痕。'
+                : '查看已分配岗位的录用定薪审批单，支持在线审阅电子 Offer 原件并执行审批通过或驳回。'}
             </p>
           </div>
 
@@ -280,19 +293,21 @@ export function OfferAndOutboxView({ onOfferChanged }: OfferAndOutboxViewProps) 
                 <FileCheck2 className="h-3.5 w-3.5 text-accent" aria-hidden="true" />
                 <span>Offer 审批（{offers.length}）</span>
               </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={offerCenterTab === 'outbox'}
-                onClick={() => setOfferCenterTab('outbox')}
-                className={cn(
-                  'apple-segmented-item inline-flex min-h-[30px] items-center gap-1.5 px-4 py-1 text-xs font-medium',
-                  offerCenterTab === 'outbox' ? 'text-ink-primary font-semibold' : 'text-ink-secondary'
-                )}
-              >
-                <Mail className="h-3.5 w-3.5 text-accent" aria-hidden="true" />
-                <span>发件记录箱（{emails.length}）</span>
-              </button>
+              {canOperateHrOffers && (
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={offerCenterTab === 'outbox'}
+                  onClick={() => setOfferCenterTab('outbox')}
+                  className={cn(
+                    'apple-segmented-item inline-flex min-h-[30px] items-center gap-1.5 px-4 py-1 text-xs font-medium',
+                    offerCenterTab === 'outbox' ? 'text-ink-primary font-semibold' : 'text-ink-secondary'
+                  )}
+                >
+                  <Mail className="h-3.5 w-3.5 text-accent" aria-hidden="true" />
+                  <span>发件记录箱（{emails.length}）</span>
+                </button>
+              )}
             </div>
 
             <Button
@@ -489,36 +504,42 @@ export function OfferAndOutboxView({ onOfferChanged }: OfferAndOutboxViewProps) 
                         <div className="flex flex-wrap items-center gap-1.5">
                           {activeOffer.status === 'pending_approval' && (
                             <>
-                              <Button
-                                variant="primary"
-                                size="sm"
-                                className="rounded-full"
-                                loading={busyOfferId === activeOffer.id}
-                                onClick={() => void handleApprove(activeOffer)}
-                              >
-                                <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
-                                <span>同意当前节点</span>
-                              </Button>
-                              <Button
-                                variant="default"
-                                size="sm"
-                                className="rounded-full"
-                                loading={busyOfferId === activeOffer.id}
-                                onClick={() => void handleRemind(activeOffer)}
-                              >
-                                <BellRing className="h-3.5 w-3.5" aria-hidden="true" />
-                                <span>一键催审批</span>
-                              </Button>
-                              <Button
-                                variant="danger"
-                                size="sm"
-                                className="rounded-full"
-                                loading={busyOfferId === activeOffer.id}
-                                onClick={() => void handleReject(activeOffer)}
-                              >
-                                <XCircle className="h-3.5 w-3.5" aria-hidden="true" />
-                                <span>驳回</span>
-                              </Button>
+                              {canApproveOffers && (
+                                <Button
+                                  variant="primary"
+                                  size="sm"
+                                  className="rounded-full"
+                                  loading={busyOfferId === activeOffer.id}
+                                  onClick={() => void handleApprove(activeOffer)}
+                                >
+                                  <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+                                  <span>同意当前节点</span>
+                                </Button>
+                              )}
+                              {canOperateHrOffers && (
+                                <Button
+                                  variant="default"
+                                  size="sm"
+                                  className="rounded-full"
+                                  loading={busyOfferId === activeOffer.id}
+                                  onClick={() => void handleRemind(activeOffer)}
+                                >
+                                  <BellRing className="h-3.5 w-3.5" aria-hidden="true" />
+                                  <span>一键催审批</span>
+                                </Button>
+                              )}
+                              {canApproveOffers && (
+                                <Button
+                                  variant="danger"
+                                  size="sm"
+                                  className="rounded-full"
+                                  loading={busyOfferId === activeOffer.id}
+                                  onClick={() => void handleReject(activeOffer)}
+                                >
+                                  <XCircle className="h-3.5 w-3.5" aria-hidden="true" />
+                                  <span>驳回</span>
+                                </Button>
+                              )}
                             </>
                           )}
                           {activeOffer.hasDocx && (
@@ -533,7 +554,7 @@ export function OfferAndOutboxView({ onOfferChanged }: OfferAndOutboxViewProps) 
                               <span>下载 .docx</span>
                             </Button>
                           )}
-                          {(activeOffer.status === 'approved' || activeOffer.status === 'sent') && (
+                          {canOperateHrOffers && (activeOffer.status === 'approved' || activeOffer.status === 'sent') && (
                             <Button
                               variant="primary"
                               size="sm"

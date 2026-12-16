@@ -1,5 +1,5 @@
 import time
-from fastapi import APIRouter, Header, Request
+from fastapi import APIRouter, Depends, Header, Request
 from pydantic import BaseModel, Field
 
 from agents.runtime.policy import revoke_agent_state_for_jti
@@ -7,14 +7,19 @@ from core.config import get_settings
 from core.exceptions import HireJudgeError
 from core.openapi_docs import TAG_AUTH, build_error_responses
 from core.security import (
+    RequestContext,
+    SystemRole,
     _decode_jwt_unrevoked,
-    create_admin_access_token,
+    create_access_token,
     extract_bearer_token,
+    hash_password,
+    require_authenticated_user,
     revoke_admin_token,
-    verify_admin_access_token,
-    verify_admin_credentials,
+    verify_access_token,
+    verify_password,
 )
 from db.cache import cache_client
+from db.pool import get_db_pool
 from schemas.hirejudge import AdminLogoutResponse, AuthMeResponse
 
 router = APIRouter(prefix="/auth", tags=[TAG_AUTH])
@@ -83,145 +88,210 @@ def reset_login_rate_limit_memory() -> None:
 
 
 class AdminLoginRequest(BaseModel):
-    """HR 管理员账号密码登录请求体。"""
+    """企业统一账号密码登录请求体（按账号角色自动匹配工作台权限）。"""
 
-    username: str = Field(
-        ...,
-        min_length=1,
-        max_length=64,
-        description="HR 管理员登录账号（配置于 `backend/.env` 的 `ADMIN_USERNAME`，默认 `hr_admin`）",
-        examples=["hr_admin"],
-    )
-    password: str = Field(
-        ...,
-        min_length=1,
-        max_length=128,
-        description="HR 管理员登录口令（配置于 `backend/.env` 的 `ADMIN_PASSWORD`）",
-        examples=["HireJudge@2026"],
-    )
+    username: str = Field(..., min_length=1, max_length=64, description="企业登录账号")
+    password: str = Field(..., min_length=1, max_length=128, description="账号口令")
 
 
 class AdminLoginResponse(BaseModel):
-    """HR 管理员登录成功返回的 JWT 凭据信息（前端须仅保存于内存，禁止持久化至 localStorage）。"""
+    """登录成功返回的 JWT 凭据与企业用户档案。"""
 
-    accessToken: str = Field(
-        ...,
-        description="RFC 7519 HS256 JWT 访问令牌，调用受保护接口时以 Authorization: Bearer {accessToken} 携带",
-        examples=["eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJocl9hZG1pbiIsInJvbGUiOiJocl9hZG1pbiJ9.signature"],
-    )
-    tokenType: str = Field(default="Bearer", description="令牌类型，固定为 `Bearer`", examples=["Bearer"])
-    expiresIn: int = Field(..., description="访问令牌有效时长（单位：秒，默认 28800 秒即 8 小时）", examples=[28800])
-    username: str = Field(..., description="已认证管理员用户名", examples=["hr_admin"])
-    role: str = Field(default="hr_admin", description="签发角色标识，固定为 `hr_admin`", examples=["hr_admin"])
+    accessToken: str = Field(..., description="RFC 7519 HS256 JWT 访问令牌")
+    tokenType: str = Field(default="Bearer", description="令牌类型")
+    expiresIn: int = Field(..., description="访问令牌有效时长（秒）")
+    userId: str = Field(..., description="用户 UUID")
+    username: str = Field(..., description="登录账号")
+    displayName: str = Field(..., description="用户展示姓名")
+    department: str = Field(default="", description="所属部门")
+    systemRole: SystemRole = Field(..., description="真实 RBAC 角色：admin / hr / interviewer / approver")
+    role: str = Field(..., description="兼容视图角色：hr_admin 或 interviewer_blind")
+    blindView: bool = Field(..., description="初始盲筛态（面试官/审批主管默认为 true）")
+
+
+class ChangePasswordRequest(BaseModel):
+    """当前登录用户修改个人口令。"""
+
+    currentPassword: str = Field(..., min_length=1, max_length=128)
+    newPassword: str = Field(..., min_length=6, max_length=128)
 
 
 @router.post(
     "/login",
-    summary="HR 管理员登录签发 JWT",
+    summary="统一账号登录并签发 RBAC JWT",
     description=(
-        "校验管理员账号与口令，通过后签发标准 **HS256 JWT** 访问令牌。\n\n"
-        "### 安全与限流机制\n"
-        "- 使用恒定时间比对（`hmac.compare_digest`）防时序侧信道攻击；\n"
-        "- 内置 **IP + 账号滑动窗口防爆破限流**：同一来源在 300 秒窗口内连续失败 5 次即触发 `HTTP 429`；\n"
-        "- 登录成功后自动清空该账号的失败计数；前端应仅在内存中保存令牌并在切回盲筛时主动调用 `/api/v1/auth/logout` 吊销。"
+        "面向全部 4 类企业角色（系统管理员 `admin`、招聘专员 `hr`、业务面试官 `interviewer`、审批主管 `approver`）的唯一登录入口。"
+        "校验数据库 PBKDF2 口令哈希与账号启停态，附带 IP+账号级防暴力破解滑动限流。"
     ),
     response_model=AdminLoginResponse,
-    response_description="签发成功，返回 HS256 Bearer JWT 及有效期",
-    responses=build_error_responses(
-        401,
-        429,
-        overrides={
-            401: ("管理员账号或密码错误", "管理员账号或密码错误，请核对后重试", "INVALID_CREDENTIALS"),
-            429: ("连续登录失败次数超过阈值触发限流", "登录失败次数过多，请 300 秒后再试", "TOO_MANY_LOGIN_ATTEMPTS"),
-        },
-    ),
+    responses=build_error_responses(401, 403, 422, 429),
 )
-async def admin_login(body: AdminLoginRequest, request: Request) -> AdminLoginResponse:
-    """校验 HR 管理员账号密码并签发 HS256 JWT 访问令牌（带防暴力撞库限流）。"""
+async def login_user(body: AdminLoginRequest, request: Request) -> AdminLoginResponse:
+    """统一账号登录并签发带真实用户 ID 与 RBAC 角色的 HS256 JWT。"""
     ip = _client_ip(request)
-    await _check_login_rate_limit(ip, body.username)
+    username = body.username.strip()
+    await _check_login_rate_limit(ip, username)
 
-    if not verify_admin_credentials(body.username, body.password):
-        await _record_login_failure(ip, body.username)
+    pool = await get_db_pool()
+    async with pool.acquire() as conn:
+        row = await conn.fetchrow(
+            """
+            SELECT id::text AS id, username, password_hash, display_name, department, role, is_active
+            FROM users
+            WHERE LOWER(username) = LOWER($1)
+            """,
+            username,
+        )
+
+    if row is None or not verify_password(body.password, str(row["password_hash"] or "")):
+        await _record_login_failure(ip, username)
         raise HireJudgeError(
             status_code=401,
-            detail="管理员账号或密码错误，请核对后重试",
+            detail="账号或密码错误，请核对后重试",
             code="INVALID_CREDENTIALS",
         )
 
-    await _clear_login_failures(ip, body.username)
-    token, expires_in, _jti = create_admin_access_token(body.username.strip())
+    if not row["is_active"]:
+        raise HireJudgeError(
+            status_code=403,
+            detail="该账号已被管理员停用，请联系系统管理员处理",
+            code="ACCOUNT_DISABLED",
+        )
+
+    await _clear_login_failures(ip, username)
+    async with pool.acquire() as conn:
+        await conn.execute("UPDATE users SET last_login_at = NOW() WHERE id = $1::uuid", row["id"])
+
+    srole: SystemRole = row["role"]
+    token, expires_in, _jti = create_access_token(
+        user_id=row["id"],
+        username=row["username"],
+        display_name=row["display_name"],
+        department=row["department"] or "",
+        system_role=srole,
+    )
+    legacy_role = "hr_admin" if srole in ("admin", "hr") else "interviewer_blind"
+    blind_view = srole not in ("admin", "hr")
     return AdminLoginResponse(
         accessToken=token,
         expiresIn=expires_in,
-        username=body.username.strip(),
-        role="hr_admin",
+        userId=row["id"],
+        username=row["username"],
+        displayName=row["display_name"],
+        department=row["department"] or "",
+        systemRole=srole,
+        role=legacy_role,
+        blindView=blind_view,
     )
 
 
 @router.get(
     "/me",
-    summary="探测当前请求 JWT 认证状态",
-    description=(
-        "无副作用的会话探测接口：解析请求头中的 `Authorization: Bearer <JWT>` 并校验签名、有效期与吊销黑名单。\n\n"
-        "- 若未携带 Token 或 Token 已失效/已注销，不会抛出 401/500，而是安全返回 `authenticated: false, role: 'interviewer_blind'`；\n"
-        "- 适用于前端页面初始化时确认管理员登录态。"
-    ),
+    summary="查询当前登录会话与角色权限状态",
     response_model=AuthMeResponse,
-    response_description="当前请求的认证状态、生效角色与过期时间戳",
+    responses=build_error_responses(401),
 )
-async def get_auth_me(
-    authorization: str | None = Header(
-        default=None,
-        alias="Authorization",
-        description="可选，格式 Bearer {HS256_JWT}",
-        examples=["Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9..."],
-    ),
-) -> dict[str, object]:
-    """查询当前请求携带的 JWT 认证状态（无 Token 或失效返回未认证，不抛 500）。"""
+async def auth_me(
+    authorization: str | None = Header(default=None, alias="Authorization"),
+    x_role_mode: str = Header(default="hr_admin", alias="X-Role-Mode"),
+) -> AuthMeResponse:
+    """校验 Bearer JWT 并返回实时数据库中的账号状态与角色信息。"""
     token = extract_bearer_token(authorization)
     if not token:
-        return {"authenticated": False, "role": "interviewer_blind", "username": None}
+        return AuthMeResponse(authenticated=False, role="interviewer_blind")
     try:
-        payload = await verify_admin_access_token(token)
-        return {
-            "authenticated": True,
-            "role": str(payload.get("role") or "hr_admin"),
-            "username": str(payload.get("sub") or "hr_admin"),
-            "exp": int(payload.get("exp") or 0),
-        }
+        payload = await verify_access_token(token)
     except HireJudgeError:
-        return {"authenticated": False, "role": "interviewer_blind", "username": None}
+        return AuthMeResponse(authenticated=False, role="interviewer_blind")
+
+    uid = str(payload.get("uid") or "")
+    srole: SystemRole = payload["srole"]
+    display_name = str(payload.get("name") or payload.get("sub") or "")
+    department = str(payload.get("dept") or "")
+    username = str(payload.get("sub") or "")
+
+    # 二次核验账号未在签发后被管理员停用或改角色
+    if uid:
+        try:
+            pool = await get_db_pool()
+            async with pool.acquire() as conn:
+                row = await conn.fetchrow(
+                    "SELECT username, display_name, department, role, is_active FROM users WHERE id = $1::uuid",
+                    uid,
+                )
+            if row is not None:
+                if not row["is_active"]:
+                    return AuthMeResponse(authenticated=False, role="interviewer_blind")
+                username = row["username"]
+                display_name = row["display_name"]
+                department = row["department"] or ""
+                srole = row["role"]
+        except Exception:
+            pass
+
+    if srole in ("admin", "hr"):
+        blind_view = x_role_mode == "interviewer_blind"
+        legacy_role = "interviewer_blind" if blind_view else "hr_admin"
+    else:
+        blind_view = True
+        legacy_role = "interviewer_blind"
+
+    return AuthMeResponse(
+        authenticated=True,
+        role=legacy_role,
+        system_role=srole,
+        user_id=uid or None,
+        username=username,
+        display_name=display_name,
+        department=department,
+        blind_view=blind_view,
+        exp=int(payload.get("exp") or 0) or None,
+    )
 
 
 @router.post(
     "/logout",
-    summary="管理员注销并立即吊销 JWT",
-    description=(
-        "将请求头中携带的合法管理员 JWT 的 `jti` 同步写入 **进程内存 + Redis 吊销黑名单**（TTL 与原令牌剩余有效期对齐）。\n\n"
-        "- 调用成功后，原令牌即刻作废，后续携带该令牌访问任何管理员接口都会被拒绝并返回 `HTTP 401 TOKEN_REVOKED`；\n"
-        "- 前端从 HR 管理员视角切回「面试官盲筛视角」时也会自动调用本接口。"
-    ),
+    summary="退出登录并立即吊销当前 JWT",
     response_model=AdminLogoutResponse,
-    response_description="注销状态及是否成功拉黑原令牌",
 )
-async def admin_logout(
-    authorization: str | None = Header(
-        default=None,
-        alias="Authorization",
-        description="待吊销的管理员令牌，格式 Bearer {HS256_JWT}",
-        examples=["Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9..."],
-    ),
-) -> dict[str, object]:
-    """注销并立即将当前管理员 JWT 写入 Redis + 内存黑名单使其作废。"""
+async def logout_user(
+    authorization: str | None = Header(default=None, alias="Authorization"),
+) -> AdminLogoutResponse:
+    """立即吊销 Bearer Token（内存 + Redis 黑名单）并清理智能体自动执行态。"""
     token = extract_bearer_token(authorization)
-    jti: str | None = None
     if token:
         try:
-            jti = str(_decode_jwt_unrevoked(token).get("jti") or "") or None
+            payload = _decode_jwt_unrevoked(token)
+            jti = str(payload.get("jti") or "")
+            if jti:
+                await revoke_agent_state_for_jti(jti)
         except HireJudgeError:
-            jti = None
+            pass
     revoked = await revoke_admin_token(token)
-    if jti:
-        await revoke_agent_state_for_jti(jti)
-    return {"status": "ok", "revoked": revoked}
+    return AdminLogoutResponse(status="ok", revoked=revoked)
+
+
+@router.post(
+    "/change-password",
+    summary="修改当前登录用户口令",
+    responses=build_error_responses(401, 422),
+)
+async def change_own_password(
+    body: ChangePasswordRequest,
+    ctx: RequestContext = Depends(require_authenticated_user),
+) -> dict[str, str]:
+    """校验原口令后更新当前用户的 PBKDF2 密码哈希。"""
+    uid = ctx.operator_uuid
+    if uid is None:
+        raise HireJudgeError(401, "当前会话无效，请重新登录", "AUTH_REQUIRED")
+    pool = await get_db_pool()
+    async with pool.acquire() as conn:
+        row = await conn.fetchrow("SELECT password_hash FROM users WHERE id = $1", uid)
+        if row is None or not verify_password(body.currentPassword, str(row["password_hash"] or "")):
+            raise HireJudgeError(401, "原密码不正确", "INVALID_CREDENTIALS")
+        await conn.execute(
+            "UPDATE users SET password_hash = $2, updated_at = NOW() WHERE id = $1",
+            uid,
+            hash_password(body.newPassword),
+        )
+    return {"status": "ok"}

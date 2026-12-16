@@ -485,26 +485,31 @@ async def list_agent_threads_endpoint(
     ctx: RequestContext = Depends(get_request_context),
 ) -> list[AgentThreadSummaryItem]:
     role_mode = "hr_admin" if ctx.is_admin else "interviewer_blind"
+    uid = ctx.operator_uuid
+    include_legacy = ctx.is_sys_admin
     pool = await get_db_pool()
     async with pool.acquire() as conn:
         rows = await conn.fetch(
             """
-            WITH grouped AS (
+            WITH scoped AS (
+                SELECT * FROM agent_runs
+                WHERE role_mode = $1
+                  AND (user_id = $3 OR ($4::boolean AND user_id IS NULL))
+            ),
+            grouped AS (
                 SELECT
                     thread_id,
                     COUNT(*)::int AS turn_count,
                     MIN(created_at) AS first_created_at,
                     MAX(updated_at) AS last_updated_at
-                FROM agent_runs
-                WHERE role_mode = $1
+                FROM scoped
                 GROUP BY thread_id
             ),
             first_msg AS (
                 SELECT DISTINCT ON (thread_id)
                     thread_id,
                     user_message
-                FROM agent_runs
-                WHERE role_mode = $1
+                FROM scoped
                 ORDER BY thread_id, created_at ASC
             ),
             last_run AS (
@@ -512,8 +517,7 @@ async def list_agent_threads_endpoint(
                     thread_id,
                     status,
                     final_answer
-                FROM agent_runs
-                WHERE role_mode = $1
+                FROM scoped
                 ORDER BY thread_id, created_at DESC
             ),
             pending AS (
@@ -540,6 +544,8 @@ async def list_agent_threads_endpoint(
             """,
             role_mode,
             limit,
+            uid,
+            include_legacy,
         )
         pinned_ids = await load_pinned_thread_ids(conn, role_mode)
         titles_map = await load_thread_titles(conn, role_mode)
@@ -589,12 +595,16 @@ async def pin_agent_thread_endpoint(
     ctx: RequestContext = Depends(get_request_context),
 ) -> dict[str, object]:
     role_mode = "hr_admin" if ctx.is_admin else "interviewer_blind"
+    uid = ctx.operator_uuid
+    include_legacy = ctx.is_sys_admin
     pool = await get_db_pool()
     async with pool.acquire() as conn:
         exists = await conn.fetchval(
-            "SELECT 1 FROM agent_runs WHERE thread_id = $1 AND role_mode = $2 LIMIT 1",
+            "SELECT 1 FROM agent_runs WHERE thread_id = $1 AND role_mode = $2 AND (user_id = $3 OR ($4::boolean AND user_id IS NULL)) LIMIT 1",
             thread_id,
             role_mode,
+            uid,
+            include_legacy,
         )
         if not exists:
             raise HireJudgeError(404, "历史会话不存在或无权操作", "THREAD_NOT_FOUND")
@@ -609,7 +619,7 @@ async def pin_agent_thread_endpoint(
 @router.patch(
     "/threads/{thread_id}/title",
     summary="手动重命名指定历史会话（按当前视角隔离持久化）",
-    description="仅允许修改当前 `role_mode` 归属的历史会话标题，标记为手动标题后不会被异步自动命名覆盖。",
+    description="仅允许修改当前用户归属的历史会话标题，标记为手动标题后不会被异步自动命名覆盖。",
     responses=build_error_responses(404, 422),
 )
 async def rename_agent_thread_endpoint(
@@ -621,12 +631,16 @@ async def rename_agent_thread_endpoint(
     if not cleaned:
         raise HireJudgeError(422, "会话标题不能为空", "INVALID_THREAD_TITLE")
     role_mode = "hr_admin" if ctx.is_admin else "interviewer_blind"
+    uid = ctx.operator_uuid
+    include_legacy = ctx.is_sys_admin
     pool = await get_db_pool()
     async with pool.acquire() as conn:
         exists = await conn.fetchval(
-            "SELECT 1 FROM agent_runs WHERE thread_id = $1 AND role_mode = $2 LIMIT 1",
+            "SELECT 1 FROM agent_runs WHERE thread_id = $1 AND role_mode = $2 AND (user_id = $3 OR ($4::boolean AND user_id IS NULL)) LIMIT 1",
             thread_id,
             role_mode,
+            uid,
+            include_legacy,
         )
         if not exists:
             raise HireJudgeError(404, "历史会话不存在或无权操作", "THREAD_NOT_FOUND")
@@ -637,7 +651,7 @@ async def rename_agent_thread_endpoint(
 @router.get(
     "/threads/{thread_id}",
     summary="获取指定历史会话的完整对话轮次、工具轨迹、审批与执行记录",
-    description="严格校验当前 `role_mode` 归属（防越权读取跨视角会话），用于刷新页面或切换历史会话时完整还原对话流。",
+    description="严格校验当前用户归属（防越权读取跨用户会话），用于刷新页面或切换历史会话时完整还原对话流。",
     response_model=AgentThreadDetailResponse,
     responses=build_error_responses(404),
 )
@@ -646,6 +660,8 @@ async def get_agent_thread_detail_endpoint(
     ctx: RequestContext = Depends(get_request_context),
 ) -> AgentThreadDetailResponse:
     role_mode = "hr_admin" if ctx.is_admin else "interviewer_blind"
+    uid = ctx.operator_uuid
+    include_legacy = ctx.is_sys_admin
     pool = await get_db_pool()
     async with pool.acquire() as conn:
         runs = await conn.fetch(
@@ -653,10 +669,13 @@ async def get_agent_thread_detail_endpoint(
             SELECT id, user_message, final_answer, status, steps, created_at, updated_at
             FROM agent_runs
             WHERE thread_id = $1 AND role_mode = $2
+              AND (user_id = $3 OR ($4::boolean AND user_id IS NULL))
             ORDER BY created_at ASC
             """,
             thread_id,
             role_mode,
+            uid,
+            include_legacy,
         )
         if not runs:
             raise HireJudgeError(404, "历史会话不存在或无权访问", "THREAD_NOT_FOUND")
@@ -859,12 +878,16 @@ async def delete_agent_thread_endpoint(
     ctx: RequestContext = Depends(get_request_context),
 ) -> dict[str, object]:
     role_mode = "hr_admin" if ctx.is_admin else "interviewer_blind"
+    uid = ctx.operator_uuid
+    include_legacy = ctx.is_sys_admin
     pool = await get_db_pool()
     async with pool.acquire() as conn:
         res = await conn.execute(
-            "DELETE FROM agent_runs WHERE thread_id = $1 AND role_mode = $2",
+            "DELETE FROM agent_runs WHERE thread_id = $1 AND role_mode = $2 AND (user_id = $3 OR ($4::boolean AND user_id IS NULL))",
             thread_id,
             role_mode,
+            uid,
+            include_legacy,
         )
         if res != "DELETE 0":
             pinned_ids = await load_pinned_thread_ids(conn, role_mode)

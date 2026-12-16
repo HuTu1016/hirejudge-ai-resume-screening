@@ -5,10 +5,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Literal
 from xml.etree import ElementTree as ET
-import pymupdf as fitz
 import mammoth
-import pdfplumber
 from docx import Document
+from core.config import get_settings
 
 logger = logging.getLogger(__name__)
 
@@ -121,6 +120,8 @@ def _extract_docx_text(file_path: Path) -> str:
 
 
 def _extract_pdf_pymupdf(file_path: Path) -> tuple[str, list[tuple[int, int, int]]]:
+    import pymupdf as fitz
+
     doc = fitz.open(str(file_path))
     try:
         if doc.is_encrypted:
@@ -143,6 +144,8 @@ def _extract_pdf_pymupdf(file_path: Path) -> tuple[str, list[tuple[int, int, int
 
 
 def _extract_pdf_pdfplumber(file_path: Path) -> str:
+    import pdfplumber
+
     page_texts: list[str] = []
     with pdfplumber.open(str(file_path)) as pdf:
         for page in pdf.pages:
@@ -153,7 +156,10 @@ def _extract_pdf_pdfplumber(file_path: Path) -> str:
 
 
 def _run_rapidocr_sync(file_path: Path) -> tuple[str, list[tuple[int, int, int]]]:
+    if get_settings().low_memory_mode:
+        return "", []
     try:
+        import pymupdf as fitz
         from rapidocr_onnxruntime import RapidOCR  # type: ignore
     except ImportError:
         return "", []

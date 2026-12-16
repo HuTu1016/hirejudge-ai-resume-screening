@@ -1142,12 +1142,13 @@ async def stream_supervisor_run(
         async with pool.acquire() as conn:
             run_id = await conn.fetchval(
                 """
-                INSERT INTO agent_runs (thread_id, role_mode, view_epoch, token_jti, execution_mode, user_message, status)
-                VALUES ($1, $2, $3, $4, $5, $6, 'running')
+                INSERT INTO agent_runs (thread_id, role_mode, user_id, view_epoch, token_jti, execution_mode, user_message, status)
+                VALUES ($1, $2, $3, $4, $5, $6, $7, 'running')
                 RETURNING id
                 """,
                 tid,
                 role_mode,
+                req_ctx.operator_uuid,
                 req_ctx.view_epoch,
                 req_ctx.token_jti,
                 exec_mode,

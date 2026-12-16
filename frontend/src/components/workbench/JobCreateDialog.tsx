@@ -1,9 +1,9 @@
 import * as React from 'react'
 import { useQueryClient } from '@tanstack/react-query'
-import { Briefcase, Sparkles, AlertTriangle, RotateCcw, SlidersHorizontal } from 'lucide-react'
-import { createJob, parseJobDescription, updateJob } from '@/api/hirejudge'
+import { Briefcase, Sparkles, AlertTriangle, RotateCcw, SlidersHorizontal, Users } from 'lucide-react'
+import { createJob, fetchJobMembers, fetchUsers, parseJobDescription, updateJob, updateJobMembers } from '@/api/hirejudge'
 import { useWorkbenchStore } from '@/stores/workbench-store'
-import type { DimensionWeights } from '@/types/hirejudge'
+import type { DimensionWeights, UserItem } from '@/types/hirejudge'
 import { cn } from '@/lib/utils'
 import {
   Dialog,
@@ -177,6 +177,34 @@ export function JobCreateDialog() {
   const [isParsing, setIsParsing] = React.useState(false)
   const [isSaving, setIsSaving] = React.useState(false)
   const [errorMsg, setErrorMsg] = React.useState<string | null>(null)
+  const [assignableUsers, setAssignableUsers] = React.useState<UserItem[]>([])
+  const [selectedMemberIds, setSelectedMemberIds] = React.useState<string[]>([])
+
+  React.useEffect(() => {
+    if (!jobCreateDialogOpen) return
+    let cancelled = false
+    void fetchUsers({ roleMode: role, viewEpoch })
+      .then((list) => {
+        if (!cancelled) {
+          setAssignableUsers(
+            list.filter((u) => u.isActive && (u.role === 'interviewer' || u.role === 'approver'))
+          )
+        }
+      })
+      .catch(() => {})
+    if (editingJob) {
+      void fetchJobMembers(editingJob.id, { roleMode: role, viewEpoch })
+        .then((members) => {
+          if (!cancelled) setSelectedMemberIds(members.map((m) => m.userId))
+        })
+        .catch(() => {})
+    } else {
+      setSelectedMemberIds([])
+    }
+    return () => {
+      cancelled = true
+    }
+  }, [jobCreateDialogOpen, editingJob, role, viewEpoch])
 
   React.useEffect(() => {
     if (!jobCreateDialogOpen) return
@@ -327,6 +355,9 @@ export function JobCreateDialog() {
     try {
       if (editingJob) {
         const saved = await updateJob(editingJob.id, payload, { roleMode: role, viewEpoch })
+        if (assignableUsers.length > 0) {
+          await updateJobMembers(saved.id, selectedMemberIds, { roleMode: role, viewEpoch }).catch(() => {})
+        }
         await Promise.all([
           queryClient.invalidateQueries({ queryKey: ['jobs'] }),
           queryClient.invalidateQueries({ queryKey: ['candidateFeed'] }),
@@ -336,6 +367,9 @@ export function JobCreateDialog() {
         showToast(`已保存岗位「${saved.title}」的修改并同步评估规则`)
       } else {
         const created = await createJob(payload, { roleMode: role, viewEpoch })
+        if (selectedMemberIds.length > 0) {
+          await updateJobMembers(created.id, selectedMemberIds, { roleMode: role, viewEpoch }).catch(() => {})
+        }
         await queryClient.invalidateQueries({ queryKey: ['jobs'] })
         setActiveJobId(created.id)
         setJobCreateDialogOpen(false)
@@ -603,6 +637,39 @@ export function JobCreateDialog() {
               />
             </div>
           </div>
+
+          {assignableUsers.length > 0 && (
+            <div className="rounded-2xl border border-border-subtle bg-surface/80 px-3.5 py-3">
+              <div className="mb-2 flex items-center gap-1.5 text-xs font-medium text-ink-primary">
+                <Users className="h-3.5 w-3.5 text-ink-muted" aria-hidden="true" />
+                <span>岗位协作成员授权（面试官与审批主管可见范围）</span>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {assignableUsers.map((u) => {
+                  const checked = selectedMemberIds.includes(u.id)
+                  return (
+                    <button
+                      key={u.id}
+                      type="button"
+                      onClick={() =>
+                        setSelectedMemberIds((prev) =>
+                          prev.includes(u.id) ? prev.filter((id) => id !== u.id) : [...prev, u.id]
+                        )
+                      }
+                      className={cn(
+                        'rounded-full border px-3 py-1 text-xs transition-colors',
+                        checked
+                          ? 'border-[#18181b] bg-[#18181b] text-white'
+                          : 'border-border-subtle bg-canvas text-ink-secondary hover:border-border-control hover:text-ink-primary'
+                      )}
+                    >
+                      {u.displayName}（{u.role === 'approver' ? '审批主管' : '面试官'}）
+                    </button>
+                  )
+                })}
+              </div>
+            </div>
+          )}
 
           <DialogFooter className="pt-2">
             <Button type="button" variant="ghost" onClick={() => setJobCreateDialogOpen(false)}>

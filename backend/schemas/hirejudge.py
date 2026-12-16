@@ -205,16 +205,74 @@ class ResetQuotaCacheResponse(CamelModel):
 
 
 class AuthMeResponse(CamelModel):
-    """当前请求 JWT 会话状态响应体。"""
+    """当前请求 JWT 会话状态响应体（覆盖四类企业角色）。"""
 
-    authenticated: bool = Field(..., description="当前请求是否通过了有效的 HR 管理员 JWT 认证", examples=[True])
+    authenticated: bool = Field(..., description="当前请求是否通过有效 JWT 认证", examples=[True])
     role: Literal["interviewer_blind", "hr_admin"] = Field(
         ...,
-        description="当前生效角色：`hr_admin`（已认证管理员）或 `interviewer_blind`（未认证/默认盲筛）",
+        description="兼容视图模式：`hr_admin` 或 `interviewer_blind`",
         examples=["hr_admin"],
     )
-    username: str | None = Field(default=None, description="已认证管理员用户名，未认证时为 null", examples=["hr_admin"])
-    exp: int | None = Field(default=None, description="JWT 过期时间戳（Unix 秒，未认证时为 null）", examples=[1796148000])
+    system_role: Literal["admin", "hr", "interviewer", "approver"] | None = Field(
+        default=None,
+        description="真实企业 RBAC 角色：admin / hr / interviewer / approver",
+    )
+    user_id: str | None = Field(default=None, description="当前登录用户 UUID")
+    username: str | None = Field(default=None, description="当前登录账号", examples=["hr_admin"])
+    display_name: str | None = Field(default=None, description="用户姓名/展示名", examples=["系统管理员"])
+    department: str | None = Field(default=None, description="所属部门", examples=["人力资源与管理中心"])
+    blind_view: bool = Field(default=True, description="是否处于盲筛隐藏明文态（面试官恒为 true）")
+    exp: int | None = Field(default=None, description="JWT 过期时间戳（Unix 秒）", examples=[1796148000])
+
+
+class UserItem(CamelModel):
+    """系统账号信息（严禁返回密码哈希）。"""
+
+    id: str
+    username: str
+    display_name: str
+    department: str = ""
+    role: Literal["admin", "hr", "interviewer", "approver"]
+    is_active: bool = True
+    last_login_at: str | None = None
+    created_at: str = ""
+
+
+class CreateUserRequest(CamelModel):
+    """新增企业账号请求体（仅系统管理员）。"""
+
+    username: str = Field(..., min_length=2, max_length=64)
+    password: str = Field(..., min_length=6, max_length=128)
+    display_name: str = Field(..., min_length=1, max_length=80)
+    department: str = Field(default="综合业务部", max_length=80)
+    role: Literal["admin", "hr", "interviewer", "approver"] = "interviewer"
+
+
+class UpdateUserRequest(CamelModel):
+    """编辑账号信息、角色或重置密码请求体（仅系统管理员）。"""
+
+    display_name: str | None = Field(default=None, min_length=1, max_length=80)
+    department: str | None = Field(default=None, max_length=80)
+    role: Literal["admin", "hr", "interviewer", "approver"] | None = None
+    is_active: bool | None = None
+    password: str | None = Field(default=None, min_length=6, max_length=128)
+
+
+class JobMemberItem(CamelModel):
+    """岗位协作可见成员（面试官 / 审批主管）。"""
+
+    user_id: str
+    username: str
+    display_name: str
+    department: str = ""
+    role: Literal["admin", "hr", "interviewer", "approver"]
+    member_role: Literal["owner", "interviewer", "approver"] = "interviewer"
+
+
+class UpdateJobMembersRequest(CamelModel):
+    """更新岗位可见协作成员列表。"""
+
+    user_ids: list[str] = Field(default_factory=list, description="被授权查看/参与该岗位的用户 UUID 列表")
 
 
 class AdminLogoutResponse(CamelModel):
@@ -260,6 +318,7 @@ class JobProfile(CamelModel):
 
     id: str = Field(..., description="岗位全局唯一 UUID", examples=["7d8a3f92-2c18-4f6a-9a3b-1234567890ab"])
     title: str = Field(..., description="岗位名称", examples=["高级 Python 后端与大模型智能体工程师"])
+    status: str = Field(default="active", description="岗位生命周期状态（active / draft / archived）")
     department: str = Field(default="", description="所属部门名称", examples=["AI 平台研发部"])
     description: str = Field(default="", description="岗位职责与任职要求完整正文（JD）")
     capabilities: list[str] = Field(
@@ -765,6 +824,7 @@ class PiiAuditLogItem(CamelModel):
         examples=["unlock_pii"],
     )
     role_mode: str = Field(..., description="执行动作时的角色视角（如 `hr_admin`）", examples=["hr_admin"])
+    operator_name: str | None = Field(default=None, description="真实经办人姓名与账号（审计到人）")
     view_epoch: int = Field(..., description="执行动作时前端携带的视角代次号 `X-View-Epoch`", examples=[2])
     reason: str = Field(..., description="操作原因或人工校准说明", examples=["HR 管理员抽屉内按需解敏查看"])
     created_at: str = Field(..., description="审计落库时间戳（只追加不可 UPDATE/DELETE）", examples=["2026-12-01 10:15:30+00"])

@@ -3234,21 +3234,21 @@ export function CopilotPanel({
                                               {tr.live ? (
                                                 <span className="thinking-dot animate-pulse" />
                                               ) : isFail ? (
-                                                <AlertCircle size={13} className="text-[#dc2626]" />
+                                                <AlertCircle size={13} className="text-[#71717a]" />
                                               ) : tr.stage === 'thinking' ? (
-                                                <Brain size={13} className="text-[#4f46e5]" />
+                                                <Brain size={13} className="text-[#71717a]" />
                                               ) : tr.stage === 'planning' ? (
-                                                <CheckCircle2 size={13} className="text-[#0369a1]" />
+                                                <CheckCircle2 size={13} className="text-[#71717a]" />
                                               ) : tr.stage === 'orchestration' ? (
-                                                <Zap size={13} className="text-[#6d28d9]" />
+                                                <Zap size={13} className="text-[#71717a]" />
                                               ) : tr.stage === 'sub_agent' ? (
-                                                <Bot size={13} className="text-[#27272a]" />
+                                                <Bot size={13} className="text-[#52525b]" />
                                               ) : tr.stage === 'reflection' ? (
-                                                <RotateCcw size={13} className="text-[#b45309]" />
+                                                <RotateCcw size={13} className="text-[#71717a]" />
                                               ) : tr.stage === 'synthesis' ? (
-                                                <CheckCircle2 size={13} className="text-[#15803d]" />
+                                                <CheckCircle2 size={13} className="text-[#71717a]" />
                                               ) : (
-                                                <Terminal size={13} className="text-[#52525b]" />
+                                                <Terminal size={13} className="text-[#71717a]" />
                                               )}
                                             </span>
                                             <span
@@ -3319,7 +3319,7 @@ export function CopilotPanel({
                                 {hasLiveThinking && (
                                   <div className="trace-thinking-box">
                                     <div className="trace-thinking-head">
-                                      <Brain size={12.5} className="text-[#4f46e5]" aria-hidden />
+                                      <Brain size={12.5} className="text-[#71717a]" aria-hidden />
                                       <span className="trace-stage-pill is-thinking">Thinking</span>
                                       <span>模型实时推理中…</span>
                                     </div>
@@ -3331,20 +3331,20 @@ export function CopilotPanel({
 
                             {turn.plan.length > 0 && !hasPlanningInTrace && (
                               <div className="my-2.5 rounded-xl border border-[#ebebee] bg-[#fafafa] px-3.5 py-2.5 text-[12.5px]">
-                                <div className="mb-1.5 flex items-center gap-2 font-semibold text-[#18181b]">
+                                <div className="mb-1.5 flex items-center gap-2 font-semibold text-[#52525b]">
                                   <span className="trace-stage-pill is-planning">Planning</span>
                                   <span>执行计划</span>
                                 </div>
                                 <ul className="space-y-1">
                                   {turn.plan.map((p) => (
-                                    <li key={p.id} className="flex items-center gap-2 text-[#3f3f46]">
+                                    <li key={p.id} className="flex items-center gap-2 text-[#52525b]">
                                       <span
                                         className={cn(
                                           'inline-flex h-4 w-4 items-center justify-center rounded-full border text-[10px]',
                                           p.status === 'done'
-                                            ? 'border-[#15803d] bg-[#15803d] text-white'
+                                            ? 'border-[#71717a] bg-[#71717a] text-white'
                                             : p.status === 'in_progress'
-                                              ? 'border-[#1d4ed8] text-[#1d4ed8]'
+                                              ? 'border-[#52525b] text-[#52525b]'
                                               : 'border-[#d4d4d8] text-[#71717a]'
                                         )}
                                         aria-hidden

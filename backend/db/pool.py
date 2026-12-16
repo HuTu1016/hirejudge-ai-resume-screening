@@ -13,23 +13,23 @@ _migrations_applied: bool = False
 
 
 async def _apply_idempotent_migrations(pool: asyncpg.Pool) -> None:
-    """在连接池就绪后幂等执行 backend/db/migrations/*.sql，保证存量数据卷平滑升级。"""
+    """在连接池就绪后自动初始化空库基础表（Neon/云端托管库）并幂等执行 backend/db/migrations/*.sql。"""
     global _migrations_applied
     if _migrations_applied:
         return
-    mig_dir = Path(__file__).resolve().parent / "migrations"
-    if not mig_dir.exists():
-        _migrations_applied = True
-        return
-    sql_files = sorted(mig_dir.glob("*.sql"))
-    if not sql_files:
-        _migrations_applied = True
-        return
+    base_dir = Path(__file__).resolve().parent
+    schema_file = base_dir / "schema.sql"
+    mig_dir = base_dir / "migrations"
     async with pool.acquire() as conn:
-        for sql_file in sql_files:
-            sql_text = sql_file.read_text(encoding="utf-8")
-            await conn.execute(sql_text)
-            logger.info("Applied idempotent DB migration: %s", sql_file.name)
+        has_base_tables = await conn.fetchval("SELECT to_regclass('public.jobs') IS NOT NULL")
+        if not has_base_tables and schema_file.exists():
+            await conn.execute(schema_file.read_text(encoding="utf-8"))
+            logger.info("Bootstrapped base PostgreSQL schema from schema.sql.")
+        if mig_dir.exists():
+            for sql_file in sorted(mig_dir.glob("*.sql")):
+                sql_text = sql_file.read_text(encoding="utf-8")
+                await conn.execute(sql_text)
+                logger.info("Applied idempotent DB migration: %s", sql_file.name)
     _migrations_applied = True
 
 
@@ -52,10 +52,13 @@ async def init_db_pool() -> asyncpg.Pool | None:
         _pool = await asyncpg.create_pool(
             dsn=settings.asyncpg_dsn,
             min_size=1,
-            max_size=10,
-            timeout=5.0,
+            max_size=8,
+            timeout=15.0,
+            max_inactive_connection_lifetime=240.0,
         )
         await _apply_idempotent_migrations(_pool)
+        from core.security import ensure_default_users
+        await ensure_default_users(_pool)
         logger.info("PostgreSQL asyncpg pool initialized.")
         return _pool
     except Exception as exc:

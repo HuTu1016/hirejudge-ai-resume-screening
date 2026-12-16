@@ -1,5 +1,52 @@
 export type RoleMode = 'interviewer_blind' | 'hr_admin'
 
+export type SystemRole = 'admin' | 'hr' | 'interviewer' | 'approver'
+
+export interface AuthUser {
+  id: string
+  username: string
+  displayName: string
+  department: string
+  systemRole: SystemRole
+  blindView: boolean
+}
+
+export interface UserItem {
+  id: string
+  username: string
+  displayName: string
+  department: string
+  role: SystemRole
+  isActive: boolean
+  lastLoginAt: string | null
+  createdAt: string
+}
+
+export interface CreateUserInput {
+  username: string
+  password: string
+  displayName: string
+  department: string
+  role: SystemRole
+}
+
+export interface UpdateUserInput {
+  displayName?: string
+  department?: string
+  role?: SystemRole
+  isActive?: boolean
+  password?: string
+}
+
+export interface JobMemberItem {
+  userId: string
+  username: string
+  displayName: string
+  department: string
+  role: SystemRole
+  memberRole: 'owner' | 'interviewer' | 'approver'
+}
+
 export type RecommendationTier = '强烈推荐' | '建议复核' | '不予推荐'
 
 export type StatusBadgeKind =
@@ -35,6 +82,7 @@ export interface DimensionWeights {
 export interface JobProfile {
   id: string
   title: string
+  status?: 'active' | 'draft' | 'archived'
   department?: string
   description?: string
   capabilities: string[]
@@ -215,6 +263,7 @@ export interface PiiAuditLogItem {
   candidateCode: string | null
   action: string
   roleMode: string
+  operatorName?: string | null
   viewEpoch: number
   reason: string
   createdAt: string

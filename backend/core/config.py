@@ -1,5 +1,6 @@
 from dataclasses import dataclass
 from functools import lru_cache
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -53,6 +54,7 @@ class Settings(BaseSettings):
     login_rate_limit_max_attempts: int = 5
     login_rate_limit_window_seconds: int = 300
     cors_allow_origins: str = "http://127.0.0.1:5173,http://localhost:5173"
+    cors_allow_origin_regex: str = ""
     enable_api_docs: bool = True
 
     # 第一优先：天翼 AI 开放平台（星辰大模型）
@@ -70,6 +72,7 @@ class Settings(BaseSettings):
     llm_timeout_seconds: float = 35.0
 
     embedding_model: str = "BAAI/bge-small-zh-v1.5"
+    low_memory_mode: bool = False
     batch_concurrency: int = 3
     enable_eval_lab: bool = True
     upload_dir: str = "uploads"
@@ -125,7 +128,17 @@ class Settings(BaseSettings):
 
     @property
     def asyncpg_dsn(self) -> str:
-        return self.database_url.replace("postgresql+asyncpg://", "postgresql://", 1)
+        raw = self.database_url.replace("postgresql+asyncpg://", "postgresql://", 1).strip()
+        # Neon Serverless 默认连接串可能携带 asyncpg 不识别的 channel_binding 参数，需安全剥离同时保留 sslmode
+        parts = urlsplit(raw)
+        if not parts.query:
+            return raw
+        filtered = [
+            (k, v)
+            for k, v in parse_qsl(parts.query, keep_blank_values=True)
+            if k.lower() != "channel_binding"
+        ]
+        return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(filtered), parts.fragment))
 
     @property
     def psycopg_dsn(self) -> str:

@@ -68,9 +68,10 @@ async def init_agent_checkpointer() -> BaseCheckpointSaver:
         settings = get_settings()
         pool = AsyncConnectionPool(
             conninfo=settings.psycopg_dsn,
-            min_size=2,
-            max_size=12,
-            timeout=5.0,
+            min_size=1,
+            max_size=6,
+            timeout=15.0,
+            max_idle=240.0,
             open=False,
             kwargs={
                 "autocommit": True,
@@ -78,7 +79,7 @@ async def init_agent_checkpointer() -> BaseCheckpointSaver:
                 "row_factory": dict_row,
             },
         )
-        await pool.open(wait=True, timeout=5.0)
+        await pool.open(wait=True, timeout=15.0)
         saver = AsyncPostgresSaver(pool)
         await saver.setup()
 

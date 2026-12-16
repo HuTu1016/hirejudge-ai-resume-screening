@@ -2,14 +2,21 @@ import io
 import json
 from typing import Literal
 from uuid import UUID
-from fastapi import APIRouter, Depends, Path as ApiPath
+from fastapi import APIRouter, Depends, Path as ApiPath, Query
 from fastapi.responses import StreamingResponse
 from openpyxl import Workbook
 from pydantic import Field
 from agents.job_agent import parse_jd_to_job_draft
 from core.exceptions import HireJudgeError
 from core.openapi_docs import TAG_JOBS, build_error_responses
-from core.security import RequestContext, decrypt_pii, get_request_context, require_hr_admin
+from core.security import (
+    RequestContext,
+    assert_job_accessible,
+    decrypt_pii,
+    get_request_context,
+    require_authenticated_user,
+    require_hr_admin,
+)
 from db.cache import cache_client
 from db.pool import get_db_pool
 from schemas.common import CamelModel
@@ -62,6 +69,7 @@ def _row_to_job_profile(row: dict) -> JobProfile:
     return JobProfile(
         id=str(row["id"]),
         title=row["title"],
+        status=str(row.get("status") or "active"),
         department=str(row.get("department") or ""),
         description=str(row.get("description") or ""),
         capabilities=[str(x) for x in caps],
@@ -124,19 +132,48 @@ _DEFAULT_JOBS = [
     "",
     summary="获取招聘岗位列表",
     description=(
-        "查询所有未归档的招聘岗位档案（含核心能力标签、四维评估权重、一票否决硬门槛与红线关键词），按更新时间倒序返回。"
+        "按生命周期状态筛选招聘岗位档案（默认 `active` 返回所有未归档岗位；`archived` 仅返回已归档岗位；`all` 返回全部岗位），按更新时间倒序返回。"
     ),
     response_model=list[JobProfile],
-    response_description="未归档岗位档案列表",
+    response_description="招聘岗位档案列表",
     responses=build_error_responses(503),
 )
-async def list_jobs() -> list[JobProfile]:
-    """获取全部未归档的招聘岗位与规则配置列表（不再自动灌入演示假岗位）。"""
+async def list_jobs(
+    status: Literal["active", "archived", "all"] = Query(
+        default="active",
+        description="岗位状态筛选：active（在招/未归档）、archived（已归档）、all（全部）",
+    ),
+    ctx: RequestContext = Depends(require_authenticated_user),
+) -> list[JobProfile]:
+    """按状态与当前用户角色可见范围获取招聘岗位列表。"""
     pool = await get_db_pool()
     async with pool.acquire() as conn:
-        rows = await conn.fetch(
-            "SELECT * FROM jobs WHERE status != 'archived' ORDER BY updated_at DESC"
-        )
+        if not ctx.can_view_all_jobs:
+            uid = ctx.operator_uuid
+            if uid is None:
+                return []
+            rows = await conn.fetch(
+                """
+                SELECT j.*
+                FROM jobs j
+                JOIN job_members jm ON jm.job_id = j.id
+                WHERE jm.user_id = $1 AND j.status != 'archived'
+                ORDER BY j.updated_at DESC
+                """,
+                uid,
+            )
+        elif status == "archived":
+            rows = await conn.fetch(
+                "SELECT * FROM jobs WHERE status = 'archived' ORDER BY updated_at DESC"
+            )
+        elif status == "all":
+            rows = await conn.fetch(
+                "SELECT * FROM jobs ORDER BY updated_at DESC"
+            )
+        else:
+            rows = await conn.fetch(
+                "SELECT * FROM jobs WHERE status != 'archived' ORDER BY updated_at DESC"
+            )
     return [_row_to_job_profile(dict(r)) for r in rows]
 
 
@@ -368,12 +405,13 @@ async def get_candidate_feed(
         description="目标招聘岗位 UUID",
         examples=["7d8a3f92-2c18-4f6a-9a3b-1234567890ab"],
     ),
-    _ctx: RequestContext = Depends(get_request_context),
+    ctx: RequestContext = Depends(get_request_context),
 ) -> CandidateFeedResponse:
-    """查询指定岗位的候选人排行、漏斗统计与隔离区文档。"""
+    """查询指定岗位的候选人排行、漏斗统计与隔离区文档（含岗位级数据权限校验）。"""
     jid = _validate_uuid(job_id)
     pool = await get_db_pool()
     async with pool.acquire() as conn:
+        await assert_job_accessible(conn, ctx, jid)
         job_row = await conn.fetchrow("SELECT * FROM jobs WHERE id = $1", jid)
         if not job_row:
             raise HireJudgeError(404, "岗位不存在", "JOB_NOT_FOUND")
@@ -573,11 +611,13 @@ async def recalculate_job_weights(
             if not body.preserve_overrides:
                 await conn.execute(
                     """
-                    INSERT INTO pii_audit_logs (job_id, action, role_mode, view_epoch, reason, details)
-                    VALUES ($1, 'score_override_reset', $2, $3, '规则重算清空人工校准分', $4::jsonb)
+                    INSERT INTO pii_audit_logs (job_id, action, role_mode, operator_user_id, operator_name, view_epoch, reason, details)
+                    VALUES ($1, 'score_override_reset', $2, $3, $4, $5, '规则重算清空人工校准分', $6::jsonb)
                     """,
                     jid,
                     ctx.role_mode,
+                    ctx.operator_uuid,
+                    ctx.operator_label,
                     ctx.view_epoch,
                     json.dumps({"weights": weights.model_dump()}, ensure_ascii=False),
                 )
@@ -635,6 +675,7 @@ async def export_candidates_excel(
     pool = await get_db_pool()
 
     async with pool.acquire() as conn:
+        await assert_job_accessible(conn, ctx, jid)
         rows = await conn.fetch(
             """
             SELECT r.id, r.candidate_code, r.school_plaintext, r.masked_display_profile,
@@ -765,10 +806,84 @@ async def update_job_status(
     pool = await get_db_pool()
     async with pool.acquire() as conn:
         row = await conn.fetchrow(
-            "UPDATE jobs SET status = $2 WHERE id = $1 RETURNING id::text AS id, title, status",
+            "UPDATE jobs SET status = $2, updated_at = NOW() WHERE id = $1 RETURNING id::text AS id, title, status",
             jid,
             new_status,
         )
     if row is None:
         raise HireJudgeError(404, "岗位不存在", "JOB_NOT_FOUND")
+    await cache_client.delete(f"hirejudge:job:{row['id']}:profile")
     return JobStatusUpdateResponse(id=row["id"], title=row["title"], status=row["status"])
+
+
+class JobDeleteResponse(CamelModel):
+    """彻底删除已归档岗位回执。"""
+
+    id: str = Field(..., description="已删除岗位 UUID")
+    title: str = Field(..., description="已删除岗位名称")
+    deleted_resumes: int = Field(default=0, description="同步清理的关联简历数量")
+
+
+@router.delete(
+    "/{job_id}",
+    summary="彻底删除已归档岗位",
+    description=(
+        "**权限要求**：仅限 **HR 管理员视角**。\n\n"
+        "安全约束：仅允许彻底删除已处于 `archived`（已归档）状态且无运行中任务的岗位，将在单事务内按外键依赖顺序级联清理该岗位下的简历、评分、发件、Offer 与隔离区记录（合规审计日志保留不可篡改）。"
+    ),
+    response_model=JobDeleteResponse,
+    responses=build_error_responses(401, 403, 404, 409),
+)
+async def delete_archived_job(
+    job_id: str = ApiPath(..., description="目标已归档岗位 UUID"),
+    ctx: RequestContext = Depends(require_hr_admin),
+) -> JobDeleteResponse:
+    """单事务安全彻底删除已归档岗位及其关联业务记录。"""
+    jid = _validate_uuid(job_id)
+    pool = await get_db_pool()
+    async with pool.acquire() as conn:
+        async with conn.transaction():
+            job_row = await conn.fetchrow(
+                "SELECT id, title, status FROM jobs WHERE id = $1 FOR UPDATE",
+                jid,
+            )
+            if job_row is None:
+                raise HireJudgeError(404, "岗位不存在", "JOB_NOT_FOUND")
+            if job_row["status"] != "archived":
+                raise HireJudgeError(
+                    409,
+                    "请先归档该岗位，再执行彻底删除操作",
+                    "JOB_NOT_ARCHIVED",
+                )
+
+            running = await conn.fetchval(
+                "SELECT EXISTS(SELECT 1 FROM background_tasks WHERE job_id = $1 AND status IN ('queued', 'running'))",
+                jid,
+            )
+            if running:
+                raise HireJudgeError(
+                    409,
+                    "该岗位存在运行中的批处理任务，请等待完成后再删除",
+                    "TASK_CONFLICT",
+                )
+
+            deleted_resumes = int(
+                await conn.fetchval("SELECT COUNT(*) FROM resumes WHERE job_id = $1", jid) or 0
+            )
+            # 按严格外键依赖顺序清理子表（不触碰只追加的 pii_audit_logs 合规审计表）
+            await conn.execute("DELETE FROM offer_records WHERE job_id = $1", jid)
+            await conn.execute("DELETE FROM email_outbox_logs WHERE job_id = $1", jid)
+            await conn.execute("DELETE FROM talent_pool_entries WHERE source_job_id = $1", jid)
+            await conn.execute("DELETE FROM batch_task_items WHERE job_id = $1", jid)
+            await conn.execute("DELETE FROM background_tasks WHERE job_id = $1", jid)
+            await conn.execute("DELETE FROM screenings WHERE job_id = $1", jid)
+            await conn.execute("DELETE FROM resumes WHERE job_id = $1", jid)
+            await conn.execute("DELETE FROM quarantined_documents WHERE job_id = $1", jid)
+            await conn.execute("DELETE FROM jobs WHERE id = $1", jid)
+
+    await cache_client.delete(f"hirejudge:job:{jid}:profile")
+    return JobDeleteResponse(
+        id=str(jid),
+        title=str(job_row["title"]),
+        deleted_resumes=deleted_resumes,
+    )

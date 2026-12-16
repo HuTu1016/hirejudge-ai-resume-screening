@@ -1,0 +1,32 @@
+services:
+  - type: web
+    name: hirejudge-api
+    runtime: docker
+    plan: free
+    region: singapore
+    dockerfilePath: ./backend/Dockerfile
+    dockerContext: ./backend
+    healthCheckPath: /api/v1/health
+    envVars:
+      - key: LOW_MEMORY_MODE
+        value: "true"
+      - key: REDIS_URL
+        value: ""
+      - key: UPLOAD_DIR
+        value: "/tmp/uploads"
+      - key: CORS_ALLOW_ORIGINS
+        value: "https://hirejudge-web.hirejudge-frontend.workers.dev"
+      - key: CORS_ALLOW_ORIGIN_REGEX
+        value: "^https://.*\\.(workers\\.dev|pages\\.dev|vercel\\.app)$"
+      - key: DATABASE_URL
+        sync: false
+      - key: JWT_SECRET_KEY
+        sync: false
+      - key: PII_VAULT_AES_KEY
+        sync: false
+      - key: ADMIN_PASSWORD
+        sync: false
+      - key: TELEAI_API_KEY
+        sync: false
+      - key: DASHSCOPE_API_KEY
+        sync: false

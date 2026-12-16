@@ -2,7 +2,7 @@ import json
 from fastapi import APIRouter, Depends
 
 from core.openapi_docs import TAG_EVAL, build_error_responses
-from core.security import RequestContext, require_hr_admin
+from core.security import RequestContext, require_authenticated_user, require_sys_admin
 from db.pool import get_db_pool
 from pipeline.eval_runner import execute_golden_gate_suite
 from schemas.hirejudge import EvalGateMetric, EvalRunSnapshot
@@ -33,7 +33,9 @@ def _parse_json(val: object, default: object) -> object:
     response_description="按版本升序、时间倒序排列的评测快照列表",
     responses=build_error_responses(503),
 )
-async def list_eval_runs() -> list[EvalRunSnapshot]:
+async def list_eval_runs(
+    _ctx: RequestContext = Depends(require_authenticated_user),
+) -> list[EvalRunSnapshot]:
     """查询各版本九项量化门控评测结果快照。"""
     pool = await get_db_pool()
     async with pool.acquire() as conn:
@@ -92,8 +94,8 @@ async def list_eval_runs() -> list[EvalRunSnapshot]:
     responses=build_error_responses(401, 403, 503),
 )
 async def trigger_eval_suite(
-    _ctx: RequestContext = Depends(require_hr_admin),
+    _ctx: RequestContext = Depends(require_sys_admin),
 ) -> list[EvalRunSnapshot]:
     """管理员手动触发九项量化门控评测套件并写入数据库。"""
     await execute_golden_gate_suite(persist_to_db=True)
-    return await list_eval_runs()
+    return await list_eval_runs(_ctx=_ctx)

@@ -17,7 +17,14 @@ from fastapi.responses import FileResponse
 from core.config import get_settings
 from core.exceptions import HireJudgeError
 from core.openapi_docs import TAG_OFFERS, build_error_responses
-from core.security import RequestContext, decrypt_pii, require_hr_admin
+from core.security import (
+    RequestContext,
+    assert_job_accessible,
+    decrypt_pii,
+    require_hr_admin,
+    require_offer_approver,
+    require_offer_viewer,
+)
 from db.pool import get_db_pool
 from pipeline.mail_service import (
     MailAttachment,
@@ -316,12 +323,35 @@ async def create_offer_and_start_approval(
 )
 async def list_offers(
     job_id: str | None = Query(default=None, alias="jobId", description="可选，按岗位 UUID 过滤"),
-    _ctx: RequestContext = Depends(require_hr_admin),
+    ctx: RequestContext = Depends(require_offer_viewer),
 ) -> list[OfferRecordItem]:
-    """查询 Offer 审批与电子签约记录列表。"""
+    """查询 Offer 审批与电子签约记录列表（审批主管仅看被授权岗位的 Offer）。"""
     pool = await get_db_pool()
     async with pool.acquire() as conn:
-        if job_id:
+        if not ctx.can_view_all_jobs:
+            uid = ctx.operator_uuid
+            if uid is None:
+                return []
+            if job_id:
+                jid = _parse_uuid(job_id, "jobId")
+                await assert_job_accessible(conn, ctx, jid)
+                ids = await conn.fetch(
+                    "SELECT id FROM offer_records WHERE job_id = $1 ORDER BY updated_at DESC LIMIT 50",
+                    jid,
+                )
+            else:
+                ids = await conn.fetch(
+                    """
+                    SELECT o.id
+                    FROM offer_records o
+                    JOIN job_members jm ON jm.job_id = o.job_id
+                    WHERE jm.user_id = $1
+                    ORDER BY o.updated_at DESC
+                    LIMIT 50
+                    """,
+                    uid,
+                )
+        elif job_id:
             jid = _parse_uuid(job_id, "jobId")
             ids = await conn.fetch(
                 "SELECT id FROM offer_records WHERE job_id = $1 ORDER BY updated_at DESC LIMIT 50",
@@ -348,9 +378,9 @@ async def list_offers(
 async def approve_offer_step(
     offer_id: str = ApiPath(..., description="Offer 记录 UUID"),
     body: OfferActionRequest = Body(default_factory=OfferActionRequest),
-    ctx: RequestContext = Depends(require_hr_admin),
+    ctx: RequestContext = Depends(require_offer_approver),
 ) -> OfferRecordItem:
-    """同意当前待审 Offer 节点；终审通过自动签发正式电子 Offer。"""
+    """同意当前待审 Offer 节点（审批主管或系统管理员）；终审通过自动签发正式电子 Offer。"""
     oid = _parse_uuid(offer_id, "offerId")
     settings = get_settings()
     pool = await get_db_pool()
@@ -360,6 +390,7 @@ async def approve_offer_step(
             offer_row = await conn.fetchrow("SELECT * FROM offer_records WHERE id = $1 FOR UPDATE", oid)
             if not offer_row:
                 raise HireJudgeError(404, "Offer 记录不存在", "OFFER_NOT_FOUND")
+            await assert_job_accessible(conn, ctx, offer_row["job_id"])
             if offer_row["status"] != "pending_approval":
                 raise HireJudgeError(409, f"当前 Offer 状态为 {offer_row['status']}，无法执行审批通过", "OFFER_STATE_CONFLICT")
 
@@ -476,12 +507,14 @@ async def approve_offer_step(
 
             await conn.execute(
                 """
-                INSERT INTO pii_audit_logs (job_id, candidate_code, action, role_mode, view_epoch, reason, details)
-                VALUES ($1, $2, 'offer_approve', $3, $4, $5, $6::jsonb)
+                INSERT INTO pii_audit_logs (job_id, candidate_code, action, role_mode, operator_user_id, operator_name, view_epoch, reason, details)
+                VALUES ($1, $2, 'offer_approve', $3, $4, $5, $6, $7, $8::jsonb)
                 """,
                 offer_row["job_id"],
                 offer_row["candidate_code"],
                 ctx.role_mode,
+                ctx.operator_uuid,
+                ctx.operator_label,
                 ctx.view_epoch,
                 f"第 {pending_step['step_order']} 级审批通过（{pending_step['approver_role']}）",
                 json.dumps(
@@ -511,9 +544,9 @@ async def approve_offer_step(
 async def reject_offer_step(
     offer_id: str = ApiPath(..., description="Offer 记录 UUID"),
     body: OfferActionRequest = Body(default_factory=OfferActionRequest),
-    ctx: RequestContext = Depends(require_hr_admin),
+    ctx: RequestContext = Depends(require_offer_approver),
 ) -> OfferRecordItem:
-    """驳回当前待审 Offer 节点。"""
+    """驳回当前待审 Offer 节点（审批主管或系统管理员）。"""
     oid = _parse_uuid(offer_id, "offerId")
     pool = await get_db_pool()
 
@@ -522,6 +555,7 @@ async def reject_offer_step(
             offer_row = await conn.fetchrow("SELECT * FROM offer_records WHERE id = $1 FOR UPDATE", oid)
             if not offer_row:
                 raise HireJudgeError(404, "Offer 记录不存在", "OFFER_NOT_FOUND")
+            await assert_job_accessible(conn, ctx, offer_row["job_id"])
             if offer_row["status"] != "pending_approval":
                 raise HireJudgeError(409, f"当前 Offer 状态为 {offer_row['status']}，无法驳回", "OFFER_STATE_CONFLICT")
 
@@ -549,12 +583,14 @@ async def reject_offer_step(
             )
             await conn.execute(
                 """
-                INSERT INTO pii_audit_logs (job_id, candidate_code, action, role_mode, view_epoch, reason, details)
-                VALUES ($1, $2, 'offer_reject', $3, $4, $5, $6::jsonb)
+                INSERT INTO pii_audit_logs (job_id, candidate_code, action, role_mode, operator_user_id, operator_name, view_epoch, reason, details)
+                VALUES ($1, $2, 'offer_reject', $3, $4, $5, $6, $7, $8::jsonb)
                 """,
                 offer_row["job_id"],
                 offer_row["candidate_code"],
                 ctx.role_mode,
+                ctx.operator_uuid,
+                ctx.operator_label,
                 ctx.view_epoch,
                 f"Offer 审批驳回：{reason_txt}",
                 json.dumps({"offerNumber": offer_row["offer_number"]}, ensure_ascii=False),
@@ -687,17 +723,20 @@ async def remind_offer_approver(
 )
 async def download_offer_docx(
     offer_id: str = ApiPath(..., description="Offer 记录 UUID"),
-    _ctx: RequestContext = Depends(require_hr_admin),
+    ctx: RequestContext = Depends(require_offer_viewer),
 ) -> FileResponse:
-    """下载服务端生成的电子 Offer .docx 文件。"""
+    """下载服务端生成的电子 Offer .docx 文件（含岗位级权限校验）。"""
     oid = _parse_uuid(offer_id, "offerId")
     pool = await get_db_pool()
     async with pool.acquire() as conn:
         row = await conn.fetchrow(
-            "SELECT offer_number, docx_file_path FROM offer_records WHERE id = $1",
+            "SELECT job_id, offer_number, docx_file_path FROM offer_records WHERE id = $1",
             oid,
         )
-    if not row or not row["docx_file_path"] or not Path(row["docx_file_path"]).exists():
+        if not row:
+            raise HireJudgeError(404, "电子 Offer 文件不存在或无权访问", "OFFER_DOCX_NOT_FOUND")
+        await assert_job_accessible(conn, ctx, row["job_id"])
+    if not row["docx_file_path"] or not Path(row["docx_file_path"]).exists():
         raise HireJudgeError(404, "电子 Offer Word 文件不存在或尚未生成", "OFFER_DOCX_NOT_FOUND")
     return FileResponse(
         path=row["docx_file_path"],

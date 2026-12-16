@@ -1,4 +1,5 @@
 import hashlib
+import importlib.util
 import logging
 import math
 import os
@@ -27,6 +28,8 @@ _FASTEMBED_FAILED: bool = False
 def _get_bge_model() -> Any | None:
     """单例加载本地轻量 ONNX 语义向量模型 BAAI/bge-small-zh-v1.5 (512维)。"""
     global _FASTEMBED_MODEL, _FASTEMBED_FAILED
+    if get_settings().low_memory_mode:
+        return None
     if _FASTEMBED_MODEL is not None:
         return _FASTEMBED_MODEL
     if _FASTEMBED_FAILED:
@@ -112,8 +115,16 @@ def embed_text_512(text: str) -> tuple[list[float], bool]:
 
 
 def get_embedding_status() -> dict[str, Any]:
-    """返回本地 512 维语义向量引擎当前真实加载状态（不会强行阻塞首次冷启动，除非已被加载）。"""
-    model_name = get_settings().embedding_model.strip() or "BAAI/bge-small-zh-v1.5"
+    """返回本地 512 维语义向量引擎当前真实加载状态（使用 find_spec 避免 /health 误将 ONNX 加载进内存）。"""
+    settings = get_settings()
+    model_name = settings.embedding_model.strip() or "BAAI/bge-small-zh-v1.5"
+    if settings.low_memory_mode:
+        return {
+            "model": model_name,
+            "dimensions": 512,
+            "engine": "hash_low_memory_mode",
+            "vectorDegraded": True,
+        }
     if _FASTEMBED_MODEL is not None:
         return {
             "model": model_name,
@@ -128,23 +139,19 @@ def get_embedding_status() -> dict[str, Any]:
             "engine": "hash_fallback",
             "vectorDegraded": True,
         }
-    # 轻量检查 fastembed 包是否可用（懒加载会在首次推理时加载 ONNX 模型）
-    try:
-        import fastembed  # noqa: F401
-
+    if importlib.util.find_spec("fastembed") is not None:
         return {
             "model": model_name,
             "dimensions": 512,
             "engine": "fastembed_onnx_ready",
             "vectorDegraded": False,
         }
-    except Exception:
-        return {
-            "model": model_name,
-            "dimensions": 512,
-            "engine": "hash_fallback",
-            "vectorDegraded": True,
-        }
+    return {
+        "model": model_name,
+        "dimensions": 512,
+        "engine": "hash_fallback",
+        "vectorDegraded": True,
+    }
 
 
 def cosine_similarity(v1: list[float], v2: list[float]) -> float:

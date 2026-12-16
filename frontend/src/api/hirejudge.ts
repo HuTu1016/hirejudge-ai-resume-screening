@@ -1,4 +1,4 @@
-import { apiRequest } from '@/api/client'
+import { apiRequest, resolveApiUrl } from '@/api/client'
 import { getMemoryAdminToken } from '@/api/auth-token'
 import type {
   AgentActionExecuted,
@@ -23,6 +23,7 @@ import type {
   CopilotDoneMeta,
   CopilotToolTraceItem,
   CreateJobInput,
+  CreateUserInput,
   DimensionWeights,
   EmailOutboxItem,
   EvalRunSnapshot,
@@ -30,6 +31,7 @@ import type {
   ExecutionModeSnapshot,
   FunnelStats,
   InterviewQuestionItem,
+  JobMemberItem,
   JobProfile,
   KbDocumentItem,
   OfferRecordItem,
@@ -42,9 +44,12 @@ import type {
   SafetyPreviewResult,
   SafetyRuleItem,
   SystemHealthSnapshot,
+  SystemRole,
   TalentPoolItem,
   TalentPoolRecommendItem,
   UnmaskedPiiPayload,
+  UpdateUserInput,
+  UserItem,
 } from '@/types/hirejudge'
 
 interface AuthContext {
@@ -60,8 +65,12 @@ export interface CandidateFeedResponse {
   quarantined: QuarantineDocument[]
 }
 
-export function fetchJobs(ctx: AuthContext) {
-  return apiRequest<JobProfile[]>('/api/v1/jobs', {
+export function fetchJobs(
+  ctx: AuthContext,
+  status: 'active' | 'archived' | 'all' = 'active'
+) {
+  const qs = status === 'active' ? '' : `?status=${encodeURIComponent(status)}`
+  return apiRequest<JobProfile[]>(`/api/v1/jobs${qs}`, {
     method: 'GET',
     ...ctx,
   })
@@ -78,6 +87,17 @@ export function updateJobStatus(
       method: 'POST',
       adminOnly: true,
       body: JSON.stringify({ status }),
+      ...ctx,
+    }
+  )
+}
+
+export function deleteArchivedJob(jobId: string, ctx: AuthContext) {
+  return apiRequest<{ id: string; title: string; deletedResumes: number }>(
+    `/api/v1/jobs/${encodeURIComponent(jobId)}`,
+    {
+      method: 'DELETE',
+      adminOnly: true,
       ...ctx,
     }
   )
@@ -315,11 +335,28 @@ export interface AdminLoginResult {
   accessToken: string
   tokenType: string
   expiresIn: number
+  userId: string
   username: string
-  role: 'hr_admin'
+  displayName: string
+  department: string
+  systemRole: SystemRole
+  role: RoleMode
+  blindView: boolean
 }
 
-export function loginHrAdmin(body: { username: string; password: string }) {
+export interface AuthMeResult {
+  authenticated: boolean
+  role: RoleMode
+  systemRole?: SystemRole | null
+  userId?: string | null
+  username?: string | null
+  displayName?: string | null
+  department?: string | null
+  blindView?: boolean
+  exp?: number | null
+}
+
+export function loginAccount(body: { username: string; password: string }) {
   return apiRequest<AdminLoginResult>('/api/v1/auth/login', {
     method: 'POST',
     roleMode: 'interviewer_blind',
@@ -328,10 +365,84 @@ export function loginHrAdmin(body: { username: string; password: string }) {
   })
 }
 
+export const loginHrAdmin = loginAccount
+
+export function fetchAuthMe(ctx: AuthContext) {
+  return apiRequest<AuthMeResult>('/api/v1/auth/me', {
+    method: 'GET',
+    ...ctx,
+  })
+}
+
+export function changeOwnPassword(
+  body: { currentPassword: string; newPassword: string },
+  ctx: AuthContext
+) {
+  return apiRequest<{ status: string }>('/api/v1/auth/change-password', {
+    method: 'POST',
+    body: JSON.stringify(body),
+    ...ctx,
+  })
+}
+
+export function fetchUsers(ctx: AuthContext) {
+  return apiRequest<UserItem[]>('/api/v1/users', {
+    method: 'GET',
+    adminOnly: true,
+    ...ctx,
+  })
+}
+
+export function createUser(body: CreateUserInput, ctx: AuthContext) {
+  return apiRequest<UserItem>('/api/v1/users', {
+    method: 'POST',
+    adminOnly: true,
+    body: JSON.stringify(body),
+    ...ctx,
+  })
+}
+
+export function updateUser(userId: string, body: UpdateUserInput, ctx: AuthContext) {
+  return apiRequest<UserItem>(`/api/v1/users/${encodeURIComponent(userId)}`, {
+    method: 'PUT',
+    adminOnly: true,
+    body: JSON.stringify(body),
+    ...ctx,
+  })
+}
+
+export function deleteUser(userId: string, ctx: AuthContext) {
+  return apiRequest<{ status: string; id: string; username: string }>(
+    `/api/v1/users/${encodeURIComponent(userId)}`,
+    {
+      method: 'DELETE',
+      adminOnly: true,
+      ...ctx,
+    }
+  )
+}
+
+export function fetchJobMembers(jobId: string, ctx: AuthContext) {
+  return apiRequest<JobMemberItem[]>(`/api/v1/jobs/${encodeURIComponent(jobId)}/members`, {
+    method: 'GET',
+    adminOnly: true,
+    ...ctx,
+  })
+}
+
+export function updateJobMembers(jobId: string, userIds: string[], ctx: AuthContext) {
+  return apiRequest<JobMemberItem[]>(`/api/v1/jobs/${encodeURIComponent(jobId)}/members`, {
+    method: 'PUT',
+    adminOnly: true,
+    body: JSON.stringify({ userIds }),
+    ...ctx,
+  })
+}
+
 export async function logoutHrAdmin(token: string | null): Promise<void> {
   if (!token) return
   try {
-    await fetch('/api/v1/auth/logout', {
+    await fetch(resolveApiUrl('/api/v1/auth/logout'), {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${token}`,
@@ -368,7 +479,7 @@ export async function downloadExportExcel(
   ctx: AuthContext
 ): Promise<Blob> {
   const bearer = getMemoryAdminToken()
-  const res = await fetch(`/api/v1/jobs/${encodeURIComponent(jobId)}/export`, {
+  const res = await fetch(resolveApiUrl(`/api/v1/jobs/${encodeURIComponent(jobId)}/export`), {
     method: 'POST',
     signal: ctx.signal,
     headers: {
@@ -625,7 +736,7 @@ export function sendApprovedOfferEmail(offerId: string, ctx: AuthContext) {
 
 export async function downloadOfferDocxBlob(offerId: string, ctx: AuthContext): Promise<Blob> {
   const bearer = getMemoryAdminToken()
-  const res = await fetch(`/api/v1/offers/${encodeURIComponent(offerId)}/download`, {
+  const res = await fetch(resolveApiUrl(`/api/v1/offers/${encodeURIComponent(offerId)}/download`), {
     method: 'GET',
     signal: ctx.signal,
     headers: {
@@ -668,9 +779,9 @@ export async function streamCopilotChat(
   handlers: CopilotStreamHandlers
 ): Promise<void> {
   const isAdmin = ctx.roleMode === 'hr_admin'
-  const bearer = isAdmin ? getMemoryAdminToken() : null
+  const bearer = getMemoryAdminToken()
 
-  const res = await fetch('/api/v1/copilot/chat', {
+  const res = await fetch(resolveApiUrl('/api/v1/copilot/chat'), {
     method: 'POST',
     signal: ctx.signal,
     headers: {
@@ -678,7 +789,8 @@ export async function streamCopilotChat(
       Accept: 'text/event-stream',
       'X-View-Epoch': String(ctx.viewEpoch),
       'X-Role-Mode': ctx.roleMode,
-      ...(isAdmin && bearer ? { Authorization: `Bearer ${bearer}`, 'X-Admin-Scope': 'true' } : {}),
+      ...(bearer ? { Authorization: `Bearer ${bearer}` } : {}),
+      ...(isAdmin && bearer ? { 'X-Admin-Scope': 'true' } : {}),
     },
     body: JSON.stringify(body),
   })
@@ -885,8 +997,8 @@ export async function streamAgentChat(
   handlers: AgentStreamHandlers
 ): Promise<void> {
   const isAdmin = ctx.roleMode === 'hr_admin'
-  const bearer = isAdmin ? getMemoryAdminToken() : null
-  const res = await fetch('/api/v1/agent/chat', {
+  const bearer = getMemoryAdminToken()
+  const res = await fetch(resolveApiUrl('/api/v1/agent/chat'), {
     method: 'POST',
     signal: ctx.signal,
     headers: {
@@ -894,7 +1006,8 @@ export async function streamAgentChat(
       Accept: 'text/event-stream',
       'X-View-Epoch': String(ctx.viewEpoch),
       'X-Role-Mode': ctx.roleMode,
-      ...(isAdmin && bearer ? { Authorization: `Bearer ${bearer}`, 'X-Admin-Scope': 'true' } : {}),
+      ...(bearer ? { Authorization: `Bearer ${bearer}` } : {}),
+      ...(isAdmin && bearer ? { 'X-Admin-Scope': 'true' } : {}),
     },
     body: JSON.stringify(body),
   })
@@ -912,8 +1025,8 @@ export async function resumeAgentRunStream(
   handlers: AgentStreamHandlers
 ): Promise<void> {
   const isAdmin = ctx.roleMode === 'hr_admin'
-  const bearer = isAdmin ? getMemoryAdminToken() : null
-  const res = await fetch(`/api/v1/agent/runs/${encodeURIComponent(threadId)}/resume`, {
+  const bearer = getMemoryAdminToken()
+  const res = await fetch(resolveApiUrl(`/api/v1/agent/runs/${encodeURIComponent(threadId)}/resume`), {
     method: 'POST',
     signal: ctx.signal,
     headers: {
@@ -921,7 +1034,8 @@ export async function resumeAgentRunStream(
       Accept: 'text/event-stream',
       'X-View-Epoch': String(ctx.viewEpoch),
       'X-Role-Mode': ctx.roleMode,
-      ...(isAdmin && bearer ? { Authorization: `Bearer ${bearer}`, 'X-Admin-Scope': 'true' } : {}),
+      ...(bearer ? { Authorization: `Bearer ${bearer}` } : {}),
+      ...(isAdmin && bearer ? { 'X-Admin-Scope': 'true' } : {}),
     },
     body: JSON.stringify(body),
   })
@@ -1055,7 +1169,7 @@ export function fetchAgentFiles(ctx: AuthContext, limit = 40) {
 
 export async function downloadAgentFileBlob(fileId: string, ctx: AuthContext): Promise<Blob> {
   const bearer = getMemoryAdminToken()
-  const res = await fetch(`/api/v1/agent/files/${encodeURIComponent(fileId)}/download`, {
+  const res = await fetch(resolveApiUrl(`/api/v1/agent/files/${encodeURIComponent(fileId)}/download`), {
     method: 'GET',
     headers: {
       ...(bearer ? { Authorization: `Bearer ${bearer}` } : {}),

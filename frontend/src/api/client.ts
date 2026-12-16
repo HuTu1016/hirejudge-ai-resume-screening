@@ -1,6 +1,16 @@
 import type { RoleMode } from '@/types/hirejudge'
 import { getMemoryAdminToken } from '@/api/auth-token'
 
+/** 可选云端直连后端源站（留空则走同源 /api 代理，适配 Vite 开发代理与 Cloudflare Workers 边缘反代） */
+const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL ?? '').trim().replace(/\/+$/, '')
+
+/** 拼接后端 API 完整请求地址（同源代理模式返回相对路径，直连模式自动补齐源站域名）。 */
+export function resolveApiUrl(path: string): string {
+  if (/^https?:\/\//i.test(path)) return path
+  const normalized = path.startsWith('/') ? path : `/${path}`
+  return API_BASE_URL ? `${API_BASE_URL}${normalized}` : normalized
+}
+
 export class ApiError extends Error {
   readonly status: number
   readonly code: string
@@ -45,7 +55,7 @@ export async function apiRequest<T>(url: string, options: RequestOptions): Promi
 
   try {
     const bearer = getMemoryAdminToken()
-    const res = await fetch(url, {
+    const res = await fetch(resolveApiUrl(url), {
       ...rest,
       signal: controller.signal,
       headers: {

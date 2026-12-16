@@ -17,7 +17,6 @@ from uuid import UUID, uuid4
 from docx import Document
 import openpyxl
 from pydantic import BaseModel, Field
-import pymupdf as fitz
 
 from agents.llm_client import analyze_image_with_vision_llm
 from agents.runtime.context import RunContext
@@ -65,8 +64,10 @@ def _classify_document_type(file_name: str, clean_txt: str) -> tuple[bool, str, 
 
 
 def _get_rapid_ocr_engine() -> Any | None:
-    """懒加载并缓存 RapidOCR 单例，避免每次识图重复加载 ONNX 权重。"""
+    """懒加载并缓存 RapidOCR 单例，避免每次识图重复加载 ONNX 权重（低内存模式跳过本地 ONNX，交由多模态 VLM 识图）。"""
     global _RAPID_OCR_ENGINE, _RAPID_OCR_INIT_FAILED
+    if get_settings().low_memory_mode:
+        return None
     if _RAPID_OCR_ENGINE is not None:
         return _RAPID_OCR_ENGINE
     if _RAPID_OCR_INIT_FAILED:
@@ -321,6 +322,8 @@ async def tool_read_office_file(args: ReadOfficeFileArgs, ctx: RunContext) -> To
         paras = [p.text.strip() for p in doc.paragraphs if p.text.strip()]
         raw_txt = "\n".join(paras)
     elif ext == "pdf":
+        import pymupdf as fitz
+
         pdf_doc = fitz.open(str(fpath))
         raw_txt = "\n".join(page.get_text("text") for page in pdf_doc)
         pdf_doc.close()

@@ -134,6 +134,8 @@ export function VerifyDrawer({
 }: VerifyDrawerProps) {
   const {
     role,
+    systemRole,
+    currentUser,
     viewEpoch,
     activeCandidateId,
     activeEvidenceIndex,
@@ -287,6 +289,13 @@ export function VerifyDrawer({
   const isSplitLayout = effectiveDrawerWidth >= SPLIT_LAYOUT_BREAKPOINT
 
   const isAdmin = role === 'hr_admin'
+  const canInterview = isAdmin || systemRole === 'interviewer'
+
+  React.useEffect(() => {
+    if (currentUser?.displayName) {
+      setFeedbackInterviewer(currentUser.displayName)
+    }
+  }, [currentUser?.displayName])
 
   // 视角或候选人切换时，强制销毁组件内解敏 PII 状态并重置未污染表单
   React.useEffect(() => {
@@ -295,9 +304,13 @@ export function VerifyDrawer({
     setFormError(null)
     setConflictAlert(null)
     if (!isAdmin) {
-      setRightTab((prev) => (prev === 'interview' || prev === 'override' ? 'evidence' : prev))
+      setRightTab((prev) => {
+        if (prev === 'override') return 'evidence'
+        if (prev === 'interview' && !canInterview) return 'evidence'
+        return prev
+      })
     }
-  }, [activeCandidateId, role, viewEpoch, isAdmin])
+  }, [activeCandidateId, role, viewEpoch, isAdmin, canInterview])
 
   React.useEffect(() => {
     if (!candidateDetail) return
@@ -577,10 +590,16 @@ export function VerifyDrawer({
   const showSensitivePii = isAdmin && unmaskedPii && unmaskedPii.candidateId === activeCandidateId
   const questionCount = candidateDetail?.interviewQuestions?.length ?? 0
 
-  const inspectorTabs: Array<{ id: InspectorTab; label: string; badge?: string; adminOnly?: boolean }> = [
+  const inspectorTabs: Array<{
+    id: InspectorTab
+    label: string
+    badge?: string
+    adminOnly?: boolean
+    interviewAllowed?: boolean
+  }> = [
     { id: 'evidence', label: '评估证据' },
     { id: 'questions', label: '核心面试题', badge: questionCount > 0 ? String(questionCount) : undefined },
-    { id: 'interview', label: '面试与定薪', adminOnly: true },
+    { id: 'interview', label: isAdmin ? '面试与定薪' : '面试评价', interviewAllowed: true },
     { id: 'override', label: '人工校准', badge: overrideDirty ? '草稿' : undefined, adminOnly: true },
   ]
 
@@ -992,7 +1011,7 @@ export function VerifyDrawer({
                 {/* 分段控制器 */}
                 <div role="tablist" aria-label="核验右栏功能分段" className="apple-segmented inline-flex flex-wrap gap-0.5">
                   {inspectorTabs
-                    .filter((t) => !t.adminOnly || isAdmin)
+                    .filter((t) => (!t.adminOnly || isAdmin) && (!t.interviewAllowed || canInterview))
                     .map((tab) => {
                       const selected = rightTab === tab.id
                       return (
@@ -1171,7 +1190,7 @@ export function VerifyDrawer({
                               <span>复制提问单</span>
                             </Button>
                           )}
-                          {isAdmin && (
+                          {canInterview && (
                             <Button
                               type="button"
                               variant="primary"
@@ -1236,8 +1255,8 @@ export function VerifyDrawer({
                     </div>
                   )}
 
-                  {/* ==================== TAB 3：面试评价、发信与定薪（仅 HR） ==================== */}
-                  {rightTab === 'interview' && isAdmin && (
+                  {/* ==================== TAB 3：面试评价（面试官与 HR）、发信与定薪（仅 HR） ==================== */}
+                  {rightTab === 'interview' && canInterview && (
                     <div className="space-y-4 text-xs">
                       {candidateDetail.interviewSchedule && (
                         <div className="rounded-card border border-calibrated-border bg-accent-soft/65 px-4 py-3 text-xs text-ink-primary">
@@ -1335,7 +1354,8 @@ export function VerifyDrawer({
                         </div>
                       </form>
 
-                      {/* 面后动作卡片 */}
+                      {/* 面后动作卡片（仅 HR 管理员可执行外发邮件与发起定薪） */}
+                      {isAdmin && (
                       <div className="rounded-card border border-border-subtle bg-canvas/70 p-4">
                         <div className="mb-3 text-xs font-semibold text-ink-primary">
                           后续人工确认动作（严禁静默自动外发）
@@ -1383,6 +1403,7 @@ export function VerifyDrawer({
                           </Button>
                         </div>
                       </div>
+                      )}
                     </div>
                   )}
 
