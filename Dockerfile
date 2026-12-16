@@ -1,0 +1,56 @@
+# 智筛 HireJudge — 魔搭创空间 (ModelScope Studio) / 单容器一体化生产镜像
+# 多阶段构建：Node 打包 React 前端 + Python 3.12 (FastAPI + LangGraph) 同源托管，监听 0.0.0.0:7860
+
+FROM node:22-alpine AS frontend-builder
+
+WORKDIR /build/frontend
+
+RUN npm config set registry https://registry.npmmirror.com
+
+COPY frontend/package.json frontend/package-lock.json ./
+RUN npm ci --no-audit --no-fund
+
+COPY frontend/ ./
+ENV VITE_API_BASE_URL=""
+RUN npm run build
+
+
+FROM python:3.12-slim
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    UV_LINK_MODE=copy \
+    UV_DEFAULT_INDEX=https://mirrors.aliyun.com/pypi/simple/ \
+    PORT=7860 \
+    FRONTEND_DIST_DIR=/app/frontend_dist \
+    ALLOW_IFRAME_EMBED=true \
+    LOW_MEMORY_MODE=true \
+    UPLOAD_DIR=/tmp/uploads \
+    REDIS_URL="" \
+    ENABLE_API_DOCS=true \
+    CORS_ALLOW_ORIGINS="https://www.modelscope.cn,https://modelscope.cn" \
+    CORS_ALLOW_ORIGIN_REGEX="^https://.*\\.(ms\\.show|modelscope\\.cn|workers\\.dev)$"
+
+WORKDIR /app
+
+# 国内云端构建优先切换 Debian 镜像源以加速系统依赖安装（失败自动回退默认源）
+RUN (sed -i 's|deb.debian.org|mirrors.aliyun.com|g; s|security.debian.org|mirrors.aliyun.com|g' /etc/apt/sources.list /etc/apt/sources.list.d/* 2>/dev/null || true) \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends build-essential libgomp1 curl \
+    && rm -rf /var/lib/apt/lists/* \
+    && pip install --no-cache-dir -i https://mirrors.aliyun.com/pypi/simple/ uv
+
+COPY backend/pyproject.toml backend/uv.lock ./
+RUN uv sync --frozen --no-dev
+
+COPY backend/ ./
+COPY --from=frontend-builder /build/frontend/dist /app/frontend_dist
+
+RUN mkdir -p /tmp/uploads /app/uploads && chmod -R 777 /tmp/uploads /app/uploads
+
+EXPOSE 7860
+
+HEALTHCHECK --interval=30s --timeout=8s --start-period=45s --retries=3 \
+    CMD curl -fsS http://127.0.0.1:7860/api/v1/health || exit 1
+
+CMD ["sh", "-c", "uv run --no-sync uvicorn main:app --host 0.0.0.0 --port ${PORT:-7860} --workers 1 --proxy-headers --forwarded-allow-ips='*' --loop core.loops:selector_loop_factory"]

@@ -56,6 +56,8 @@ class Settings(BaseSettings):
     cors_allow_origins: str = "http://127.0.0.1:5173,http://localhost:5173"
     cors_allow_origin_regex: str = ""
     enable_api_docs: bool = True
+    frontend_dist_dir: str = ""
+    allow_iframe_embed: bool = False
 
     # 第一优先：天翼 AI 开放平台（星辰大模型）
     teleai_api_key: str = ""

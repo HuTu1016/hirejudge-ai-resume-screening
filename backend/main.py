@@ -1,8 +1,10 @@
 import asyncio
 import logging
 from contextlib import asynccontextmanager
-from fastapi import FastAPI, Request
+from pathlib import Path
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
 from api.router import api_router
 from agents.runtime.checkpoint import close_agent_checkpointer, init_agent_checkpointer
 from core.config import get_settings
@@ -65,7 +67,13 @@ async def add_security_headers(request: Request, call_next):
     """公网生产安全响应头：防 MIME 嗅探、防点击劫持、防 Referrer 泄露。"""
     response = await call_next(request)
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
-    response.headers.setdefault("X-Frame-Options", "DENY")
+    if _settings.allow_iframe_embed:
+        response.headers.setdefault(
+            "Content-Security-Policy",
+            "frame-ancestors 'self' https://www.modelscope.cn https://modelscope.cn https://*.modelscope.cn https://*.ms.show",
+        )
+    else:
+        response.headers.setdefault("X-Frame-Options", "DENY")
     response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
     response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
     return response
@@ -74,3 +82,45 @@ async def add_security_headers(request: Request, call_next):
 register_exception_handlers(app)
 app.include_router(api_router)
 mount_knife4j_docs(app, enabled=_settings.enable_api_docs)
+
+
+def _mount_frontend_spa(target_app: FastAPI, dist_dir: str) -> None:
+    """单容器一体化部署模式：当配置 FRONTEND_DIST_DIR 且存在 index.html 时，由 FastAPI 同源托管前端 SPA。"""
+    raw = (dist_dir or "").strip()
+    if not raw:
+        return
+    static_root = Path(raw).resolve()
+    index_html = static_root / "index.html"
+    if not index_html.is_file():
+        logger.warning("FRONTEND_DIST_DIR=%s 未找到 index.html，跳过静态前端托管。", static_root)
+        return
+
+    reserved_exact = {"api", "openapi.json", "docs", "redoc", "doc.html"}
+
+    @target_app.get("/{full_path:path}", include_in_schema=False)
+    async def serve_frontend_spa(full_path: str):
+        cleaned = full_path.lstrip("/")
+        if (
+            cleaned in reserved_exact
+            or cleaned.startswith("api/")
+            or cleaned.startswith("v3/")
+            or cleaned.startswith("webjars/")
+        ):
+            raise HTTPException(status_code=404, detail="Not Found")
+
+        if cleaned:
+            candidate = (static_root / cleaned).resolve()
+            if candidate.is_relative_to(static_root) and candidate.is_file():
+                headers = (
+                    {"Cache-Control": "public, max-age=31536000, immutable"}
+                    if cleaned.startswith("assets/")
+                    else {"Cache-Control": "public, max-age=3600"}
+                )
+                return FileResponse(candidate, headers=headers)
+
+        return FileResponse(index_html, headers={"Cache-Control": "no-cache"})
+
+    logger.info("已启用同源前端 SPA 托管：%s", static_root)
+
+
+_mount_frontend_spa(app, _settings.frontend_dist_dir)
