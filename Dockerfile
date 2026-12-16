@@ -33,10 +33,10 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
-# 国内云端构建优先切换 Debian 镜像源以加速系统依赖安装（失败自动回退默认源）
+# 仅安装 libgomp1（约 135KB），全部 Python 依赖均命中 Linux manylinux 预编译轮子，无需 91MB build-essential
 RUN (sed -i 's|deb.debian.org|mirrors.aliyun.com|g; s|security.debian.org|mirrors.aliyun.com|g' /etc/apt/sources.list /etc/apt/sources.list.d/* 2>/dev/null || true) \
     && apt-get update \
-    && apt-get install -y --no-install-recommends build-essential libgomp1 curl \
+    && apt-get install -y --no-install-recommends libgomp1 \
     && rm -rf /var/lib/apt/lists/* \
     && pip install --no-cache-dir -i https://mirrors.aliyun.com/pypi/simple/ uv
 
@@ -51,6 +51,6 @@ RUN mkdir -p /tmp/uploads /app/uploads && chmod -R 777 /tmp/uploads /app/uploads
 EXPOSE 7860
 
 HEALTHCHECK --interval=30s --timeout=8s --start-period=45s --retries=3 \
-    CMD curl -fsS http://127.0.0.1:7860/api/v1/health || exit 1
+    CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:7860/api/v1/health', timeout=5)" || exit 1
 
 CMD ["sh", "-c", "uv run --no-sync uvicorn main:app --host 0.0.0.0 --port ${PORT:-7860} --workers 1 --proxy-headers --forwarded-allow-ips='*' --loop core.loops:selector_loop_factory"]
