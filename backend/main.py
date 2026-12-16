@@ -52,14 +52,46 @@ app = FastAPI(
     openapi_url=None,
 )
 
+class _TokenHeaderBridgeMiddleware:
+    """将自定义 X-HireJudge-Token 透明桥接为标准 Authorization: Bearer，规避魔搭创空间网关保留 Authorization 头的限制且不缓冲 SSE 流。"""
+
+    def __init__(self, asgi_app):
+        self.asgi_app = asgi_app
+
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") == "http":
+            raw_headers = list(scope.get("headers") or [])
+            custom_token: bytes | None = None
+            for k, v in raw_headers:
+                if k.lower() == b"x-hirejudge-token" and v.strip():
+                    custom_token = v.strip()
+                    break
+            if custom_token is not None:
+                filtered = [(k, v) for k, v in raw_headers if k.lower() != b"authorization"]
+                auth_val = custom_token if custom_token.lower().startswith(b"bearer ") else b"Bearer " + custom_token
+                filtered.append((b"authorization", auth_val))
+                scope = dict(scope)
+                scope["headers"] = filtered
+        await self.asgi_app(scope, receive, send)
+
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=_settings.cors_origin_list,
     allow_origin_regex=_settings.cors_allow_origin_regex or None,
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-    allow_headers=["Authorization", "Content-Type", "X-Role-Mode", "X-Admin-Scope", "X-View-Epoch", "X-Job-Id"],
+    allow_headers=[
+        "Authorization",
+        "X-HireJudge-Token",
+        "Content-Type",
+        "X-Role-Mode",
+        "X-Admin-Scope",
+        "X-View-Epoch",
+        "X-Job-Id",
+    ],
 )
+app.add_middleware(_TokenHeaderBridgeMiddleware)
 
 
 @app.middleware("http")

@@ -445,7 +445,7 @@ export async function logoutHrAdmin(token: string | null): Promise<void> {
     await fetch(resolveApiUrl('/api/v1/auth/logout'), {
       method: 'POST',
       headers: {
-        Authorization: `Bearer ${token}`,
+        'X-HireJudge-Token': token,
       },
     })
   } catch {
@@ -484,7 +484,7 @@ export async function downloadExportExcel(
     signal: ctx.signal,
     headers: {
       'Content-Type': 'application/json',
-      ...(bearer ? { Authorization: `Bearer ${bearer}` } : {}),
+      ...(bearer ? { 'X-HireJudge-Token': bearer } : {}),
       'X-View-Epoch': String(ctx.viewEpoch),
       'X-Role-Mode': ctx.roleMode,
       ...(includeUnmaskedPii ? { 'X-Admin-Scope': 'true' } : {}),
@@ -740,7 +740,7 @@ export async function downloadOfferDocxBlob(offerId: string, ctx: AuthContext): 
     method: 'GET',
     signal: ctx.signal,
     headers: {
-      ...(bearer ? { Authorization: `Bearer ${bearer}` } : {}),
+      ...(bearer ? { 'X-HireJudge-Token': bearer } : {}),
       'X-View-Epoch': String(ctx.viewEpoch),
       'X-Role-Mode': ctx.roleMode,
       'X-Admin-Scope': 'true',
@@ -789,7 +789,7 @@ export async function streamCopilotChat(
       Accept: 'text/event-stream',
       'X-View-Epoch': String(ctx.viewEpoch),
       'X-Role-Mode': ctx.roleMode,
-      ...(bearer ? { Authorization: `Bearer ${bearer}` } : {}),
+      ...(bearer ? { 'X-HireJudge-Token': bearer } : {}),
       ...(isAdmin && bearer ? { 'X-Admin-Scope': 'true' } : {}),
     },
     body: JSON.stringify(body),
@@ -1006,7 +1006,7 @@ export async function streamAgentChat(
       Accept: 'text/event-stream',
       'X-View-Epoch': String(ctx.viewEpoch),
       'X-Role-Mode': ctx.roleMode,
-      ...(bearer ? { Authorization: `Bearer ${bearer}` } : {}),
+      ...(bearer ? { 'X-HireJudge-Token': bearer } : {}),
       ...(isAdmin && bearer ? { 'X-Admin-Scope': 'true' } : {}),
     },
     body: JSON.stringify(body),
@@ -1034,7 +1034,7 @@ export async function resumeAgentRunStream(
       Accept: 'text/event-stream',
       'X-View-Epoch': String(ctx.viewEpoch),
       'X-Role-Mode': ctx.roleMode,
-      ...(bearer ? { Authorization: `Bearer ${bearer}` } : {}),
+      ...(bearer ? { 'X-HireJudge-Token': bearer } : {}),
       ...(isAdmin && bearer ? { 'X-Admin-Scope': 'true' } : {}),
     },
     body: JSON.stringify(body),
@@ -1172,7 +1172,7 @@ export async function downloadAgentFileBlob(fileId: string, ctx: AuthContext): P
   const res = await fetch(resolveApiUrl(`/api/v1/agent/files/${encodeURIComponent(fileId)}/download`), {
     method: 'GET',
     headers: {
-      ...(bearer ? { Authorization: `Bearer ${bearer}` } : {}),
+      ...(bearer ? { 'X-HireJudge-Token': bearer } : {}),
       'X-Role-Mode': ctx.roleMode,
       'X-View-Epoch': String(ctx.viewEpoch),
       ...(ctx.roleMode === 'hr_admin' ? { 'X-Admin-Scope': 'true' } : {}),

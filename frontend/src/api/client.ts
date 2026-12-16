@@ -60,7 +60,7 @@ export async function apiRequest<T>(url: string, options: RequestOptions): Promi
       signal: controller.signal,
       headers: {
         ...(rest.body instanceof FormData ? {} : { 'Content-Type': 'application/json' }),
-        ...(bearer ? { Authorization: `Bearer ${bearer}` } : {}),
+        ...(bearer ? { 'X-HireJudge-Token': bearer } : {}),
         'X-View-Epoch': String(viewEpoch),
         'X-Role-Mode': roleMode,
         ...(adminOnly ? { 'X-Admin-Scope': 'true' } : {}),
