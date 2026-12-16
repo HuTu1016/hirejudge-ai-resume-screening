@@ -1,0 +1,167 @@
+name: Deploy to ModelScope Studio
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'Dockerfile'
+      - '.dockerignore'
+      - 'backend/**'
+      - 'frontend/**'
+      - '.github/workflows/deploy-modelscope.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-modelscope-studio
+  cancel-in-progress: false
+
+env:
+  MODELSCOPE_STUDIO: ruijiegao/hirejudge
+  MODELSCOPE_HOST: https://ruijiegao-hirejudge.ms.show
+
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify frontend TypeScript & Vite build
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Build frontend quality gate
+        working-directory: frontend
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+
+      - name: Verify backend Python syntax
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Compile backend Python files
+        run: python3 -m compileall -q backend
+
+      - name: Check MODELSCOPE_API_KEY secret
+        env:
+          MS_TOKEN: ${{ secrets.MODELSCOPE_API_KEY }}
+        run: |
+          if [ -z "$MS_TOKEN" ]; then
+            echo "::error::未配置 GitHub Repository Secret: MODELSCOPE_API_KEY。请前往仓库 Settings -> Secrets and variables -> Actions 新增后再运行。"
+            exit 1
+          fi
+
+      - name: Sync clean source bundle to ModelScope Studio (master)
+        env:
+          MS_TOKEN: ${{ secrets.MODELSCOPE_API_KEY }}
+        run: |
+          set -euo pipefail
+          STAGE_DIR="$(mktemp -d)"
+          trap 'rm -rf "$STAGE_DIR"' EXIT
+
+          git clone "https://oauth2:${MS_TOKEN}@www.modelscope.cn/studios/${MODELSCOPE_STUDIO}.git" "$STAGE_DIR"
+
+          # 保留魔搭平台自带 README.md 与 .gitattributes，全量替换受控部署源码
+          rm -rf "$STAGE_DIR/backend" "$STAGE_DIR/frontend" "$STAGE_DIR/Dockerfile" "$STAGE_DIR/.dockerignore"
+          git archive HEAD Dockerfile .dockerignore backend frontend | tar -x -C "$STAGE_DIR"
+          rm -rf "$STAGE_DIR/backend/tests"
+
+          # 安全门禁：禁止任何非示例 .env 文件进入魔搭仓库
+          ENV_FOUND="$(find "$STAGE_DIR" -name '*.env*' ! -name '*.example' | wc -l)"
+          if [ "$ENV_FOUND" -gt 0 ]; then
+            echo "::error::检测到敏感 .env 文件，已中止推送！"
+            exit 1
+          fi
+
+          cd "$STAGE_DIR"
+          git config user.name "HireJudge CI"
+          git config user.email "ci@hirejudge.local"
+          git add -A
+
+          if git diff --cached --quiet; then
+            echo "魔搭仓库源码无变化，跳过 git push。"
+          else
+            SHORT_SHA="${GITHUB_SHA::7}"
+            git commit -m "deploy(ci): sync from GitHub main (${SHORT_SHA})"
+            git push origin master
+          fi
+
+      - name: Trigger ModelScope Studio cloud build and verify health
+        env:
+          MS_TOKEN: ${{ secrets.MODELSCOPE_API_KEY }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import sys
+          import time
+          import urllib.error
+          import urllib.request
+
+          token = os.environ["MS_TOKEN"]
+          studio = os.environ["MODELSCOPE_STUDIO"]
+          host = os.environ["MODELSCOPE_HOST"].rstrip("/")
+          base = f"https://modelscope.cn/openapi/v1/studios/{studio}"
+          headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
+
+          # 1. 触发云端构建与部署
+          req = urllib.request.Request(f"{base}/deploy", data=b"{}", headers=headers, method="POST")
+          with urllib.request.urlopen(req, timeout=30) as resp:
+              deploy_res = json.loads(resp.read().decode("utf-8"))
+          print("Trigger deploy response:", deploy_res.get("data"))
+
+          # 2. 轮询等待容器就绪（最长 10 分钟）
+          deadline = time.time() + 600
+          last_status = None
+          while time.time() < deadline:
+              time.sleep(15)
+              with urllib.request.urlopen(urllib.request.Request(base, headers=headers), timeout=20) as resp:
+                  info = json.loads(resp.read().decode("utf-8")).get("data", {})
+              status = info.get("status")
+              if status != last_status:
+                  print(f"[ModelScope] status -> {status}")
+                  last_status = status
+              if status == "Running":
+                  break
+              if status in {"Failed", "BuildFailed", "DeployFailed", "Error"}:
+                  for log_type in ("build", "run"):
+                      try:
+                          with urllib.request.urlopen(
+                              urllib.request.Request(f"{base}/logs/{log_type}", headers=headers), timeout=20
+                          ) as lr:
+                              logs = json.loads(lr.read().decode("utf-8")).get("data", {}).get("logs", [])
+                              print(f"=== {log_type.upper()} LOGS (tail) ===")
+                              print("".join(logs)[-3000:])
+                      except Exception as exc:
+                          print(f"Read {log_type} logs failed:", exc)
+                  sys.exit(1)
+          else:
+              print("::error::等待魔搭创空间启动超时（10 分钟）")
+              sys.exit(1)
+
+          # 3. 线上健康检查探活
+          ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+          for attempt in range(1, 7):
+              try:
+                  hreq = urllib.request.Request(f"{host}/api/v1/health", headers={"User-Agent": ua})
+                  with urllib.request.urlopen(hreq, timeout=25) as hr:
+                      hdata = json.loads(hr.read().decode("utf-8"))
+                  if hdata.get("status") == "ok" and hdata.get("postgres", {}).get("connected"):
+                      print("LIVE_HEALTH_OK:", json.dumps(hdata, ensure_ascii=False))
+                      sys.exit(0)
+                  print(f"Attempt {attempt}: health not ready yet -> {hdata}")
+              except Exception as exc:
+                  print(f"Attempt {attempt}: health probe error -> {exc}")
+              time.sleep(10)
+
+          print("::error::魔搭创空间已 Running，但 /api/v1/health 探活未通过")
+          sys.exit(1)
+          PY

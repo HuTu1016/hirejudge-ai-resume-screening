@@ -1,0 +1,485 @@
+/* ==========================================================================
+   智筛 HireJudge 统一企业登录页（全屏曜石黑画廊 — 暖砂岩极简双栏企业通行证）
+   作用域严格限定在 .hj-login，与工作台浅色主题与官网落地页互不污染。
+   ========================================================================== */
+
+.hj-login {
+  --lg-canvas: #0d0c0b;
+  --lg-card-dark: #161514;
+  --lg-input-bg: #100f0e;
+  --lg-sand: #f2efe9;
+  --lg-sand-ink: #121110;
+  --lg-sand-muted: #625c54;
+  --lg-dark-ink: #f3efe8;
+  --lg-dark-muted: #9a9389;
+  --lg-line-dark: rgba(243, 239, 232, 0.11);
+  --lg-accent: #ff5c35;
+  --lg-accent-hover: #ff704d;
+  --lg-accent-deep: #e24a24;
+
+  --lg-font-display: 'Manrope', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', ui-sans-serif, system-ui, sans-serif;
+  --lg-font-serif: 'Source Han Serif SC', 'Noto Serif SC', 'Songti SC', 'STSong', Georgia, serif;
+  --lg-font-body: 'DM Sans', 'PingFang SC', 'Microsoft YaHei', ui-sans-serif, system-ui, sans-serif;
+  --lg-font-mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+  position: relative;
+  min-block-size: 100dvh;
+  display: flex;
+  flex-direction: column;
+  background-color: var(--lg-canvas);
+  color: var(--lg-dark-ink);
+  font-family: var(--lg-font-body);
+  color-scheme: dark;
+  -webkit-font-smoothing: antialiased;
+  overflow-x: clip;
+  background-image:
+    radial-gradient(62% 54% at 50% 48%, rgba(255, 92, 53, 0.055), transparent 72%),
+    linear-gradient(to right, rgba(243, 239, 232, 0.032) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(243, 239, 232, 0.032) 1px, transparent 1px);
+  background-size: 100% 100%, 72px 72px, 72px 72px;
+}
+
+.hj-login *,
+.hj-login *::before,
+.hj-login *::after {
+  box-sizing: border-box;
+}
+
+/* ==================== 极简顶部导航 ==================== */
+.hj-login-topbar {
+  width: 100%;
+  max-width: 1280px;
+  margin-inline: auto;
+  padding: 20px 28px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.hj-login-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--lg-dark-ink);
+  text-decoration: none;
+  font-family: var(--lg-font-display);
+  font-size: 17px;
+  font-weight: 700;
+  letter-spacing: -0.025em;
+}
+
+.hj-login-brand-mark {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  inline-size: 26px;
+  block-size: 26px;
+  border-radius: 6px;
+  background: #222c32;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  flex: none;
+}
+
+.hj-login-brand-mark::before,
+.hj-login-brand-mark::after {
+  position: absolute;
+  content: '';
+  inline-size: 5px;
+  block-size: 13px;
+  border-radius: 3px;
+  transform: rotate(32deg);
+}
+
+.hj-login-brand-mark::before {
+  inset-inline-start: 7px;
+  inset-block-end: 5px;
+  background: #f7faff;
+}
+
+.hj-login-brand-mark::after {
+  inset-inline-end: 7px;
+  inset-block-start: 5px;
+  background: var(--lg-accent);
+}
+
+.hj-login-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.hj-login-lang {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border-radius: 8px;
+  border: 1px solid var(--lg-line-dark);
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.hj-login-lang-btn {
+  min-width: 30px;
+  height: 26px;
+  padding-inline: 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--lg-dark-muted);
+  font-family: var(--lg-font-mono);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.hj-login-lang-btn[aria-pressed='true'] {
+  background: var(--lg-sand);
+  color: var(--lg-sand-ink);
+}
+
+.hj-login-lang-btn:hover:not([aria-pressed='true']) {
+  color: var(--lg-dark-ink);
+}
+
+.hj-login-back {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding-inline: 12px;
+  border-radius: 8px;
+  border: 1px solid var(--lg-line-dark);
+  background: rgba(255, 255, 255, 0.025);
+  color: var(--lg-dark-muted);
+  text-decoration: none;
+  font-size: 12px;
+  font-weight: 500;
+  transition: border-color 150ms ease, color 150ms ease, background-color 150ms ease;
+}
+
+.hj-login-back:hover {
+  color: var(--lg-dark-ink);
+  border-color: rgba(243, 239, 232, 0.28);
+  background: rgba(255, 255, 255, 0.06);
+}
+
+/* ==================== 居中双栏企业通行证卡片 ==================== */
+.hj-login-stage {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px 24px 56px;
+}
+
+.hj-login-card {
+  width: 100%;
+  max-width: 848px;
+  min-height: 448px;
+  display: grid;
+  grid-template-columns: 0.94fr 1.06fr;
+  border-radius: 18px;
+  overflow: hidden;
+  border: 1px solid rgba(243, 239, 232, 0.12);
+  box-shadow:
+    0 32px 90px rgba(0, 0, 0, 0.65),
+    0 2px 12px rgba(0, 0, 0, 0.35);
+}
+
+/* 左侧：暖砂岩艺术字体简介面板 */
+.hj-login-editorial {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding: 44px 40px 40px;
+  background-color: var(--lg-sand);
+  background-image:
+    radial-gradient(90% 70% at 15% 10%, rgba(255, 255, 255, 0.65), transparent 65%),
+    radial-gradient(80% 60% at 95% 95%, rgba(226, 74, 36, 0.08), transparent 60%);
+  color: var(--lg-sand-ink);
+  overflow: hidden;
+  isolation: isolate;
+}
+
+.hj-login-editorial::after {
+  content: '';
+  position: absolute;
+  inset-inline-end: -42px;
+  inset-block-end: -54px;
+  inline-size: 210px;
+  block-size: 210px;
+  border-radius: 999px;
+  border: 1px solid rgba(18, 17, 16, 0.07);
+  pointer-events: none;
+  z-index: -1;
+}
+
+.hj-login-eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-family: var(--lg-font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--lg-accent-deep);
+}
+
+.hj-login-eyebrow-dot {
+  inline-size: 6px;
+  block-size: 6px;
+  border-radius: 999px;
+  background: var(--lg-accent);
+}
+
+.hj-login-art-wrap {
+  margin-block: auto;
+  padding-block: 24px 16px;
+}
+
+.hj-login-art-title {
+  margin: 0;
+  font-family: var(--lg-font-display);
+  font-size: clamp(30px, 3.2vw, 38px);
+  font-weight: 800;
+  line-height: 1.2;
+  letter-spacing: -0.04em;
+  color: var(--lg-sand-ink);
+}
+
+.hj-login-art-accent {
+  display: block;
+  margin-top: 4px;
+  color: var(--lg-accent-deep);
+  font-family: var(--lg-font-serif);
+  font-weight: 700;
+  letter-spacing: -0.025em;
+}
+
+.hj-login-art-rule {
+  margin-top: 22px;
+  inline-size: 36px;
+  block-size: 2.5px;
+  border-radius: 2px;
+  background: var(--lg-accent);
+}
+
+.hj-login-art-sub {
+  margin: 16px 0 0;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.75;
+  letter-spacing: 0.01em;
+  color: var(--lg-sand-muted);
+}
+
+.hj-login-watermark {
+  font-family: var(--lg-font-mono);
+  font-size: 10.5px;
+  font-weight: 500;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: rgba(18, 17, 16, 0.36);
+}
+
+/* 右侧：曜石黑精简登录表单 */
+.hj-login-form-pane {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  padding: 44px 44px;
+  background: var(--lg-card-dark);
+  color: var(--lg-dark-ink);
+}
+
+.hj-login-heading {
+  margin: 0;
+  font-family: var(--lg-font-display);
+  font-size: 22px;
+  font-weight: 700;
+  letter-spacing: -0.025em;
+  color: var(--lg-dark-ink);
+}
+
+.hj-login-subtitle {
+  margin: 6px 0 28px;
+  font-size: 12.5px;
+  color: var(--lg-dark-muted);
+}
+
+.hj-login-error {
+  margin-bottom: 18px;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 92, 53, 0.35);
+  background: rgba(255, 92, 53, 0.1);
+  color: #ffb4a1;
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.hj-login-form {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.hj-login-field {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.hj-login-label {
+  font-size: 12px;
+  font-weight: 500;
+  color: #c9c3b9;
+}
+
+.hj-login-input {
+  width: 100%;
+  height: 44px;
+  padding: 0 14px;
+  border-radius: 10px;
+  border: 1px solid rgba(243, 239, 232, 0.14);
+  background: var(--lg-input-bg);
+  color: var(--lg-dark-ink);
+  font-family: var(--lg-font-body);
+  font-size: 13.5px;
+  transition: border-color 150ms ease, box-shadow 150ms ease, background-color 150ms ease;
+}
+
+.hj-login-input::placeholder {
+  color: #5f5952;
+}
+
+.hj-login-input:hover {
+  border-color: rgba(243, 239, 232, 0.24);
+}
+
+.hj-login-input:focus {
+  outline: none;
+  border-color: var(--lg-accent);
+  box-shadow: 0 0 0 3px rgba(255, 92, 53, 0.16);
+}
+
+.hj-login-input:focus-visible {
+  outline: 1.5px solid var(--lg-accent);
+  outline-offset: -1px;
+  box-shadow: 0 0 0 3px rgba(255, 92, 53, 0.16);
+}
+
+/* 遵循 Modern Web Guidance：暗色背景下接管 :autofill 样式，并保留非色相边框提示 */
+.hj-login-input:is(:autofill, :-webkit-autofill) {
+  border-color: rgba(255, 92, 53, 0.55);
+  box-shadow:
+    inset 0 0 0 1.5px rgba(255, 92, 53, 0.45),
+    inset 0 0 0 100vmax var(--lg-input-bg);
+  -webkit-text-fill-color: var(--lg-dark-ink);
+  caret-color: var(--lg-dark-ink);
+}
+
+.hj-login-input:is(:autofill, :-webkit-autofill):focus-visible {
+  outline: 2px solid var(--lg-accent);
+  outline-offset: 2px;
+}
+
+.hj-login-submit {
+  margin-top: 6px;
+  width: 100%;
+  height: 44px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  border: 0;
+  border-radius: 10px;
+  background: var(--lg-accent);
+  color: #121110;
+  font-family: var(--lg-font-display);
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  cursor: pointer;
+  transition: background-color 150ms ease, transform 120ms ease, opacity 150ms ease;
+}
+
+.hj-login-submit:hover:not(:disabled) {
+  background: var(--lg-accent-hover);
+}
+
+.hj-login-submit:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+.hj-login-submit:focus-visible {
+  outline: 2px solid var(--lg-sand);
+  outline-offset: 2px;
+}
+
+.hj-login-submit:disabled {
+  opacity: 0.68;
+  cursor: not-allowed;
+}
+
+.hj-login-spinner {
+  inline-size: 15px;
+  block-size: 15px;
+  border-radius: 999px;
+  border: 2px solid rgba(18, 17, 16, 0.28);
+  border-top-color: #121110;
+  animation: hj-login-spin 0.7s linear infinite;
+}
+
+@keyframes hj-login-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* ==================== 响应式断点 ==================== */
+@media (max-width: 760px) {
+  .hj-login-topbar {
+    padding: 16px 18px;
+  }
+
+  .hj-login-stage {
+    padding: 12px 16px 36px;
+  }
+
+  .hj-login-card {
+    grid-template-columns: 1fr;
+    min-height: auto;
+  }
+
+  .hj-login-editorial {
+    padding: 30px 26px 26px;
+    gap: 18px;
+  }
+
+  .hj-login-art-wrap {
+    padding-block: 4px;
+  }
+
+  .hj-login-form-pane {
+    padding: 30px 26px 34px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hj-login-spinner {
+    animation: none;
+  }
+  .hj-login-submit,
+  .hj-login-input,
+  .hj-login-back,
+  .hj-login-lang-btn {
+    transition: none;
+  }
+}
