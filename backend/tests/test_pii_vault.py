@@ -177,3 +177,30 @@ def test_no_human_blind_view_while_preserving_rbac():
     assert pii_map[str(rid)]["PHONE"] == "13911112222"
     assert "ID_CARD" not in pii_map[str(rid)]
     assert n_id and c_id
+
+    # 验证历史存量简历缺失 PERSON/PHONE 时从 resumes.sanitized_full_text 兜底提取（且列名正确）
+    rid_legacy = uuid4()
+
+    class _LegacyFakeConn:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def fetch(self, sql: str, ids: list):
+            self.calls += 1
+            if "candidate_pii_vault" in sql:
+                return []
+            assert "sanitized_full_text" in sql
+            assert "file_name" in sql
+            return [
+                {
+                    "id": rid_legacy,
+                    "file_name": "陈启明_Java开发.pdf",
+                    "head_text": "陈启明 | 191-4438-1495 | 岗位：Java开发工程师",
+                }
+            ]
+
+    legacy_conn = _LegacyFakeConn()
+    legacy_map = asyncio.run(load_candidates_pii_map(legacy_conn, [rid_legacy]))
+    assert legacy_conn.calls == 2
+    assert legacy_map[str(rid_legacy)]["PERSON"] == "陈启明"
+    assert legacy_map[str(rid_legacy)]["PHONE"] == "191-4438-1495"

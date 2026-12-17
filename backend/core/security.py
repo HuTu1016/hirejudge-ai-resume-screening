@@ -656,7 +656,7 @@ async def load_candidates_pii_map(
         except Exception as exc:
             logger.warning("Failed to decrypt PII entry (%s) for resume %s: %s", etype, rid, exc)
 
-    # 兼容历史存量简历：若旧版本入库时未捕获无标签姓名或带连字符手机号，单次批量从 sanitized_text 前部兜底提取（零 N+1）
+    # 兼容历史存量简历：若旧版本入库时未捕获无标签姓名或带连字符手机号，单次批量从 resumes.sanitized_full_text 前部兜底提取（零 N+1）
     missing_ids = [
         uid
         for uid in normalized
@@ -665,27 +665,31 @@ async def load_candidates_pii_map(
     if missing_ids:
         from pipeline.pii_vault import extract_first_phone, infer_candidate_name_hint
 
-        text_rows = await conn.fetch(
-            """
-            SELECT id, LEFT(sanitized_text, 1200) AS head_text
-            FROM resumes
-            WHERE id = ANY($1::uuid[])
-            """,
-            missing_ids,
-        )
-        for tr in text_rows:
-            rid = str(tr["id"])
-            head_text = str(tr["head_text"] or "")
-            if not head_text:
-                continue
-            bucket = result.setdefault(rid, {})
-            if not bucket.get("PERSON"):
-                inferred_name = infer_candidate_name_hint(head_text)
-                if inferred_name:
-                    bucket["PERSON"] = inferred_name
-            if not bucket.get("PHONE"):
-                inferred_phone = extract_first_phone(head_text)
-                if inferred_phone:
-                    bucket["PHONE"] = inferred_phone
+        try:
+            text_rows = await conn.fetch(
+                """
+                SELECT id, file_name, LEFT(sanitized_full_text, 1500) AS head_text
+                FROM resumes
+                WHERE id = ANY($1::uuid[])
+                """,
+                missing_ids,
+            )
+            for tr in text_rows:
+                rid = str(tr["id"])
+                head_text = str(tr["head_text"] or "")
+                file_name = str(tr["file_name"] or "") or None
+                if not head_text and not file_name:
+                    continue
+                bucket = result.setdefault(rid, {})
+                if not bucket.get("PERSON"):
+                    inferred_name = infer_candidate_name_hint(head_text, file_name)
+                    if inferred_name:
+                        bucket["PERSON"] = inferred_name
+                if not bucket.get("PHONE"):
+                    inferred_phone = extract_first_phone(head_text)
+                    if inferred_phone:
+                        bucket["PHONE"] = inferred_phone
+        except Exception as exc:
+            logger.warning("Fallback PII inference from resumes failed: %s", exc)
 
     return result

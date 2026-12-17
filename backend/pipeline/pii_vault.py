@@ -111,11 +111,12 @@ def infer_candidate_name_hint(raw_text: str, original_filename: str | None = Non
     if m_label and _is_plausible_cn_person_name(m_label.group(1)):
         return m_label.group(1)
 
-    # 2. 文件名与正文前部交叉命中
+    # 2. 文件名与正文前部交叉命中（兼容 PDF 姓名中插入空格如「高 瑞 杰」）
     if original_filename:
         stem = original_filename.rsplit(".", 1)[0]
+        compact_head = re.sub(r"\s+", "", head_text)
         for token in _FILENAME_CN_TOKEN_RE.findall(stem):
-            if _is_plausible_cn_person_name(token) and token in head_text:
+            if _is_plausible_cn_person_name(token) and (token in head_text or token in compact_head):
                 return token
 
     # 3. 扫描前 15 个非空行（跳过 Boss 直聘等平台散列水印行）
