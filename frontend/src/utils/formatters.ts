@@ -12,13 +12,26 @@ export function safeText(val: unknown, fallback = '-'): string {
   return s.length > 0 ? s : fallback
 }
 
-/** 将内部匿名编号 CAND-001 转为直观中文「候选人 001」，保留原始值兜底。 */
+/** 将内部系统编号 CAND-001 转为直观中文「候选人 001」，保留原始值兜底。 */
 export function formatCandidateLabel(code?: string | null, fallback = '当前候选人'): string {
   const s = (code ?? '').trim()
   if (!s) return fallback
   const m = /^CAND[-_\s]*(\d+)$/i.exec(s)
   if (m) return `候选人 ${m[1].padStart(3, '0')}`
   return s
+}
+
+/** 优先展示候选人真实姓名；未提取到姓名时回退至系统编号展示。 */
+export function resolveCandidateName(
+  realName?: string | null,
+  code?: string | null,
+  fallback = '当前候选人'
+): string {
+  const clean = (realName ?? '').trim()
+  if (clean && clean !== '-' && clean !== '匿名候选人') {
+    return clean
+  }
+  return formatCandidateLabel(code, fallback)
 }
 
 /** 将内部证据角标 E1 / 1 转为直观中文「依据 1」。 */
@@ -47,21 +60,21 @@ export function formatQuestionPriority(priority?: string | null): string {
 }
 
 const PII_PLACEHOLDER_LABELS: Record<string, string> = {
-  PERSON: '[姓名已隐藏]',
-  NAME: '[姓名已隐藏]',
-  PHONE: '[手机已隐藏]',
-  MOBILE: '[手机已隐藏]',
-  TEL: '[电话已隐藏]',
-  EMAIL: '[邮箱已隐藏]',
-  ID_CARD: '[证件已隐藏]',
-  IDCARD: '[证件已隐藏]',
-  GENDER: '[性别已隐藏]',
-  AGE: '[年龄已隐藏]',
-  BIRTH: '[出生日期已隐藏]',
-  MARITAL: '[婚育已隐藏]',
-  ADDRESS: '[地址已隐藏]',
-  WECHAT: '[微信已隐藏]',
-  QQ: '[QQ已隐藏]',
+  PERSON: '[姓名已脱敏]',
+  NAME: '[姓名已脱敏]',
+  PHONE: '[手机已脱敏]',
+  MOBILE: '[手机已脱敏]',
+  TEL: '[电话已脱敏]',
+  EMAIL: '[邮箱已脱敏]',
+  ID_CARD: '[证件已脱敏]',
+  IDCARD: '[证件已脱敏]',
+  GENDER: '[性别已脱敏]',
+  AGE: '[年龄已脱敏]',
+  BIRTH: '[出生日期已脱敏]',
+  MARITAL: '[婚育已脱敏]',
+  ADDRESS: '[地址已脱敏]',
+  WECHAT: '[微信已脱敏]',
+  QQ: '[QQ已脱敏]',
 }
 
 /**

@@ -21,7 +21,7 @@ from db.pool import get_db_pool
 from pipeline.deep_review import maybe_run_deep_review
 from pipeline.embedder import embed_text_512
 from pipeline.parser import chunk_sanitized_resume, parse_resume_file
-from pipeline.pii_vault import VaultEntry, desensitize_resume_text
+from pipeline.pii_vault import VaultEntry, desensitize_resume_text, infer_candidate_name_hint
 from pipeline.scoring import arbitrate_three_models
 from schemas.hirejudge import DimensionWeights, JobProfile
 
@@ -166,10 +166,12 @@ async def process_single_batch_item(
         item_id,
     )
 
+    name_hint = infer_candidate_name_hint(usable_text, item_row.get("original_filename"))
     desens = desensitize_resume_text(
         raw_text=usable_text,
         custom_mask_words=custom_mask_words,
         redline_words=redline_words,
+        candidate_name_hint=name_hint,
     )
     content_hash = hashlib.sha256(usable_text.encode("utf-8")).hexdigest()
     identity_hash = _compute_identity_hash(desens.vault_entries)

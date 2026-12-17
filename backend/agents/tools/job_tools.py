@@ -182,7 +182,7 @@ async def tool_audit_jd(args: AuditJdArgs, _ctx: RunContext) -> ToolResult:
     issues: list[str] = []
     bias_hits = [m.group(0) for m in _JD_BIAS_RE.finditer(args.description)]
     if bias_hits:
-        issues.append(f"存在疑似就业歧视或不合规表述：{', '.join(set(bias_hits))}，建议移除以符合劳动合规与盲筛原则。")
+        issues.append(f"存在疑似就业歧视或不合规表述：{', '.join(set(bias_hits))}，建议移除以符合劳动合规与公平招聘原则。")
 
     total_w = args.skill_weight + args.project_weight + args.experience_weight + args.education_weight
     if total_w != 100:

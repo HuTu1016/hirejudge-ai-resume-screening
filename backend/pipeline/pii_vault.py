@@ -68,6 +68,55 @@ _SECONDARY_NAME_LABEL_RE = re.compile(
     r"(?:毕业设计指导教师|指导教师|指导老师|导师|推荐人|汇报对象|证明人|紧急联系人)\s*[:：]\s*([\u4e00-\u9fa5]{2,4})(?![\u4e00-\u9fa5])"
 )
 _UNIVERSITY_SPAN_RE = re.compile(r"[\u4e00-\u9fa5]{2,14}(?:大学|学院)")
+_STANDALONE_CN_NAME_RE = re.compile(r"^([\u4e00-\u9fa5]{2,4})$")
+_HEADER_PIPE_CN_NAME_RE = re.compile(
+    r"^([\u4e00-\u9fa5]{2,4})\s*[|｜/·•]\s*(?:男|女|求职|电话|手机|邮箱|出生|年龄|1[3-9]\d{9}|[A-Za-z0-9._%+-]+@)"
+)
+_FILENAME_CN_TOKEN_RE = re.compile(r"[\u4e00-\u9fa5]{2,4}")
+_NON_NAME_CN_STOPWORDS = frozenset({
+    "个人简历", "中文简历", "英文简历", "求职简历", "简历", "个人简介", "基本信息",
+    "个人资料", "联系方式", "求职意向", "教育背景", "教育经历", "工作经历", "工作经验",
+    "项目经历", "项目经验", "专业技能", "技能特长", "个人优势", "自我评价", "自我介绍",
+    "获奖经历", "荣誉奖项", "证书荣誉", "在校经历", "实习经历", "校园经历", "作品集",
+    "附件简历", "最新简历", "应聘简历", "高级开发", "后端开发", "前端开发", "全栈开发",
+    "软件工程", "产品经理", "算法工程", "测试开发", "运维工程", "架构师", "工程师",
+    "本科", "硕士", "博士", "大专", "应届生", "社招", "校招", "全职", "实习",
+    "北京", "上海", "广州", "深圳", "杭州", "成都", "南京", "武汉", "西安", "苏州",
+    "重庆", "天津", "长沙", "郑州", "青岛", "厦门", "福州", "南宁", "桂林", "合肥",
+})
+
+
+def _is_plausible_cn_person_name(token: str) -> bool:
+    t = (token or "").strip()
+    if not (2 <= len(t) <= 4):
+        return False
+    if not _STANDALONE_CN_NAME_RE.match(t):
+        return False
+    if t in _NON_NAME_CN_STOPWORDS or t in PROTECTED_UNIVERSITY_WHITELIST:
+        return False
+    if any(suf in t for suf in ("大学", "学院", "公司", "集团", "科技", "网络", "有限", "研发", "工程", "开发", "经理", "总监", "简历")):
+        return False
+    return True
+
+
+def infer_candidate_name_hint(raw_text: str, original_filename: str | None = None) -> str | None:
+    """保守推断未标注「姓名：」前缀的常见中文简历候选人真实姓名（优先文件名与正文前部交叉命中，其次首部独立姓名行）。"""
+    head_text = (raw_text or "")[:600]
+    if original_filename:
+        stem = original_filename.rsplit(".", 1)[0]
+        for token in _FILENAME_CN_TOKEN_RE.findall(stem):
+            if _is_plausible_cn_person_name(token) and token in head_text:
+                return token
+
+    non_empty_lines = [ln.strip() for ln in (raw_text or "").splitlines() if ln.strip()][:6]
+    for ln in non_empty_lines:
+        m_plain = _STANDALONE_CN_NAME_RE.match(ln)
+        if m_plain and _is_plausible_cn_person_name(m_plain.group(1)):
+            return m_plain.group(1)
+        m_pipe = _HEADER_PIPE_CN_NAME_RE.match(ln)
+        if m_pipe and _is_plausible_cn_person_name(m_pipe.group(1)):
+            return m_pipe.group(1)
+    return None
 
 _GENDER_RE = re.compile(r"(?<![\u4e00-\u9fa5])(男|女)(?![\u4e00-\u9fa5])")
 _AGE_RE = re.compile(r"(?<!\d)[1-6]\d\s*岁")
@@ -231,6 +280,10 @@ def desensitize_resume_text(
             candidate_val = m_primary.group(1)
             if candidate_val not in PROTECTED_UNIVERSITY_WHITELIST:
                 primary_name = candidate_val
+    if not primary_name:
+        inferred = infer_candidate_name_hint(escaped_text)
+        if inferred and inferred not in PROTECTED_UNIVERSITY_WHITELIST:
+            primary_name = inferred
 
     if primary_name:
         start_pos = 0

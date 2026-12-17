@@ -310,7 +310,7 @@ async def agent_chat_stream(
     summary="审批确认并从检查点恢复挂起的智能体任务（SSE 流式）",
     description=(
         "对 `approval_required` 挂起的写操作提交人工决定（`approve` / `edit` / `reject`）。\n"
-        "- 恢复前强制重验当前登录者仍为 `hr_admin`、`jti` 与挂起时一致且未注销、`view_epoch` 未发生盲筛切换，否则自动将挂起项置为 `voided` 并返回 403。"
+        "- 恢复前强制重验当前登录者仍为 `hr_admin`、`jti` 与挂起时一致且未注销、`view_epoch` 未发生切换，否则自动将挂起项置为 `voided` 并返回 403。"
     ),
     response_description="恢复后的 SSE 事件流（text/event-stream）",
     responses=build_error_responses(401, 403, 404, 409, 422),
@@ -400,7 +400,7 @@ async def get_execution_mode_endpoint(
     "/execution-mode",
     summary="切换智能体执行权限模式（Request Review / Turbo）",
     description=(
-        "仅限 HR 管理员调用：切换 `review` 与 `turbo` 模式。Turbo 状态强绑定当前 JWT `jti`（默认 30 分钟自动回落，切回盲筛或登出即刻销毁）并记入审计日志。"
+        "仅限 HR 管理员调用：切换 `review` 与 `turbo` 模式。Turbo 状态强绑定当前 JWT `jti`（默认 30 分钟自动回落，登出即刻销毁）并记入审计日志。"
     ),
     response_model=ExecutionModeResponse,
     responses=build_error_responses(401, 403),
@@ -905,7 +905,7 @@ async def delete_agent_thread_endpoint(
 @router.get(
     "/files",
     summary="获取通用办公附件与 DataAgent 导出文件列表",
-    description="按当前视角隔离列出已上传或导出的办公文件记录；盲筛视角自动隐藏 HR 专属及解敏导出文件。",
+    description="列出当前工作台已上传或导出的办公文件记录。",
     response_model=list[AgentFileListItem],
 )
 async def list_agent_files_endpoint(
@@ -914,28 +914,15 @@ async def list_agent_files_endpoint(
 ) -> list[AgentFileListItem]:
     pool = await get_db_pool()
     async with pool.acquire() as conn:
-        if ctx.is_admin:
-            rows = await conn.fetch(
-                """
-                SELECT id::text AS id, original_name, file_ext, size_bytes, role_mode, created_at
-                FROM agent_files
-                ORDER BY created_at DESC
-                LIMIT $1
-                """,
-                limit,
-            )
-        else:
-            rows = await conn.fetch(
-                """
-                SELECT id::text AS id, original_name, file_ext, size_bytes, role_mode, created_at
-                FROM agent_files
-                WHERE role_mode = 'interviewer_blind'
-                  AND stored_path NOT ILIKE '%unmasked%'
-                ORDER BY created_at DESC
-                LIMIT $1
-                """,
-                limit,
-            )
+        rows = await conn.fetch(
+            """
+            SELECT id::text AS id, original_name, file_ext, size_bytes, role_mode, created_at
+            FROM agent_files
+            ORDER BY created_at DESC
+            LIMIT $1
+            """,
+            limit,
+        )
     return [
         AgentFileListItem(
             file_id=r["id"],
@@ -1066,9 +1053,6 @@ async def download_agent_file_endpoint(
         row = await conn.fetchrow("SELECT * FROM agent_files WHERE id = $1", fid)
     if row is None:
         raise HireJudgeError(404, "文件记录不存在", "FILE_NOT_FOUND")
-
-    if row["role_mode"] == "hr_admin" and "unmasked" in str(row["stored_path"]) and not ctx.is_admin:
-        raise HireJudgeError(403, "解敏导出文件仅限已登录 HR 管理员下载", "FORBIDDEN_BLIND_ROLE")
 
     fpath = Path(row["stored_path"])
     if not fpath.exists():

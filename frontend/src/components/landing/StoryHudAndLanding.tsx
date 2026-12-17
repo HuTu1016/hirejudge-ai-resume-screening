@@ -104,7 +104,7 @@ export default function StoryHudAndLanding() {
   const [mobileMenuOpen, setMobileMenuOpen] = React.useState(false)
   const [activeSection, setActiveSection] = React.useState<string>('')
   const [selectedCandId, setSelectedCandId] = React.useState<string>('c1')
-  const [blindPreview, setBlindPreview] = React.useState<boolean>(true)
+  const [blindPreview, setBlindPreview] = React.useState<boolean>(false)
   const [openFaqIdx, setOpenFaqIdx] = React.useState<number | null>(0)
 
   // 联系表单状态（topicIdx 随语言自动同步）

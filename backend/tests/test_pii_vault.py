@@ -89,3 +89,73 @@ def test_demographic_bias_cleaning_and_dual_track_order():
     # 风控红线词保留原文并记录命中
     assert "竞业限制协议" in res.sanitized_text
     assert res.risk_redline_hits == ["竞业限制协议"]
+
+
+def test_infer_candidate_name_hint_and_llm_masking_without_label():
+    from pipeline.pii_vault import infer_candidate_name_hint
+
+    raw = (
+        "林知远\n"
+        "求职意向：高级后端架构师 | 电话：13800138000 | 邮箱：linzy@example.com\n"
+        "教育背景：2018-2022 桂林学院 软件工程 本科\n"
+    )
+    hint = infer_candidate_name_hint(raw, "林知远_后端工程师.pdf")
+    assert hint == "林知远"
+
+    res = desensitize_resume_text(raw, candidate_name_hint=hint)
+    # 送入大模型前依然彻底脱敏姓名、手机与邮箱，并保留高校明文
+    assert "林知远" not in res.sanitized_text
+    assert "<PERSON_1>" in res.sanitized_text
+    assert "13800138000" not in res.sanitized_text
+    assert "linzy@example.com" not in res.sanitized_text
+    assert "桂林学院" in res.sanitized_text
+
+    # 常见标题/院校/城市绝不误判为姓名
+    heading_only = "个人简历\n桂林学院\n技术研发部\n北京\n项目经历：负责高并发服务开发。"
+    assert infer_candidate_name_hint(heading_only, "个人简历_北京_高级开发.pdf") is None
+
+
+def test_no_human_blind_view_while_preserving_rbac():
+    import asyncio
+    from uuid import uuid4
+    from core.security import _build_context_from_payload, encrypt_pii, load_candidates_pii_map
+
+    for role in ("admin", "hr", "interviewer", "approver"):
+        ctx = _build_context_from_payload(
+            {"sub": f"u_{role}", "uid": str(uuid4()), "name": role, "dept": "研发", "srole": role, "jti": "jti_1"},
+            x_role_mode="interviewer_blind",
+            x_view_epoch=1,
+            x_admin_scope="false",
+        )
+        assert ctx.blind_view is False
+        if role in ("admin", "hr"):
+            assert ctx.is_admin is True
+        else:
+            assert ctx.is_admin is False
+
+    rid = uuid4()
+    n_name, c_name = encrypt_pii("陈思远")
+    n_phone, c_phone = encrypt_pii("13911112222")
+    n_id, c_id = encrypt_pii("110101199001011234")
+
+    class _FakeConn:
+        def __init__(self) -> None:
+            self.calls = 0
+            self.last_sql = ""
+
+        async def fetch(self, sql: str, ids: list):
+            self.calls += 1
+            self.last_sql = sql
+            assert "entity_type != 'ID_CARD'" in sql
+            return [
+                {"resume_id": rid, "entity_type": "PERSON", "nonce": n_name, "ciphertext": c_name},
+                {"resume_id": rid, "entity_type": "PHONE", "nonce": n_phone, "ciphertext": c_phone},
+            ]
+
+    conn = _FakeConn()
+    pii_map = asyncio.run(load_candidates_pii_map(conn, [rid, rid, None]))
+    assert conn.calls == 1
+    assert pii_map[str(rid)]["PERSON"] == "陈思远"
+    assert pii_map[str(rid)]["PHONE"] == "13911112222"
+    assert "ID_CARD" not in pii_map[str(rid)]
+    assert n_id and c_id

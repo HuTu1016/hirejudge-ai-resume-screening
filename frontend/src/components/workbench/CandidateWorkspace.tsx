@@ -18,7 +18,7 @@ import type {
   RecommendationTier,
 } from '@/types/hirejudge'
 import type { BatchEmailMode } from './BatchEmailDialog'
-import { formatCandidateLabel, formatDisplayText } from '@/utils/formatters'
+import { formatCandidateLabel, formatDisplayText, resolveCandidateName } from '@/utils/formatters'
 
 const stages: Record<PipelineStage, string> = {
   screened: '初筛待处理',
@@ -216,6 +216,7 @@ export function CandidateWorkspace({
         jobId: job.id,
         candidateId: person.id,
         candidateCode: person.maskedName,
+        realName: person.realName,
         jobTitle: job.title,
       })
     }
@@ -242,6 +243,9 @@ export function CandidateWorkspace({
         (!tier || person.tier === tier) &&
         (!stage || stageOf(person) === stage) &&
         [
+          person.realName ?? '',
+          person.phone ?? '',
+          person.email ?? '',
           person.maskedName,
           formatCandidateLabel(person.maskedName),
           person.schoolPlaintext,
@@ -291,7 +295,7 @@ export function CandidateWorkspace({
                   <th scope="col">维度</th>
                   {chosen.map((person) => (
                     <th key={person.id} scope="col" className="p-2">
-                      {formatCandidateLabel(person.maskedName)}
+                      {resolveCandidateName(person.realName, person.maskedName)}
                     </th>
                   ))}
                 </tr>
@@ -453,7 +457,7 @@ export function CandidateWorkspace({
                     items.map((person) => (
                       <article className="lane-card" key={person.id}>
                         <div className="lane-title">
-                          <strong>{formatCandidateLabel(person.maskedName)}</strong>
+                          <strong>{resolveCandidateName(person.realName, person.maskedName)}</strong>
                           <span className={`tier ${tiers[person.tier]}`}>{person.tier}</span>
                         </div>
                         <p>
@@ -798,7 +802,7 @@ export function CandidateWorkspace({
                         ref={searchInputRef}
                         aria-label="搜索候选人"
                         type="search"
-                        placeholder="搜索编号、技能或院校"
+                        placeholder="搜索姓名、编号、技能或院校"
                         value={keyword}
                         onChange={(event) => setKeyword(event.target.value)}
                       />
@@ -869,12 +873,13 @@ export function CandidateWorkspace({
                         ) : filtered.length ? (
                           filtered.map((person) => {
                             const skillsText = person.matchedSkills.join(' / ') || '—'
+                            const displayName = resolveCandidateName(person.realName, person.maskedName)
                             return (
                               <tr key={person.id}>
                                 <td>
                                   <input
                                     type="checkbox"
-                                    aria-label={`选择 ${formatCandidateLabel(person.maskedName)}`}
+                                    aria-label={`选择 ${displayName}`}
                                     checked={store.selectedCandidateIds.includes(person.id)}
                                     onChange={(event) =>
                                       store.toggleSelectCandidate(person.id, event.target.checked)
@@ -882,8 +887,8 @@ export function CandidateWorkspace({
                                   />
                                 </td>
                                 <td className="cw-cell-ellipsis">
-                                  <strong className="block truncate" title={formatCandidateLabel(person.maskedName)}>
-                                    {formatCandidateLabel(person.maskedName)}
+                                  <strong className="block truncate" title={displayName}>
+                                    {displayName}
                                   </strong>
                                   <small className="truncate" title={person.schoolPlaintext}>
                                     {person.schoolPlaintext}
@@ -903,7 +908,7 @@ export function CandidateWorkspace({
                                   <button
                                     type="button"
                                     className="cw-evidence-link"
-                                    aria-label={`查看 ${formatCandidateLabel(person.maskedName)} 的原文依据`}
+                                    aria-label={`查看 ${displayName} 的原文依据`}
                                     onClick={() => store.openDrawer(person.id)}
                                   >
                                     查看依据 ↗

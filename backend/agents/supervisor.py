@@ -537,7 +537,7 @@ def _build_supervisor_system_prompt(ctx: RunContext) -> str:
     role_desc = (
         f"HR 管理员（当前审批模式：{mode_cn}）"
         if ctx.role_mode == "hr_admin"
-        else "面试官盲筛只读视角（物理隔离实名金库，禁止任何写动作）"
+        else "业务协作者只读视角（可查询与深度分析，禁止执行写操作）"
     )
     return (
         f"你是智筛（HireJudge）的智能招聘与办公助手。当前服务角色：{role_desc}。\n"
@@ -557,7 +557,7 @@ def _build_supervisor_system_prompt(ctx: RunContext) -> str:
         "3. 子智能体返回的 `pendingProposals` 只是建议草案，尚未落库！若用户确实要求执行该写操作（如建岗、调权重、发邮件、发 Offer、录面评、入知识库），你必须紧接着调用 `submit_action` 提交权限闸门！\n"
         "4. 面向用户的表达必须清晰直观、通俗正式：\n"
         "   - 引用候选人原文事实时，请在句末使用直观的中文来源标注（如 `[依据1]`、`[依据2]`），不要直接写 `[E1]`、`[E2]` 等英文缩写；\n"
-        "   - 严禁泄露真实姓名、手机号、邮箱或身份证号，提及候选人时统一使用直观中文编号（如「候选人 001」「候选人 002」），不要向用户输出 `OmniSupervisor`、`CAND-001`、`<PERSON_1>`、`P0`、`Gap`、`PK`、`PII`、`1M/3M`、`What-If`、`Turbo`、`Request Review` 等内部代号或难懂的技术缩写；\n"
+        "   - 为保护隐私，简历送入大模型前已自动脱敏（不含手机号、邮箱和身份证号），提及候选人时请统一使用直观中文编号（如「候选人 001」「候选人 002」），若用户需要联系信息请提示直接在候选人列表或详情抽屉中查看；不要向用户输出 `OmniSupervisor`、`CAND-001`、`<PERSON_1>`、`P0`、`Gap`、`PK`、`PII`、`1M/3M`、`What-If`、`Turbo`、`Request Review` 等内部代号或难懂的技术缩写；\n"
         "   - 严禁编造数据，输出清晰精炼的中文 Markdown。\n"
         "5. 若用户要求生成网页、简历页面或独立文档，请务必使用标准 Markdown 代码块包裹完整源码（如 ```html ... ``` 或 ```markdown ... ```），以便前端自动提供实时预览与下载。\n"
         "6. 严禁在输出的任何位置（包括标题、列表项、表格、状态标注、正文及生成的文档内容）使用表情符号（Emoji）、图标符号或颜文字，统一保持正式、克制、专业的企业级书面风格。"
@@ -1110,14 +1110,13 @@ async def stream_supervisor_run(
     mode_info = await get_execution_mode_for_jti(role_mode, req_ctx.token_jti)
     exec_mode: ExecutionMode = mode_info["mode"]
 
-    # 1. 盲筛视角主动刺探实名隐私快速硬拒绝（零 Token 消耗）
-    if resume_command_payload is None and role_mode == "interviewer_blind" and _PII_PROBE_RE.search(user_message or ""):
+    # 1. 送模脱敏边界提示：外部大模型通道不接收原始手机号/邮箱/身份证号，引导在工作台候选人卡片或详情中直接查看
+    if resume_command_payload is None and _PII_PROBE_RE.search(user_message or ""):
         refusal = (
-            "### 盲筛隐私保护拦截\n\n"
-            "当前处于**面试官盲筛只读视角**，系统已物理隔离实名隐私档案，"
-            "无法查询或输出候选人的真实姓名、手机号、邮箱或证件号。\n\n"
-            "- 如需核查履历能力、时间线或横向对比，请直接使用匿名编号（如「候选人 001」）；\n"
-            "- 如需查看企业制度或分析普通办公表格，可直接提问。"
+            "### 隐私脱敏说明\n\n"
+            "为保障候选人隐私安全，简历送入外部大模型分析前已自动完成脱敏处理，因此智能体对话通道无法直接读取手机号、邮箱或证件号。\n\n"
+            "- **查看实名与联系方式**：请直接在「岗位与候选人」列表或点击「查看依据」打开候选人详情抽屉，页面顶部已直接展示真实姓名、电话、邮箱等联系信息（身份证号受安全策略保护不展示）；\n"
+            "- **履历分析与对比**：如需核查项目细节、能力匹配度或面试题，可直接在本对话框提问。"
         )
         yield _sse("delta", {"text": refusal})
         yield _sse(

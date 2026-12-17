@@ -16,7 +16,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 import { useWorkbenchStore } from '@/stores/workbench-store'
-import { formatCandidateLabel } from '@/utils/formatters'
+import { resolveCandidateName } from '@/utils/formatters'
 import type { BatchEmailSendResponse, CandidateSummary } from '@/types/hirejudge'
 
 export type BatchEmailMode = 'invite' | 'reject' | 'pass'
@@ -190,7 +190,7 @@ export function BatchEmailDialog({
           <DialogDescription>
             当前目标岗位「{jobTitle}」，已手动选中{' '}
             <strong className="font-semibold text-ink-primary tabular-nums">{selectedCandidates.length}</strong>{' '}
-            位候选人（服务端将从加密隐私档案中安全解密邮箱投递，前端全程不暴露明文邮箱）。
+            位候选人，确认模板内容后由服务端执行投递并记录发件回执。
           </DialogDescription>
         </DialogHeader>
 
@@ -198,7 +198,7 @@ export function BatchEmailDialog({
         <div className="flex flex-wrap gap-1.5 rounded-2xl border border-border-subtle bg-surface/80 p-3">
           {selectedCandidates.map((c) => (
             <Badge key={c.id} variant="neutral">
-              {formatCandidateLabel(c.maskedName)} · {c.tier} ({Math.round(c.overrideScore ?? c.aiScore)}分)
+              {resolveCandidateName(c.realName, c.maskedName)} · {c.tier} ({Math.round(c.overrideScore ?? c.aiScore)}分)
             </Badge>
           ))}
         </div>
@@ -235,7 +235,7 @@ export function BatchEmailDialog({
               {sendResult.results.map((item) => (
                 <div key={item.candidateId} className="flex items-center justify-between gap-2 px-3.5 py-2.5 text-xs">
                   <div>
-                    <span className="font-semibold text-ink-primary">{formatCandidateLabel(item.candidateCode)}</span>
+                    <span className="font-semibold text-ink-primary">{resolveCandidateName(item.realName, item.candidateCode)}</span>
                     <span className="ml-2 text-ink-muted">{item.recipientMasked}</span>
                     <div className="mt-0.5 text-[11px] text-ink-secondary">{item.message}</div>
                   </div>

@@ -94,7 +94,7 @@ export function LoginPage() {
         displayName: res.displayName,
         department: res.department,
         systemRole: res.systemRole,
-        blindView: res.blindView,
+        blindView: false,
       })
       if (window.location.pathname.startsWith('/login')) {
         window.history.replaceState(null, '', '/workbench')

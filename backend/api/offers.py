@@ -21,6 +21,7 @@ from core.security import (
     RequestContext,
     assert_job_accessible,
     decrypt_pii,
+    load_candidates_pii_map,
     require_hr_admin,
     require_offer_approver,
     require_offer_viewer,
@@ -75,7 +76,11 @@ async def _load_candidate_person_email(conn, resume_id: UUID) -> tuple[str, str]
     return res.get("PERSON", ""), res.get("EMAIL", "")
 
 
-async def _fetch_offer_item(conn, offer_id: UUID) -> OfferRecordItem:
+async def _fetch_offer_item(
+    conn,
+    offer_id: UUID,
+    pii_map: dict[str, dict[str, str]] | None = None,
+) -> OfferRecordItem:
     row = await conn.fetchrow(
         """
         SELECT id::text, offer_number, job_id::text, resume_id::text, candidate_code,
@@ -90,6 +95,10 @@ async def _fetch_offer_item(conn, offer_id: UUID) -> OfferRecordItem:
     )
     if not row:
         raise HireJudgeError(404, "Offer 记录不存在", "OFFER_NOT_FOUND")
+
+    if pii_map is None:
+        pii_map = await load_candidates_pii_map(conn, [row["resume_id"]])
+    real_name = pii_map.get(str(row["resume_id"]), {}).get("PERSON")
 
     step_rows = await conn.fetch(
         """
@@ -121,6 +130,7 @@ async def _fetch_offer_item(conn, offer_id: UUID) -> OfferRecordItem:
         job_id=row["job_id"],
         resume_id=row["resume_id"],
         candidate_code=row["candidate_code"],
+        real_name=real_name,
         job_title=row["job_title"],
         department=row["department"] or "",
         job_level=row["job_level"],
@@ -336,13 +346,13 @@ async def list_offers(
                 jid = _parse_uuid(job_id, "jobId")
                 await assert_job_accessible(conn, ctx, jid)
                 ids = await conn.fetch(
-                    "SELECT id FROM offer_records WHERE job_id = $1 ORDER BY updated_at DESC LIMIT 50",
+                    "SELECT id, resume_id FROM offer_records WHERE job_id = $1 ORDER BY updated_at DESC LIMIT 50",
                     jid,
                 )
             else:
                 ids = await conn.fetch(
                     """
-                    SELECT o.id
+                    SELECT o.id, o.resume_id
                     FROM offer_records o
                     JOIN job_members jm ON jm.job_id = o.job_id
                     WHERE jm.user_id = $1
@@ -354,12 +364,13 @@ async def list_offers(
         elif job_id:
             jid = _parse_uuid(job_id, "jobId")
             ids = await conn.fetch(
-                "SELECT id FROM offer_records WHERE job_id = $1 ORDER BY updated_at DESC LIMIT 50",
+                "SELECT id, resume_id FROM offer_records WHERE job_id = $1 ORDER BY updated_at DESC LIMIT 50",
                 jid,
             )
         else:
-            ids = await conn.fetch("SELECT id FROM offer_records ORDER BY updated_at DESC LIMIT 50")
-        return [await _fetch_offer_item(conn, r["id"]) for r in ids]
+            ids = await conn.fetch("SELECT id, resume_id FROM offer_records ORDER BY updated_at DESC LIMIT 50")
+        pii_map = await load_candidates_pii_map(conn, [r["resume_id"] for r in ids])
+        return [await _fetch_offer_item(conn, r["id"], pii_map=pii_map) for r in ids]
 
 
 @router.post(

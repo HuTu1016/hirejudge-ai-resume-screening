@@ -105,8 +105,8 @@ class AdminLoginResponse(BaseModel):
     displayName: str = Field(..., description="用户展示姓名")
     department: str = Field(default="", description="所属部门")
     systemRole: SystemRole = Field(..., description="真实 RBAC 角色：admin / hr / interviewer / approver")
-    role: str = Field(..., description="兼容视图角色：hr_admin 或 interviewer_blind")
-    blindView: bool = Field(..., description="初始盲筛态（面试官/审批主管默认为 true）")
+    role: str = Field(..., description="兼容视图角色：hr_admin（管理权限）或 interviewer_blind（只读协作权限）")
+    blindView: bool = Field(default=False, description="兼容字段（已移除人工盲筛，恒为 false）")
 
 
 class ChangePasswordRequest(BaseModel):
@@ -171,7 +171,7 @@ async def login_user(body: AdminLoginRequest, request: Request) -> AdminLoginRes
         system_role=srole,
     )
     legacy_role = "hr_admin" if srole in ("admin", "hr") else "interviewer_blind"
-    blind_view = srole not in ("admin", "hr")
+    blind_view = False
     return AdminLoginResponse(
         accessToken=token,
         expiresIn=expires_in,
@@ -229,12 +229,8 @@ async def auth_me(
         except Exception:
             pass
 
-    if srole in ("admin", "hr"):
-        blind_view = x_role_mode == "interviewer_blind"
-        legacy_role = "interviewer_blind" if blind_view else "hr_admin"
-    else:
-        blind_view = True
-        legacy_role = "interviewer_blind"
+    blind_view = False
+    legacy_role = "hr_admin" if srole in ("admin", "hr") else "interviewer_blind"
 
     return AuthMeResponse(
         authenticated=True,

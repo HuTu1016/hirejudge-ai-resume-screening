@@ -24,7 +24,7 @@ import {
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { useWorkbenchStore } from '@/stores/workbench-store'
-import { formatCandidateLabel } from '@/utils/formatters'
+import { resolveCandidateName } from '@/utils/formatters'
 import type { EmailOutboxItem, OfferRecordItem } from '@/types/hirejudge'
 import { cn } from '@/lib/utils'
 
@@ -337,7 +337,7 @@ export function OfferAndOutboxView({ onOfferChanged }: OfferAndOutboxViewProps) 
               >
                 <div className="flex items-center justify-between gap-2">
                   <div className="text-sm font-semibold text-ink-primary">
-                    为 {formatCandidateLabel(offerDraftTarget.candidateCode)}（{offerDraftTarget.jobTitle}）录用定薪并发起二级审批
+                    为 {resolveCandidateName(offerDraftTarget.realName, offerDraftTarget.candidateCode)}（{offerDraftTarget.jobTitle}）录用定薪并发起二级审批
                   </div>
                   <Button
                     type="button"
@@ -460,7 +460,7 @@ export function OfferAndOutboxView({ onOfferChanged }: OfferAndOutboxViewProps) 
                             <Badge variant={st.variant}>{st.label}</Badge>
                           </div>
                           <div className="mt-1.5 text-xs font-medium text-ink-primary">
-                            {formatCandidateLabel(offer.candidateCode)} · {offer.jobTitle}
+                            {resolveCandidateName(offer.realName, offer.candidateCode)} · {offer.jobTitle}
                           </div>
                           <div className="mt-1 flex items-center justify-between text-[11px] text-ink-muted">
                             <span className="tabular-nums-strict">
@@ -490,7 +490,7 @@ export function OfferAndOutboxView({ onOfferChanged }: OfferAndOutboxViewProps) 
                               {OFFER_STATUS_BADGE[activeOffer.status].label}
                             </Badge>
                             <Badge variant="neutral">
-                              {formatCandidateLabel(activeOffer.candidateCode)} · {activeOffer.jobLevel}
+                              {resolveCandidateName(activeOffer.realName, activeOffer.candidateCode)} · {activeOffer.jobLevel}
                             </Badge>
                           </div>
                           <p className="text-xs text-ink-secondary">
@@ -678,7 +678,7 @@ export function OfferAndOutboxView({ onOfferChanged }: OfferAndOutboxViewProps) 
                         </div>
                         <div className="mt-1 flex items-center justify-between text-[11px] text-ink-muted">
                           <span className="font-mono">
-                            {item.candidateCode ? `${formatCandidateLabel(item.candidateCode)} · ` : ''}
+                            {item.realName || item.candidateCode ? `${resolveCandidateName(item.realName, item.candidateCode)} · ` : ''}
                             {item.recipientMasked}
                           </span>
                           <span>{item.createdAt.slice(0, 16)}</span>

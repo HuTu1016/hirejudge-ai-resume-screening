@@ -185,7 +185,7 @@ def validate_memory_bias_free(
     if _MEMORY_BIAS_RE.search(combined):
         return (
             False,
-            "拒绝写入长期记忆：检测到涉及性别/年龄/婚育/户籍/院校歧视的群体偏好，违反盲筛公平准则。",
+            "拒绝写入长期记忆：检测到涉及性别/年龄/婚育/户籍/院校歧视的群体偏好，违反招聘公平与劳动合规准则。",
         )
     _, has_pii = scrub_text_pii_with_flag(combined)
     if has_pii:

@@ -161,10 +161,7 @@ async def upload_resume_batch(
     "/batches/{batch_id}",
     summary="轮询批处理任务进度与各简历微阶段状态",
     description=(
-        "支持 **面试官盲筛视角** 与 **HR 管理员视角** 轮询（优先命中 Redis 热缓存，离线自动回退 PostgreSQL）。\n\n"
-        "### 双视角隐私隔离\n"
-        "- **盲筛视角**：强制将所有队列条目的 `originalFilename` 置为 `null`，防止从文件名（如「张三_简历.pdf」）泄露候选人真实姓名；\n"
-        "- **HR 管理员视角**：返回完整原始文件名，便于定位重复投递冲突或解析失败文件。"
+        "支持所有已登录企业成员轮询批处理任务进度（优先命中 Redis 热缓存，离线自动回退 PostgreSQL），返回各条目的原始文件名与微阶段状态。"
     ),
     response_model=BatchStatusResponse,
     response_description="该批次下各简历条目的最新微阶段与进度百分比",
@@ -182,16 +179,12 @@ async def get_batch_status(
     ),
     ctx: RequestContext = Depends(get_request_context),
 ) -> BatchStatusResponse:
-    """查询批处理队列的微阶段进度（盲筛视角自动剥离原始文件名）。"""
+    """查询批处理队列的微阶段进度。"""
     bid = _parse_uuid(batch_id, "batchId")
     cache_key = f"hirejudge:batch:{bid}:status"
     cached = await cache_client.get_json(cache_key)
     if cached and isinstance(cached, dict):
-        parsed = BatchStatusResponse.model_validate(cached)
-        if not ctx.is_admin:
-            for item in parsed.items:
-                item.original_filename = None
-        return parsed
+        return BatchStatusResponse.model_validate(cached)
 
     pool = await get_db_pool()
     async with pool.acquire() as conn:
@@ -212,7 +205,7 @@ async def get_batch_status(
         BatchQueueItem(
             item_id=str(r["id"]),
             display_code=r["display_code"],
-            original_filename=r["original_filename"] if ctx.is_admin else None,
+            original_filename=r["original_filename"],
             stage=r["stage"],
             progress=int(r["progress"]),
             conflict_target_candidate_id=(

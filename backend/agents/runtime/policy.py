@@ -1,6 +1,6 @@
 """
 写操作权限闸门（Policy Gate）、Turbo 执行模式状态机与挂起审批身份重验（R7 / R10）：
-1. 盲筛视角：一切非 READ/COMPUTE 动作硬拒绝；
+1. 只读协作角色（面试官/审批主管）：一切非 READ/COMPUTE 动作硬拒绝；
 2. 特权动作（PRIVILEGED：解锁实名、导出解敏 Excel、人工改分）：无论 Turbo 与否一律挂起确认；
 3. Review 模式：所有写操作（WRITE_INTERNAL / WRITE_EXTERNAL / PRIVILEGED）挂起审批；
 4. Turbo 模式：
@@ -134,7 +134,7 @@ async def set_execution_mode_for_ctx(
 
 
 async def revoke_agent_state_for_jti(token_jti: str | None) -> int:
-    """当管理员注销或切回盲筛时，立即销毁其 Turbo 状态并将所有绑定的挂起审批置为 voided。"""
+    """当管理员注销时，立即销毁其 Turbo 状态并将所有绑定的挂起审批置为 voided。"""
     if not token_jti:
         return 0
     _MEM_EXEC_MODES.pop(token_jti, None)
@@ -147,7 +147,7 @@ async def revoke_agent_state_for_jti(token_jti: str | None) -> int:
                 """
                 UPDATE agent_pending_actions
                 SET status = 'voided',
-                    decision_note = '会话已注销或切回盲筛视角，挂起审批自动作废',
+                    decision_note = '会话已注销，挂起审批自动作废',
                     decided_at = NOW()
                 WHERE bound_jti = $1 AND status = 'pending'
                 """,

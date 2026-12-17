@@ -69,7 +69,7 @@ API_TAGS_METADATA: list[dict[str, str]] = [
     },
     {
         "name": TAG_COPILOT,
-        "description": "基于 LangGraph 五节点确定性编排与 SSE 流式输出的招聘智能体副驾驶：面试官盲筛模式支持单人简历深挖溯源 [E#]、多候选人横向 PK、岗位内混合找人与漏斗瓶颈诊断；HR 管理员额外解锁企业人才库语义捞人与 Human-in-the-Loop 发信/催办动作确认卡。",
+        "description": "基于 LangGraph 五节点确定性编排与 SSE 流式输出的招聘智能体副驾驶：支持单人简历深挖溯源、多候选人横向对比、岗位内混合找人与漏斗瓶颈诊断；HR 管理员额外解锁企业人才库语义捞人与人工确认发信/催办卡片（送入大模型前已自动脱敏）。",
     },
     {
         "name": TAG_AGENT,
@@ -78,11 +78,11 @@ API_TAGS_METADATA: list[dict[str, str]] = [
 ]
 
 _APP_OVERVIEW_DESCRIPTION = """
-**智筛 (HireJudge)** 是面向企业全行业招聘与盲筛评估场景的多智能体简历筛选后端服务（**FastAPI + LangGraph + PostgreSQL 16 `pgvector` + Redis 7 + 本地 ONNX BGE-512**）。
+**智筛 (HireJudge)** 是面向企业全行业智能招聘与简历评估场景的多智能体后端服务（**FastAPI + LangGraph + PostgreSQL 16 `pgvector` + Redis 7 + 本地 ONNX BGE-512**）。
 
 ### 核心约定
 - **接口前缀**：全部业务接口统一挂载于 `/api/v1`，请求体与响应体 JSON 字段统一使用 **`camelCase`** 命名。
-- **双视角权限模型**：默认请求视为**面试官盲筛视角**（严禁透出候选人真实姓名、手机号、邮箱、清洗前 Diff 与原始文件名）；**HR 管理员视角**必须同时提供有效 `Authorization: Bearer {JWT}`、`X-Role-Mode: hr_admin` 与 `X-Admin-Scope: true`。
+- **四角色 RBAC 与送模脱敏**：全部业务接口要求有效 `Authorization: Bearer {JWT}`（或 `X-HireJudge-Token`）；已登录企业成员可直接查看授权岗位候选人真实姓名与联系方式，简历送入外部大模型前自动完成 PII 脱敏，身份证号永久不明文展示或导出。
 - **统一异常信封**：所有可预期业务错误统一返回 `{"detail": "中文错误原因", "code": "ERROR_CODE"}`。
 - **详细指南**：请点击左侧菜单 **「文档管理 / 接入指南」** 查看认证协议、全量错误码表与核心业务调用时序。
 """.strip()
@@ -116,13 +116,11 @@ _KNIFE4J_MARKDOWN_FILES: list[dict[str, Any]] = [
    - `X-Admin-Scope`：`true`
 3. 随后即可直接在线调试建岗、批量上传简历、按需解敏、人工改分、规则重算与三模型仲裁接口。
 
-## 1.3 盲筛隐私防泄露保证
+## 1.3 大模型隐私脱敏与安全保证
 
-- 未登录或 `X-Role-Mode: interviewer_blind` 状态下：
-  - `GET /api/v1/batches/{batch_id}` 自动将 `originalFilename` 置为 `null`；
-  - `GET /api/v1/jobs/{job_id}/candidates/{candidate_id}` 自动将 `payloadSanitizedDiff` 置为 `null`；
-  - `POST /api/v1/jobs/{job_id}/export` 若传 `includeUnmaskedPii: true` 将被拒绝（`HTTP 403`）；
-  - 身份证号（`ID_CARD`）在任何接口、任何角色下**永久禁止明文解敏或导出**。
+- **送模自动脱敏**：所有简历在进入外部大模型分析前，姓名、手机、邮箱、身份证号、微信号、QQ 号与个人链接均自动替换为占位符并加密存入 `candidate_pii_vault`；
+- **内部实名可见**：所有拥有对应岗位访问权限的已登录企业成员（管理员、HR、面试官、审批主管）均可直接查看候选人真实姓名、联系方式与原始文件名；
+- **身份证号永久保护**：身份证号（`ID_CARD`）在任何接口、任何角色下**永久禁止明文解敏或导出**。
 """,
             },
             {
@@ -170,7 +168,7 @@ _KNIFE4J_MARKDOWN_FILES: list[dict[str, Any]] = [
                 "title": "3. 核心业务链路与调用时序",
                 "content": """# 3. 核心业务链路与调用时序
 
-## 3.1 完整招聘盲筛标准流程
+## 3.1 完整智能招聘评估流程
 
 1. **系统就绪探测**：调用 `GET /api/v1/health` 确认 PostgreSQL (`pgvector`)、Redis、队列 Worker 与大模型槽位健康。
 2. **管理员登录**：调用 `POST /api/v1/auth/login` 获取 `accessToken`（仅存放于前端内存，严禁写入 `localStorage`）。

@@ -9,7 +9,7 @@ import {
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { useWorkbenchStore } from '@/stores/workbench-store'
-import { formatCandidateLabel, formatDisplayText } from '@/utils/formatters'
+import { formatCandidateLabel, formatDisplayText, resolveCandidateName } from '@/utils/formatters'
 import type { JobProfile } from '@/types/hirejudge'
 import { cn } from '@/lib/utils'
 
@@ -56,7 +56,7 @@ export function TalentPoolView({ jobs, onRevived }: TalentPoolViewProps) {
       fetchTalentPoolRecommendations(targetJobId, { signal, roleMode: role, viewEpoch }),
   })
 
-  const handleRevive = async (entryId: string, candidateCode: string) => {
+  const handleRevive = async (entryId: string, displayLabel: string) => {
     if (!targetJobId) {
       showToast('请先选择需要复捞进入的目标岗位')
       return
@@ -65,7 +65,7 @@ export function TalentPoolView({ jobs, onRevived }: TalentPoolViewProps) {
     try {
       const res = await reviveTalentToJob(entryId, targetJobId, { roleMode: role, viewEpoch })
       showToast(
-        `已成功将 ${formatCandidateLabel(candidateCode)} 跨岗复捞为 ${formatCandidateLabel(res.newCandidateCode)}（新岗位评分 ${res.aiScore} 分 · ${res.tier}）`
+        `已成功将 ${displayLabel} 跨岗复捞为 ${formatCandidateLabel(res.newCandidateCode)}（新岗位评分 ${res.aiScore} 分 · ${res.tier}）`
       )
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['talentPool'] }),
@@ -170,7 +170,7 @@ export function TalentPoolView({ jobs, onRevived }: TalentPoolViewProps) {
                 type="search"
                 value={keyword}
                 onChange={(e) => setKeyword(e.target.value)}
-                placeholder="搜索技能、院校、标签或匿名代号…"
+                placeholder="搜索姓名、技能、院校、标签或编号…"
                 className="apple-input min-h-[36px] w-72 rounded-full pl-9 pr-3.5 text-xs placeholder:text-ink-muted"
               />
             </div>
@@ -202,7 +202,7 @@ export function TalentPoolView({ jobs, onRevived }: TalentPoolViewProps) {
                       <div className="space-y-1">
                         <div className="flex flex-wrap items-center gap-2">
                           <span className="text-[15px] font-semibold text-ink-primary">
-                            {formatCandidateLabel(item.candidateCode)}
+                            {resolveCandidateName(item.realName, item.candidateCode)}
                           </span>
                           <Badge variant="success">语义匹配 {item.similarityScore}%</Badge>
                           <Badge variant="warning">
@@ -219,7 +219,7 @@ export function TalentPoolView({ jobs, onRevived }: TalentPoolViewProps) {
                         size="sm"
                         className="rounded-full"
                         loading={revivingId === item.id}
-                        onClick={() => void handleRevive(item.id, item.candidateCode)}
+                        onClick={() => void handleRevive(item.id, resolveCandidateName(item.realName, item.candidateCode))}
                       >
                         <UserPlus className="h-3.5 w-3.5" aria-hidden="true" />
                         <span>一键复捞</span>
@@ -261,7 +261,7 @@ export function TalentPoolView({ jobs, onRevived }: TalentPoolViewProps) {
                   <div className="space-y-1">
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="text-[15px] font-semibold text-ink-primary">
-                        {formatCandidateLabel(item.candidateCode)}
+                        {resolveCandidateName(item.realName, item.candidateCode)}
                       </span>
                       <Badge variant={item.status === 'revived' ? 'success' : 'calibrated'}>
                         {item.status === 'revived' ? '已复捞激活' : '待激活'}
@@ -281,7 +281,7 @@ export function TalentPoolView({ jobs, onRevived }: TalentPoolViewProps) {
                       size="sm"
                       className="rounded-full"
                       loading={revivingId === item.id}
-                      onClick={() => void handleRevive(item.id, item.candidateCode)}
+                      onClick={() => void handleRevive(item.id, resolveCandidateName(item.realName, item.candidateCode))}
                     >
                       <UserPlus className="h-3.5 w-3.5" aria-hidden="true" />
                       <span>复捞至选中岗位</span>

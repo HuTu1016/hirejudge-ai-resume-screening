@@ -33,7 +33,7 @@ const CATEGORY_OPTIONS = [
   { value: 'compensation', label: '职级与薪酬福利' },
   { value: 'benefits', label: '福利与年假' },
   { value: 'interview_guide', label: '面试官规范手册' },
-  { value: 'compliance', label: '合规与盲筛准则' },
+  { value: 'compliance', label: '招聘合规与公平准则' },
   { value: 'general', label: '通用办公制度' },
 ]
 
@@ -656,7 +656,7 @@ export function KnowledgeAndMemoryView({ onRequestAdminLogin }: KnowledgeAndMemo
                         <span className="text-xs text-[#71717a]">{formatBytes(f.sizeBytes)}</span>
                       </div>
                       <p className="text-[11.5px] text-[#71717a]">
-                        句柄：{f.fileId.slice(0, 8)}… · 视角：{f.roleMode === 'hr_admin' ? 'HR 管理员' : '面试官盲筛'} · {formatIso(f.createdAt)}
+                        句柄：{f.fileId.slice(0, 8)}… · 角色：{f.roleMode === 'hr_admin' ? 'HR 管理员' : '业务协作者'} · {formatIso(f.createdAt)}
                       </p>
                     </div>
                     <div className="actions">

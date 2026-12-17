@@ -48,7 +48,7 @@ export function AdminLoginPopoverBody({ onCancel, onSuccess }: AdminLoginPopover
         <div className="space-y-0.5">
           <p className="text-[13px] font-semibold text-ink-primary">进入 HR 管理员视角</p>
           <p className="text-[11px] leading-relaxed text-ink-secondary">
-            验证后解锁岗位配置、简历上传、人才库、Offer 审批与按需解敏；切回盲筛即毫秒级销毁令牌。
+            验证后解锁岗位配置、简历上传、人才库与 Offer 审批管理；退出登录即毫秒级销毁令牌。
           </p>
         </div>
       </div>
@@ -98,7 +98,7 @@ export function AdminLoginPopoverBody({ onCancel, onSuccess }: AdminLoginPopover
 
       <div className="flex justify-end gap-2 pt-1">
         <Button type="button" variant="ghost" size="sm" onClick={onCancel}>
-          保持盲筛
+          取消
         </Button>
         <Button type="submit" variant="primary" size="sm" loading={isSubmitting}>
           认证并进入

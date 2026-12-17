@@ -21,8 +21,6 @@ import {
   ChevronDown,
   Clock,
   Columns2,
-  Eye,
-  EyeOff,
   FileText,
   Inbox,
   LogOut,
@@ -139,7 +137,7 @@ export default function App() {
             displayName: me.displayName ?? me.username,
             department: me.department ?? '',
             systemRole: me.systemRole,
-            blindView: Boolean(me.blindView),
+            blindView: false,
           })
           if (window.location.pathname.startsWith('/login')) {
             window.history.replaceState(null, '', '/workbench')
@@ -196,7 +194,6 @@ function WorkbenchShell() {
     role,
     systemRole,
     currentUser,
-    blindView,
     viewEpoch,
     executionMode,
     turboExpiresAt,
@@ -222,7 +219,6 @@ function WorkbenchShell() {
     setJobCreateDialogOpen,
     openJobEditDialog,
     setExecutionModeState,
-    toggleBlindView,
     logoutSession,
   } = useWorkbenchStore()
 
@@ -593,9 +589,6 @@ function WorkbenchShell() {
   function openCreateJobFlow() {
     if (hr) {
       setJobCreateDialogOpen(true)
-    } else if (canManageJobs && blindView) {
-      setAuthOpen(true)
-      showToast('当前处于投屏盲筛视图，请先关闭盲筛开关后再新建岗位')
     } else {
       showToast('当前角色无权新建岗位（仅招聘 HR 或系统管理员可操作）')
     }
@@ -604,9 +597,6 @@ function WorkbenchShell() {
   function openEditJobFlow(job: JobProfile) {
     if (hr) {
       openJobEditDialog(job)
-    } else if (canManageJobs && blindView) {
-      setAuthOpen(true)
-      showToast('当前处于投屏盲筛视图，请先关闭盲筛开关后再编辑岗位')
     } else {
       showToast('当前角色无权编辑岗位（仅招聘 HR 或系统管理员可操作）')
     }
@@ -1013,30 +1003,6 @@ function WorkbenchShell() {
                     </div>
                   )}
                 </div>
-                {canManageJobs && (
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      setMoreMenuOpen(false)
-                      if (overrideDirty) {
-                        showToast('请先保存或放弃当前校准草稿。')
-                        return
-                      }
-                      toggleBlindView(queryClient)
-                    }}
-                    className="flex w-full items-center gap-2 rounded-xl px-2.5 py-1.5 text-left text-[12px] text-[#3f3f46] transition-colors hover:bg-[#f4f4f5]"
-                  >
-                    {blindView ? (
-                      <Eye size={14} className="shrink-0 text-[#52525b]" aria-hidden />
-                    ) : (
-                      <EyeOff size={14} className="shrink-0 text-[#52525b]" aria-hidden />
-                    )}
-                    <span className="min-w-0 flex-1 truncate">
-                      {blindView ? '关闭投屏盲筛视图' : '开启投屏盲筛视图'}
-                    </span>
-                  </button>
-                )}
                 <button
                   type="button"
                   role="menuitem"
@@ -1615,10 +1581,7 @@ function WorkbenchShell() {
               onClick={() => setAuthOpen(true)}
             >
               <span className={hr ? 'role-dot admin' : 'role-dot'} aria-hidden />
-              <span>
-                {currentUser?.displayName || roleLabel}
-                {canManageJobs && blindView ? ' · 盲筛中' : ''}
-              </span>
+              <span>{currentUser?.displayName || roleLabel}</span>
               <ChevronDown size={13} aria-hidden />
             </button>
 
@@ -1975,33 +1938,18 @@ function WorkbenchShell() {
       <Dialog open={authOpen} onOpenChange={setAuthOpen}>
         <DialogContent className="max-w-[400px]">
           <DialogHeader>
-            <DialogTitle>当前账号与视图控制</DialogTitle>
+            <DialogTitle>当前账号信息</DialogTitle>
             <DialogDescription>
               {currentUser?.displayName || currentUser?.username} · {roleLabel}
               {currentUser?.department ? `（${currentUser.department}）` : ''}
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-2.5">
-            {canManageJobs ? (
-              <button
-                type="button"
-                className="flex w-full items-center justify-between rounded-xl border border-[#e4e5e9] bg-[#fafafa] px-3.5 py-2.5 text-left text-xs text-[#18181b] hover:bg-[#f4f4f5]"
-                onClick={() => {
-                  if (overrideDirty) return showToast('请先保存或放弃当前校准草稿。')
-                  toggleBlindView(queryClient)
-                  setAuthOpen(false)
-                }}
-              >
-                <span className="flex items-center gap-2 font-medium">
-                  {blindView ? <Eye size={14} aria-hidden /> : <EyeOff size={14} aria-hidden />}
-                  <span>{blindView ? '关闭投屏盲筛视图（恢复解敏与编辑）' : '开启投屏盲筛视图（隐藏候选人实名）'}</span>
-                </span>
-              </button>
-            ) : (
-              <div className="rounded-xl border border-[#e4e5e9] bg-[#fafafa] px-3.5 py-2.5 text-xs text-[#52525b]">
-                当前角色（{roleLabel}）底层强制开启盲筛脱敏，仅可访问已分配岗位。
-              </div>
-            )}
+            <div className="rounded-xl border border-[#e4e5e9] bg-[#fafafa] px-3.5 py-2.5 text-xs text-[#52525b]">
+              {canManageJobs
+                ? '当前账号拥有岗位配置、简历筛选与通知发信权限；简历送入外部大模型前均已自动脱敏。'
+                : `当前角色（${roleLabel}）可访问已分配岗位并直接查看候选人实名信息；简历送入外部大模型前均已自动脱敏。`}
+            </div>
             <button
               type="button"
               className="flex w-full items-center gap-2 rounded-xl border border-[#fecaca] bg-[#fef2f2] px-3.5 py-2.5 text-left text-xs font-medium text-[#b91c1c] hover:bg-[#fee2e2]"

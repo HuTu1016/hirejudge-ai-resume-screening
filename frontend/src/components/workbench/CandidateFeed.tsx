@@ -15,7 +15,6 @@ import {
   Search,
   Send,
   ShieldAlert,
-  ShieldCheck,
   SlidersHorizontal,
   Sparkles,
   Upload,
@@ -46,6 +45,7 @@ import {
   formatCandidateLabel,
   formatDisplayText,
   formatModelMode,
+  resolveCandidateName,
   safeText,
   STATUS_BADGE_META,
   TIER_ANCHOR_CLASS,
@@ -209,7 +209,11 @@ export function CandidateFeed({
       .filter((c) => {
         if (!kw) return true
         const haystack = [
+          c.realName ?? '',
+          c.phone ?? '',
+          c.email ?? '',
           c.maskedName,
+          formatCandidateLabel(c.maskedName),
           c.schoolPlaintext,
           c.aiSummary,
           ...c.matchedSkills,
@@ -314,10 +318,6 @@ export function CandidateFeed({
 
   const handleExportExcel = async (includeUnmaskedPii: boolean) => {
     if (!activeJob || selectedCandidateIds.length === 0) return
-    if (includeUnmaskedPii && role !== 'hr_admin') {
-      showToast('解敏全量导出仅限 HR 管理员执行')
-      return
-    }
     setIsExporting(true)
     try {
       const blob = await downloadExportExcel(
@@ -330,7 +330,7 @@ export function CandidateFeed({
       registerObjectUrl(url)
       const a = document.createElement('a')
       a.href = url
-      const suffix = includeUnmaskedPii ? '解敏全量' : '盲筛脱敏'
+      const suffix = includeUnmaskedPii ? '完整名单' : '脱敏简表'
       a.download = `智筛_${activeJob.title}_${suffix}.xlsx`
       document.body.appendChild(a)
       a.click()
@@ -405,7 +405,7 @@ export function CandidateFeed({
             type="checkbox"
             checked={selected}
             onChange={() => toggleSelectCandidate(candidate.id)}
-            aria-label={`选择候选人 ${formatCandidateLabel(candidate.maskedName)}`}
+            aria-label={`选择候选人 ${resolveCandidateName(candidate.realName, candidate.maskedName)}`}
             className="h-4 w-4 cursor-pointer rounded border-border-control accent-accent"
           />
         </div>
@@ -414,7 +414,7 @@ export function CandidateFeed({
           <div className="flex items-center gap-1.5">
             <GateTrafficIcon candidate={candidate} />
             <span className="tabular-nums-strict text-[13px] font-semibold text-ink-primary">
-              {formatCandidateLabel(candidate.maskedName)}
+              {resolveCandidateName(candidate.realName, candidate.maskedName)}
             </span>
             <span className="rounded-full bg-elevated-muted px-1.5 py-0.5 text-[10px] font-medium text-ink-secondary">
               {formatModelMode(candidate.modelMode)}
@@ -533,7 +533,7 @@ export function CandidateFeed({
             type="checkbox"
             checked={selected}
             onChange={() => toggleSelectCandidate(candidate.id)}
-            aria-label={`选择候选人 ${formatCandidateLabel(candidate.maskedName)}`}
+            aria-label={`选择候选人 ${resolveCandidateName(candidate.realName, candidate.maskedName)}`}
             className="h-4 w-4 cursor-pointer rounded border-border-control accent-accent"
           />
         </div>
@@ -545,7 +545,7 @@ export function CandidateFeed({
               <div className="flex flex-wrap items-center gap-2">
                 <GateTrafficIcon candidate={candidate} />
                 <span className="tabular-nums-strict text-[15px] font-semibold tracking-tight text-ink-primary">
-                  {formatCandidateLabel(candidate.maskedName)}
+                  {resolveCandidateName(candidate.realName, candidate.maskedName)}
                 </span>
                 <span className="rounded-full bg-elevated-muted px-2 py-0.5 text-[10px] font-medium text-ink-secondary">
                   {formatModelMode(candidate.modelMode)}
@@ -1161,24 +1161,11 @@ export function CandidateFeed({
               size="sm"
               className="rounded-full"
               loading={isExporting}
-              onClick={() => void handleExportExcel(false)}
+              onClick={() => void handleExportExcel(true)}
             >
               <Download className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
-              <span>脱敏导出</span>
+              <span>导出 Excel</span>
             </Button>
-
-            {role === 'hr_admin' && (
-              <Button
-                variant="default"
-                size="sm"
-                className="rounded-full"
-                loading={isExporting}
-                onClick={() => setPiiExportDialogOpen(true)}
-              >
-                <ShieldCheck className="h-3.5 w-3.5 text-admin-fg" strokeWidth={1.75} aria-hidden="true" />
-                <span>含实名导出</span>
-              </Button>
-            )}
 
             <Button variant="ghost" size="sm" className="rounded-full" onClick={clearSelection}>
               清空

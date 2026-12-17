@@ -17,7 +17,7 @@ import { Button } from '@/components/ui/button'
 const ROLE_LABELS: Record<SystemRole, { label: string; desc: string }> = {
   admin: { label: '系统管理员', desc: '全量权限、账号配置、安全词库与审计' },
   hr: { label: '招聘 HR', desc: '岗位管理、简历上传、解敏、约面与人才库' },
-  interviewer: { label: '业务面试官', desc: '仅看被分配岗位、强制盲筛、出题与面评' },
+  interviewer: { label: '业务面试官', desc: '查看已分配岗位候选人实名与简历，参与出题与面评' },
   approver: { label: '审批主管', desc: '查看负责岗位漏斗、专职审批/驳回 Offer' },
 }
 

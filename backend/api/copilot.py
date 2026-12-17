@@ -47,9 +47,9 @@ async def _enforce_copilot_rate_limit(client_key: str) -> None:
     "/chat",
     summary="招聘智能体问答副驾驶（SSE 流式输出 + 受控工具 + 人工确认卡）",
     description=(
-        "**权限模型（双视角自动适配）**：\n"
-        "- **面试官盲筛视角（默认）**：仅开放 4 个只读无 PII 工具（单人简历深挖溯源、多候选人横向 PK、岗位内混合找人、漏斗瓶颈诊断），物理隔离 `candidate_pii_vault`；\n"
-        "- **HR 管理员视角（需有效 JWT + `X-Role-Mode: hr_admin` + `X-Admin-Scope: true`）**：额外解锁企业人才库语义捞人、批量发信确认卡草案、审批超时 Offer 催办确认卡草案（严禁静默写库或自动发信，所有动作必须经前端弹窗人工点击确认）。\n\n"
+        "**权限模型（按企业角色自动适配）**：\n"
+        "- **业务协作者（面试官 / 审批主管）**：开放 4 个只读分析工具（单人简历深挖溯源、多候选人横向对比、岗位内混合找人、漏斗瓶颈诊断），送入大模型的数据已自动脱敏；\n"
+        "- **HR 管理员 / 系统管理员**：额外解锁企业人才库语义捞人、批量发信确认卡草案、审批超时 Offer 催办确认卡草案（严禁静默写库或自动发信，所有动作必须经前端弹窗人工点击确认）。\n\n"
         "**响应格式**：`text/event-stream`（SSE），依次推送 `status`、`tool_trace`、`delta`、`citations`、`action_card`、`done` 事件帧。"
     ),
     response_description="SSE 实时事件流（text/event-stream）",

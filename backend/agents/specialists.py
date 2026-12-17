@@ -22,7 +22,7 @@ from agents.tools.summary_tools import BuildPkTableArgs, tool_summary_build_pk
 
 
 def _role_banner(ctx: RunContext) -> str:
-    role_cn = "HR 管理员（可生成写操作提案）" if ctx.role_mode == "hr_admin" else "面试官盲筛只读视角（严禁涉及任何写提案或实名隐私）"
+    role_cn = "HR 管理员（可生成写操作提案）" if ctx.role_mode == "hr_admin" else "业务协作者只读视角（可深度查询分析，不可发起写提案）"
     return (
         f"当前用户视角：{role_cn} | 当前岗位ID：{ctx.active_job_id or '未指定'} | "
         f"当前候选人ID：{ctx.active_candidate_id or '未指定'} | 附件IDs：{ctx.file_ids}\n"

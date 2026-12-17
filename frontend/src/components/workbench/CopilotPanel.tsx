@@ -55,6 +55,7 @@ import {
   formatCandidateLabel,
   formatDisplayText,
   formatEvidenceTag,
+  resolveCandidateName,
 } from '@/utils/formatters'
 import { cn } from '@/lib/utils'
 import type {
@@ -2146,14 +2147,16 @@ export function CopilotPanel({
     }
 
     for (const cand of mentionCandidates) {
-      const label = formatCandidateLabel(cand.maskedName)
+      const label = resolveCandidateName(cand.realName, cand.maskedName)
       const scoreVal = cand.overrideScore ?? cand.aiScore
       const scoreText = Number.isFinite(scoreVal) ? `${scoreVal.toFixed(1)} 分` : '待评分'
       const subtitle = `${scoreText} · ${cand.matchedSkills.slice(0, 3).join(' / ') || '点击引用该候选人'}`
       if (
         !q ||
         label.toLowerCase().includes(q) ||
+        (cand.realName || '').toLowerCase().includes(q) ||
         cand.maskedName.toLowerCase().includes(q) ||
+        formatCandidateLabel(cand.maskedName).toLowerCase().includes(q) ||
         cand.matchedSkills.some((s) => s.toLowerCase().includes(q)) ||
         '候选人'.includes(q)
       ) {
@@ -2995,7 +2998,7 @@ export function CopilotPanel({
                   {!hr ? (
                     <>
                       <ShieldCheck size={13} aria-hidden />
-                      <span>只读盲筛</span>
+                      <span>只读协作</span>
                     </>
                   ) : executionMode === 'turbo' ? (
                     <>
@@ -3069,9 +3072,9 @@ export function CopilotPanel({
                     <div className="flex items-start gap-2.5 rounded-xl bg-[#f8f9fa] px-2.5 py-2">
                       <ShieldCheck size={16} className="mt-0.5 shrink-0 text-[#15803d]" aria-hidden />
                       <div className="min-w-0 flex-1">
-                        <div className="text-[13px] font-medium text-[#18181b]">只读盲筛</div>
+                        <div className="text-[13px] font-medium text-[#18181b]">只读协作模式</div>
                         <div className="text-[11.5px] leading-snug text-[#71717a]">
-                          隔离实名信息，仅允许安全查询、对比分析与制度问答
+                          支持安全查询、对比分析与制度问答；写操作仅限 HR 或管理员执行
                         </div>
                       </div>
                       <Check size={15} className="mt-0.5 shrink-0 text-[#18181b]" aria-hidden />

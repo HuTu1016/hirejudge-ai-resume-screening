@@ -142,22 +142,22 @@ def _deterministic_plan(state: CopilotGraphState) -> tuple[str, list[dict[str, A
     selected_ids = list(state.get("selected_candidate_ids") or [])
     mentioned_codes = extract_candidate_codes(msg)
 
-    # 1. 优先拦截盲筛视角下的 HR 专属敏感意图（给出友好权限说明，绝不越权执行）
+    # 1. 优先校验 HR 专属敏感意图（给出友好权限说明，绝不越权执行）
     if any(k in msg for k in ("人才库", "历史淘汰", "跨岗复捞", "捞人", "遗珠")):
         if "search_talent_pool_semantic" not in allowed:
-            return "blocked_admin", [], "企业人才库语义捞人仅限 HR 管理员视角使用，当前为面试官盲筛模式。"
+            return "blocked_admin", [], "企业人才库语义捞人仅限 HR 或系统管理员账号使用，当前账号为只读协作权限。"
         return "talent_pool", [{"name": "search_talent_pool_semantic", "args": {"query": msg, "limit": 6}}], None
 
     if any(k in msg for k in ("催办", "催审批", "审批超时", "待审批", "offer审批", "Offer审批", "offer 审批")):
         if "prepare_offer_reminder_draft" not in allowed:
-            return "blocked_admin", [], "Offer 审批巡检与催办仅限 HR 管理员视角使用，当前为面试官盲筛模式。"
+            return "blocked_admin", [], "Offer 审批巡检与催办仅限 HR 或系统管理员账号使用，当前账号为只读协作权限。"
         hours_match = re.search(r"(\d+)\s*小时", msg)
         min_hours = float(hours_match.group(1)) if hours_match else 0.0
         return "action_draft", [{"name": "prepare_offer_reminder_draft", "args": {"minPendingHours": min_hours}}], None
 
     if any(k in msg for k in ("发约面", "准备约面", "约面邮件", "发婉拒", "准备婉拒", "婉拒邮件", "发面试通过", "通过邮件", "批量发信")):
         if "prepare_batch_email_draft" not in allowed:
-            return "blocked_admin", [], "批量生成发信确认草案仅限 HR 管理员视角使用，当前为面试官盲筛模式。"
+            return "blocked_admin", [], "批量生成发信确认草案仅限 HR 或系统管理员账号使用，当前账号为只读协作权限。"
         email_mode: Literal["invite", "reject", "pass"] = "invite"
         if any(k in msg for k in ("婉拒", "淘汰邮件", "拒绝")):
             email_mode = "reject"
@@ -249,8 +249,8 @@ async def _context_guard_node(state: CopilotGraphState) -> dict[str, Any]:
 
 async def _router_planner_node(state: CopilotGraphState) -> dict[str, Any]:
     """节点 2：意图路由与受控 Tool 规划（优先确定性护栏 + 多厂商 JSON Planner，上限 2 个并行工具）。"""
-    # 若盲筛模式下明显试图套取候选人隐私明文，直接短接拒绝，连 Tool 都不查
-    if state.get("role_mode") == "interviewer_blind" and state.get("blind_pii_probe"):
+    # 若询问外部大模型通道本身不持有的原始联系方式/身份证等 PII，直接返回脱敏边界说明
+    if state.get("blind_pii_probe"):
         return {
             "intent": "blind_pii_refuse",
             "tool_calls": [],
@@ -522,11 +522,11 @@ def _render_deterministic_fallback(state: CopilotGraphState) -> str:
     """当所有免费大模型槽位耗尽或离线时，把工具观测数据渲染为工整可读的 Markdown 分析报告。"""
     if state.get("intent") == "blind_pii_refuse":
         return (
-            "### 盲筛隐私保护拦截\n\n"
-            "当前处于**面试官盲筛（只读）模式**，系统已物理隔离实名隐私档案，"
-            "无法查询或输出候选人的真实姓名、手机号、邮箱或证件号。\n\n"
-            "- 如需查看简历能力与项目真伪，请直接使用匿名编号（如「候选人 001」）提问；\n"
-            "- 如需查看实名联系方式，请由授权 HR 管理员登录并经审计留痕后查看。"
+            "### 隐私脱敏说明\n\n"
+            "为保障候选人数据安全，简历送入外部大模型分析前已自动完成脱敏处理，"
+            "因此智能体对话通道不接触候选人手机号、邮箱或身份证号。\n\n"
+            "- 请直接在「岗位与候选人」列表或候选人详情抽屉顶部查看候选人真实姓名与联系方式；\n"
+            "- 如需核查履历能力与面试题，请继续在对话框提问。"
         )
     if state.get("blocked_admin_intent"):
         return (
@@ -670,7 +670,7 @@ def _render_deterministic_fallback(state: CopilotGraphState) -> str:
 
 def _build_synthesizer_messages(state: CopilotGraphState) -> list[dict[str, str]]:
     """构建严格受证据约束、控 Token 预算的流式生成 Prompt。"""
-    role_desc = "HR 管理员" if state["role_mode"] == "hr_admin" else "面试官（盲筛只读）"
+    role_desc = "HR 管理员" if state["role_mode"] == "hr_admin" else "业务协作者（只读分析）"
     obs_json = json.dumps(state.get("tool_observations") or [], ensure_ascii=False)
     if len(obs_json) > _MAX_CONTEXT_CHARS:
         obs_json = obs_json[:_MAX_CONTEXT_CHARS] + "...(已按预算截断)"

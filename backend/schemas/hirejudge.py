@@ -221,7 +221,7 @@ class AuthMeResponse(CamelModel):
     username: str | None = Field(default=None, description="当前登录账号", examples=["hr_admin"])
     display_name: str | None = Field(default=None, description="用户姓名/展示名", examples=["系统管理员"])
     department: str | None = Field(default=None, description="所属部门", examples=["人力资源与管理中心"])
-    blind_view: bool = Field(default=True, description="是否处于盲筛隐藏明文态（面试官恒为 true）")
+    blind_view: bool = Field(default=False, description="兼容字段（已移除人工盲筛，恒为 false）")
     exp: int | None = Field(default=None, description="JWT 过期时间戳（Unix 秒）", examples=[1796148000])
 
 
@@ -431,10 +431,13 @@ class ParseJdResponse(CamelModel):
 
 
 class CandidateSummary(CamelModel):
-    """候选人评估卡片摘要（列表页与盲筛排行展示，全程不含实名 PII）。"""
+    """候选人评估卡片摘要（面向已登录企业成员直接返回真实姓名，送入大模型前已自动脱敏）。"""
 
     id: str = Field(..., description="候选人简历记录 UUID", examples=["a1b2c3d4-5678-4012-9abc-def012345678"])
-    masked_name: str = Field(..., description="盲筛连续匿名代号（格式 `CAND-001`，绝不透出真实姓名）", examples=["CAND-001"])
+    masked_name: str = Field(..., description="系统连续内部编号（格式 `CAND-001`，用于大模型脱敏评估与系统关联）", examples=["CAND-001"])
+    real_name: str | None = Field(default=None, description="候选人真实姓名（从加密金库自动加载；未提取到时为 null）", examples=["林知远"])
+    phone: str | None = Field(default=None, description="候选人联系电话（未提取到时为 null）", examples=["13800138000"])
+    email: str | None = Field(default=None, description="候选人电子邮箱（未提取到时为 null）", examples=["linzhiyuan@example.com"])
     school_plaintext: str = Field(..., description="100% 明文保留的毕业院校与学历摘要", examples=["浙江大学 · 计算机科学与技术（硕士）"])
     ai_summary: str = Field(..., description="SummaryAgent 生成的高密度核心履历与匹配结论摘要", examples=["6年 Python/FastAPI 高并发后端经验，主导过 LangGraph 多智能体检索平台落地。"])
     matched_skills: list[str] = Field(
@@ -588,8 +591,12 @@ class CandidateDetail(CandidateSummary):
     )
     payload_sanitized_diff: str | None = Field(
         default=None,
-        description="脱敏/反事实净化前后 Diff 审计摘要（**仅 HR 管理员视角返回，盲筛视角强制返回 null**）",
+        description="送入大模型前脱敏/反事实净化前后 Diff 审计摘要",
         examples=[None],
+    )
+    contact_info: "UnmaskedPiiPayload | None" = Field(
+        default=None,
+        description="候选人实名与联系方式明细（已登录成员直接可见，永不包含身份证号）",
     )
     interview_questions: list[InterviewQuestionItem] = Field(
         default_factory=list,
@@ -632,7 +639,7 @@ class CandidateFeedResponse(CamelModel):
 
     job: JobProfile = Field(..., description="当前岗位档案与生效权重规则")
     funnel: FunnelStats = Field(..., description="候选人各档位人数、均分与隔离数漏斗统计")
-    candidates: list[CandidateSummary] = Field(default_factory=list, description="按生效总分降序排列的候选人盲筛列表")
+    candidates: list[CandidateSummary] = Field(default_factory=list, description="按生效总分降序排列的候选人评估列表")
     quarantined: list[QuarantineDocument] = Field(default_factory=list, description="当前岗位未解决的异常隔离文档列表")
 
 
@@ -646,6 +653,9 @@ class UnmaskedPiiPayload(CamelModel):
     wechat: str | None = Field(default=None, description="解密后的微信号（无则为 null）", examples=["linzy_dev"])
     qq: str | None = Field(default=None, description="解密后的 QQ 号（无则为 null）", examples=[None])
     homepage: str | None = Field(default=None, description="解密后的个人主页 / GitHub / 作品集链接（无则为 null）", examples=["https://github.com/example"])
+
+
+CandidateDetail.model_rebuild()
 
 
 class ScoreOverrideRequest(CamelModel):
@@ -694,7 +704,7 @@ class BatchQueueItem(CamelModel):
     display_code: str = Field(..., description="队列展示代号（如 `BATCH-01`、`RESCREEN-01`）", examples=["BATCH-01"])
     original_filename: str | None = Field(
         default=None,
-        description="原始上传文件名（**仅 HR 管理员视角返回，盲筛视角强制脱敏为 null**）",
+        description="原始上传文件名",
         examples=["高级后端工程师_林知远.pdf"],
     )
     stage: BatchMicroStage = Field(
@@ -839,9 +849,9 @@ class ExportExcelRequest(CamelModel):
         examples=[["a1b2c3d4-5678-4012-9abc-def012345678"]],
     )
     include_unmasked_pii: bool = Field(
-        default=False,
-        description="是否导出包含真实姓名/手机/邮箱的解敏邀约表：`false`（默认盲筛脱敏导出，任意视角可用）；`true`（仅 HR 管理员可用，强制记录审计日志，且永不导出身份证号）",
-        examples=[False],
+        default=True,
+        description="是否导出包含真实姓名/手机/邮箱的完整名单（默认 `true`，所有有岗位权限的登录成员可用，永不导出身份证号；传 `false` 可导出脱敏简表）",
+        examples=[True],
     )
 
 
@@ -939,7 +949,8 @@ class BatchEmailItemResult(CamelModel):
     """批量邮件发送单条候选人执行回执。"""
 
     candidate_id: str = Field(..., description="候选人 UUID", examples=["a1b2c3d4-5678-4012-9abc-def012345678"])
-    candidate_code: str = Field(..., description="候选人匿名代号", examples=["CAND-001"])
+    candidate_code: str = Field(..., description="候选人系统编号", examples=["CAND-001"])
+    real_name: str | None = Field(default=None, description="候选人真实姓名", examples=["林知远"])
     recipient_masked: str = Field(..., description="脱敏后的收件人邮箱", examples=["li***@qq.com"])
     status: Literal["sent", "simulated_sent", "skipped_duplicate", "skipped_no_email", "failed"] = Field(
         ...,
@@ -967,7 +978,8 @@ class EmailOutboxItem(CamelModel):
     id: str = Field(..., description="发件记录 UUID", examples=["55667788-1122-4334-8556-aabbccddeeff"])
     job_id: str = Field(..., description="所属岗位 UUID", examples=["7d8a3f92-2c18-4f6a-9a3b-1234567890ab"])
     resume_id: str | None = Field(default=None, description="关联候选人 UUID（催办审批邮件时可为 null）")
-    candidate_code: str | None = Field(default=None, description="候选人匿名代号", examples=["CAND-001"])
+    candidate_code: str | None = Field(default=None, description="候选人系统编号", examples=["CAND-001"])
+    real_name: str | None = Field(default=None, description="候选人真实姓名", examples=["林知远"])
     email_type: Literal["interview_invite", "screening_reject", "interview_pass", "interview_reject", "offer_letter", "approval_remind"] = Field(
         ...,
         description="邮件业务类型",
@@ -992,7 +1004,8 @@ class TalentPoolItem(CamelModel):
     resume_id: str = Field(..., description="原简历记录 UUID", examples=["a1b2c3d4-5678-4012-9abc-def012345678"])
     source_job_id: str = Field(..., description="原投递岗位 UUID", examples=["7d8a3f92-2c18-4f6a-9a3b-1234567890ab"])
     source_job_title: str = Field(default="", description="原投递岗位名称", examples=["高级 Python 后端工程师"])
-    candidate_code: str = Field(..., description="原岗位匿名代号", examples=["CAND-003"])
+    candidate_code: str = Field(..., description="原岗位系统编号", examples=["CAND-003"])
+    real_name: str | None = Field(default=None, description="候选人真实姓名", examples=["林知远"])
     school_plaintext: str = Field(..., description="院校与学历明文", examples=["上海交通大学 · 软件工程（本科）"])
     matched_skills: list[str] = Field(default_factory=list, description="已识别的核心能力标签", examples=[["Python", "FastAPI", "Redis"]])
     ai_summary: str = Field(..., description="AI 履历核心画像摘要")
@@ -1074,7 +1087,8 @@ class OfferRecordItem(CamelModel):
     offer_number: str = Field(..., description="唯一电子 Offer 编号", examples=["HJ-OFFER-2026-0001"])
     job_id: str = Field(..., description="所属岗位 UUID")
     resume_id: str = Field(..., description="候选人简历 UUID")
-    candidate_code: str = Field(..., description="候选人匿名代号", examples=["CAND-001"])
+    candidate_code: str = Field(..., description="候选人系统编号", examples=["CAND-001"])
+    real_name: str | None = Field(default=None, description="候选人真实姓名", examples=["林知远"])
     job_title: str = Field(..., description="录用岗位名称")
     department: str = Field(..., description="录用所属部门")
     job_level: str = Field(..., description="定级职级", examples=["P7"])

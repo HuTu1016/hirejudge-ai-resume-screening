@@ -7,17 +7,16 @@ import {
   ChevronLeft,
   ChevronRight,
   Copy,
-  Eye,
   FileCheck2,
   FileCode2,
-  Lock,
   Mail,
   MessageSquareText,
   RefreshCw,
   ShieldAlert,
+  ShieldCheck,
   SlidersHorizontal,
   Sparkles,
-  Unlock,
+  UserRound,
   X,
 } from 'lucide-react'
 import { useWorkbenchStore } from '@/stores/workbench-store'
@@ -28,12 +27,10 @@ import {
   sendBatchRejectionEmail,
   submitInterviewFeedback,
   submitScoreOverride,
-  unlockCandidatePii,
 } from '@/api/hirejudge'
 import type {
   CandidateDetail,
   RecommendationTier,
-  UnmaskedPiiPayload,
 } from '@/types/hirejudge'
 import { useEvidenceScroll } from '@/hooks/use-evidence-scroll'
 import {
@@ -44,6 +41,7 @@ import {
   formatEvidenceTag,
   formatModelMode,
   formatQuestionPriority,
+  resolveCandidateName,
   safeText,
   STATUS_BADGE_META,
   TIER_BADGE_VARIANT,
@@ -155,8 +153,6 @@ export function VerifyDrawer({
     useEvidenceScroll()
 
   const [rightTab, setRightTab] = React.useState<InspectorTab>('evidence')
-  const [unmaskedPii, setUnmaskedPii] = React.useState<UnmaskedPiiPayload | null>(null)
-  const [isUnlockingPii, setIsUnlockingPii] = React.useState(false)
   const [showPayloadDiff, setShowPayloadDiff] = React.useState(false)
 
   // 人工校准表单状态
@@ -297,9 +293,8 @@ export function VerifyDrawer({
     }
   }, [currentUser?.displayName])
 
-  // 视角或候选人切换时，强制销毁组件内解敏 PII 状态并重置未污染表单
+  // 切换候选人或角色时重置表单提示
   React.useEffect(() => {
-    setUnmaskedPii(null)
     setShowPayloadDiff(false)
     setFormError(null)
     setConflictAlert(null)
@@ -388,27 +383,6 @@ export function VerifyDrawer({
     closeDrawer()
   }
 
-  const handleUnlockPii = async () => {
-    if (!jobId || !candidateDetail || role !== 'hr_admin') return
-    setIsUnlockingPii(true)
-    try {
-      const data = await unlockCandidatePii(jobId, candidateDetail.id, {
-        roleMode: role,
-        viewEpoch,
-      })
-      if (useWorkbenchStore.getState().role !== 'hr_admin') {
-        setUnmaskedPii(null)
-        return
-      }
-      setUnmaskedPii(data)
-      showToast('已解敏并记入审计日志；切回盲筛模式将毫秒级销毁该明文态')
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : '查看实名信息失败')
-    } finally {
-      setIsUnlockingPii(false)
-    }
-  }
-
   const handleEvidenceJump = (evidenceIndex: number) => {
     setActiveEvidenceIndex(evidenceIndex)
     if (drawerTab === 'right') {
@@ -460,7 +434,7 @@ export function VerifyDrawer({
         { roleMode: role, viewEpoch }
       )
       setOverrideDirty(false)
-      showToast(`已提交 ${formatCandidateLabel(candidateDetail.maskedName)} 的人工校准评分`)
+      showToast(`已提交 ${resolveCandidateName(candidateDetail.realName, candidateDetail.maskedName)} 的人工校准评分`)
       onOverrideSuccess()
     } catch (err) {
       if (err instanceof ApiError && err.status === 409) {
@@ -476,7 +450,7 @@ export function VerifyDrawer({
   }
 
   const handleGenerateP0Questions = async () => {
-    if (!jobId || !candidateDetail || role !== 'hr_admin') return
+    if (!jobId || !candidateDetail || !canInterview) return
     setIsGeneratingQuestions(true)
     try {
       const res = await generateCandidateP0Questions(jobId, candidateDetail.id, {
@@ -484,7 +458,7 @@ export function VerifyDrawer({
         viewEpoch,
       })
       showToast(
-        `已为 ${formatCandidateLabel(candidateDetail.maskedName)} 生成 ${res.questions.length} 道核心必问面试题（${
+        `已为 ${resolveCandidateName(candidateDetail.realName, candidateDetail.maskedName)} 生成 ${res.questions.length} 道核心必问面试题（${
           res.generatedBy === 'llm' ? '大模型深度分析' : '规则锚定兜底'
         }）`
       )
@@ -499,8 +473,9 @@ export function VerifyDrawer({
   const handleCopyInterviewSheet = async () => {
     const qs = candidateDetail?.interviewQuestions ?? []
     if (!candidateDetail || qs.length === 0) return
+    const displayName = resolveCandidateName(candidateDetail.realName, candidateDetail.maskedName)
     const lines = [
-      `# ${formatCandidateLabel(candidateDetail.maskedName)}（${jobTitle || '目标岗位'}）核心面试提问单`,
+      `# ${displayName}（${jobTitle || '目标岗位'}）核心面试提问单`,
       '',
       ...qs.flatMap((q, idx) => [
         `## ${idx + 1}. [${formatQuestionPriority(q.priority)} · ${q.dimensionLabel.replace(/岗位\s*Gap/gi, '岗位差距')}] ${q.question}`,
@@ -520,7 +495,7 @@ export function VerifyDrawer({
 
   const handleSubmitInterviewFeedback = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (!jobId || !candidateDetail || role !== 'hr_admin') return
+    if (!jobId || !candidateDetail || !canInterview) return
     if (feedbackSummary.trim().length < 5) {
       showToast('面试评价纪要至少填写 5 个字符')
       return
@@ -540,7 +515,7 @@ export function VerifyDrawer({
       )
       showToast(
         feedbackDecision === 'pass'
-          ? `已记录 ${formatCandidateLabel(candidateDetail.maskedName)} 面试通过，可发送通过通知并发起定薪 Offer`
+          ? `已记录 ${resolveCandidateName(candidateDetail.realName, candidateDetail.maskedName)} 面试通过，可发送通过通知并发起定薪 Offer`
           : '已记录面试淘汰并自动沉淀至企业人才库，便于后续岗位复捞'
       )
       setFeedbackSummary('')
@@ -577,7 +552,7 @@ export function VerifyDrawer({
               { roleMode: role, viewEpoch }
             )
       const first = res.results[0]
-      showToast(first ? `${formatCandidateLabel(first.candidateCode)}：${first.message}` : '结果邮件处理完成')
+      showToast(first ? `${resolveCandidateName(first.realName, first.candidateCode)}：${first.message}` : '结果邮件处理完成')
       onOverrideSuccess()
     } catch (err) {
       showToast(err instanceof Error ? err.message : '发送面试结果邮件失败')
@@ -587,7 +562,18 @@ export function VerifyDrawer({
   }
 
   const adminIsolationKey = `${activeCandidateId}-${role}-${viewEpoch}`
-  const showSensitivePii = isAdmin && unmaskedPii && unmaskedPii.candidateId === activeCandidateId
+  const resolvedCandidateName = candidateDetail
+    ? resolveCandidateName(candidateDetail.realName ?? candidateDetail.contactInfo?.realName, candidateDetail.maskedName)
+    : '加载候选人核验信息…'
+  const contactRealName =
+    candidateDetail?.contactInfo?.realName && candidateDetail.contactInfo.realName !== '-'
+      ? candidateDetail.contactInfo.realName
+      : candidateDetail?.realName || '-'
+  const contactPhone = candidateDetail?.contactInfo?.phone || candidateDetail?.phone || '-'
+  const contactEmail = candidateDetail?.contactInfo?.email || candidateDetail?.email || '-'
+  const contactWechat = candidateDetail?.contactInfo?.wechat || null
+  const contactQq = candidateDetail?.contactInfo?.qq || null
+  const contactHomepage = candidateDetail?.contactInfo?.homepage || null
   const questionCount = candidateDetail?.interviewQuestions?.length ?? 0
 
   const inspectorTabs: Array<{
@@ -665,8 +651,13 @@ export function VerifyDrawer({
         <header className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border-subtle bg-surface px-5 py-3">
           <div className="flex min-w-0 items-center gap-2.5">
             <span className="tabular-nums-strict text-base font-semibold tracking-tight text-ink-primary">
-              {candidateDetail ? formatCandidateLabel(candidateDetail.maskedName) : '加载候选人核验信息…'}
+              {resolvedCandidateName}
             </span>
+            {candidateDetail && candidateDetail.realName && (
+              <span className="rounded-full bg-elevated-muted px-2 py-0.5 font-mono text-[11px] text-ink-muted">
+                {candidateDetail.maskedName}
+              </span>
+            )}
             {candidateDetail && (
               <>
                 <Badge variant={TIER_BADGE_VARIANT[candidateDetail.tier]}>
@@ -726,7 +717,7 @@ export function VerifyDrawer({
                   showToast('请先保存或放弃当前校准草稿。')
                   return
                 }
-                openCopilotWithPrompt('核查 ' + formatCandidateLabel(candidateDetail?.maskedName) + ' 的评分依据，列出原文和需要在面试中核实的问题。')
+                openCopilotWithPrompt('核查 ' + formatCandidateLabel(candidateDetail?.maskedName) + '（' + resolvedCandidateName + '）的评分依据，列出原文和需要在面试中核实的问题。')
               }}
               aria-label="打开 AI 单人深挖追问"
             >
@@ -842,78 +833,63 @@ export function VerifyDrawer({
                 </div>
               )}
 
-              {/* 身份盲筛/按需解敏槽位 */}
+              {/* 候选人真实姓名与联系信息卡片（对已登录成员直接展示，送入大模型前自动脱敏） */}
               <div
                 key={adminIsolationKey}
                 className="mb-4 rounded-card border border-border-subtle bg-surface p-4 shadow-card"
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2 text-xs font-semibold text-ink-primary">
-                    {showSensitivePii ? (
-                      <Eye className="h-4 w-4 text-admin-fg" strokeWidth={1.85} aria-hidden="true" />
-                    ) : (
-                      <Lock className="h-4 w-4 text-blind-fg" strokeWidth={1.85} aria-hidden="true" />
-                    )}
-                    <span>
-                      {showSensitivePii ? '已解敏实名联系信息（审计留痕）' : '盲筛隐私保护槽位'}
-                    </span>
+                    <UserRound className="h-4 w-4 text-ink-secondary" strokeWidth={1.85} aria-hidden="true" />
+                    <span>候选人实名与联系方式</span>
                   </div>
-
-                  {isAdmin && !showSensitivePii && (
-                    <Button
-                      variant="default"
-                      size="sm"
-                      className="rounded-full"
-                      loading={isUnlockingPii}
-                      onClick={() => void handleUnlockPii()}
-                    >
-                      <Unlock className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
-                      <span>查看实名信息</span>
-                    </Button>
-                  )}
+                  <span
+                    className="inline-flex items-center gap-1 rounded-full border border-border-subtle bg-canvas px-2.5 py-0.5 text-[11px] text-ink-muted"
+                    title="简历正文送入外部大模型分析前已自动剥离姓名、手机、邮箱与身份证号"
+                  >
+                    <ShieldCheck className="h-3 w-3 text-success-solid" strokeWidth={1.85} aria-hidden="true" />
+                    <span>送模已自动脱敏</span>
+                  </span>
                 </div>
 
-                {showSensitivePii ? (
-                  <dl className="mt-3 grid grid-cols-2 gap-x-4 gap-y-2 text-xs">
-                    <div>
-                      <dt className="text-[11px] text-ink-muted">真实姓名</dt>
-                      <dd className="mt-0.5 font-semibold text-ink-primary">{unmaskedPii.realName}</dd>
-                    </div>
-                    <div>
-                      <dt className="text-[11px] text-ink-muted">联系电话</dt>
-                      <dd className="mt-0.5 font-mono text-ink-primary">{unmaskedPii.phone}</dd>
-                    </div>
-                    <div className="col-span-2">
-                      <dt className="text-[11px] text-ink-muted">电子邮箱</dt>
-                      <dd className="wrap-anywhere mt-0.5 font-mono text-ink-primary">
-                        {unmaskedPii.email}
-                      </dd>
-                    </div>
-                    {unmaskedPii.wechat && (
-                      <div>
-                        <dt className="text-[11px] text-ink-muted">微信</dt>
-                        <dd className="mt-0.5 font-mono text-ink-primary">{unmaskedPii.wechat}</dd>
-                      </div>
-                    )}
-                    {unmaskedPii.homepage && (
-                      <div>
-                        <dt className="text-[11px] text-ink-muted">主页</dt>
-                        <dd className="wrap-anywhere mt-0.5 font-mono text-ink-primary">
-                          {unmaskedPii.homepage}
-                        </dd>
-                      </div>
-                    )}
-                  </dl>
-                ) : (
-                  <div className="mt-2.5 space-y-1 text-xs text-ink-secondary">
-                    <div className="font-medium text-ink-primary">
-                      {safeText(candidateDetail.educationPlaintext)} · {safeText(candidateDetail.schoolPlaintext)}
-                    </div>
-                    <div className="font-mono text-[11px] text-ink-muted">
-                      手机 [已脱敏] · 邮箱 [已脱敏] · 身份证 [永不解密]
-                    </div>
+                <dl className="mt-3 grid grid-cols-2 gap-x-4 gap-y-2 text-xs">
+                  <div>
+                    <dt className="text-[11px] text-ink-muted">真实姓名</dt>
+                    <dd className="mt-0.5 font-semibold text-ink-primary">{contactRealName}</dd>
                   </div>
-                )}
+                  <div>
+                    <dt className="text-[11px] text-ink-muted">联系电话</dt>
+                    <dd className="mt-0.5 font-mono text-ink-primary">{contactPhone}</dd>
+                  </div>
+                  <div className="col-span-2">
+                    <dt className="text-[11px] text-ink-muted">电子邮箱</dt>
+                    <dd className="wrap-anywhere mt-0.5 font-mono text-ink-primary">{contactEmail}</dd>
+                  </div>
+                  <div className="col-span-2">
+                    <dt className="text-[11px] text-ink-muted">学历与院校</dt>
+                    <dd className="mt-0.5 text-ink-primary">
+                      {safeText(candidateDetail.educationPlaintext)} · {safeText(candidateDetail.schoolPlaintext)}
+                    </dd>
+                  </div>
+                  {contactWechat && (
+                    <div>
+                      <dt className="text-[11px] text-ink-muted">微信</dt>
+                      <dd className="mt-0.5 font-mono text-ink-primary">{contactWechat}</dd>
+                    </div>
+                  )}
+                  {contactQq && (
+                    <div>
+                      <dt className="text-[11px] text-ink-muted">QQ</dt>
+                      <dd className="mt-0.5 font-mono text-ink-primary">{contactQq}</dd>
+                    </div>
+                  )}
+                  {contactHomepage && (
+                    <div className="col-span-2">
+                      <dt className="text-[11px] text-ink-muted">主页</dt>
+                      <dd className="wrap-anywhere mt-0.5 font-mono text-ink-primary">{contactHomepage}</dd>
+                    </div>
+                  )}
+                </dl>
               </div>
 
               {/* 简历原文分节 + 证据高亮锚点 */}
@@ -1049,7 +1025,7 @@ export function VerifyDrawer({
                         <ShieldAlert className="h-4 w-4 shrink-0" strokeWidth={1.85} aria-hidden="true" />
                         <span>检测到疑似诱导评分指令，已自动拦截并剥离</span>
                       </div>
-                      {isAdmin && candidateDetail.payloadSanitizedDiff && (
+                      {candidateDetail.payloadSanitizedDiff && (
                         <div className="mt-2">
                           <button
                             type="button"
@@ -1131,7 +1107,7 @@ export function VerifyDrawer({
                         candidateDetail.modelDisagreements.length > 0 && (
                           <details open className="rounded-card border border-border-subtle bg-canvas/70 p-4">
                             <summary className="cursor-pointer text-xs font-semibold text-ink-primary">
-                              跨厂商三模型盲评打分明细（{candidateDetail.modelDisagreements.length} 个模型）
+                              跨厂商三模型独立打分明细（{candidateDetail.modelDisagreements.length} 个模型）
                             </summary>
                             <div className="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-3">
                               {candidateDetail.modelDisagreements.map((m) => {
@@ -1394,6 +1370,7 @@ export function VerifyDrawer({
                                 jobId,
                                 candidateId: candidateDetail.id,
                                 candidateCode: candidateDetail.maskedName,
+                                realName: candidateDetail.realName ?? candidateDetail.contactInfo?.realName ?? null,
                                 jobTitle,
                               })
                             }}

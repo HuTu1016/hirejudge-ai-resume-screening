@@ -233,8 +233,8 @@ export function TopGlassBar({ queueActiveCount }: TopGlassBarProps) {
               className="inline-flex min-h-[32px] items-center gap-1.5 rounded-full border border-admin-border bg-admin-bg px-3 py-1 text-xs font-semibold text-admin-fg transition-colors hover:bg-warning-bg-hover"
             >
               <Eye className="h-3.5 w-3.5 shrink-0" strokeWidth={1.85} aria-hidden="true" />
-              <span className="hidden sm:inline">HR 管理员 · 切回盲筛</span>
-              <span className="sm:hidden">切盲筛</span>
+              <span className="hidden sm:inline">HR 管理员 · 退出登录</span>
+              <span className="sm:hidden">退出</span>
             </button>
           ) : (
             <Popover open={rolePopoverOpen} onOpenChange={setRolePopoverOpen}>
@@ -245,7 +245,7 @@ export function TopGlassBar({ queueActiveCount }: TopGlassBarProps) {
                   className="inline-flex min-h-[32px] items-center gap-1.5 rounded-full border border-blind-border bg-blind-bg px-3 py-1 text-xs font-medium text-blind-fg transition-colors hover:border-border-control hover:text-ink-primary"
                 >
                   <Lock className="h-3.5 w-3.5 shrink-0" strokeWidth={1.85} aria-hidden="true" />
-                  <span className="hidden sm:inline">面试官盲筛</span>
+                  <span className="hidden sm:inline">业务协作者</span>
                 </button>
               </PopoverTrigger>
               <PopoverContent align="end" className="w-80">

@@ -165,7 +165,7 @@ export function JdWeightSidebar({
           <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
             <Badge variant={isHr ? 'admin' : 'blind'}>
               {isHr ? <Unlock className="h-3 w-3" aria-hidden="true" /> : <Lock className="h-3 w-3" aria-hidden="true" />}
-              <span>{isHr ? '规则可编辑' : '盲筛只读'}</span>
+              <span>{isHr ? '规则可编辑' : '仅查看'}</span>
             </Badge>
             {activeJob?.vectorDegraded && (
               <Badge variant="warning">

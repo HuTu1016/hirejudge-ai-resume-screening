@@ -104,7 +104,13 @@ export interface WorkbenchState {
   emailOutboxDialogOpen: boolean
   talentPoolDialogOpen: boolean
   offerCenterDialogOpen: boolean
-  offerDraftTarget: { jobId: string; candidateId: string; candidateCode: string; jobTitle: string } | null
+  offerDraftTarget: {
+    jobId: string
+    candidateId: string
+    candidateCode: string
+    realName?: string | null
+    jobTitle: string
+  } | null
   copilotOpen: boolean
   copilotPendingPrompt: string | null
   batchEmailDraftRequest: { mode: 'invite' | 'reject' | 'pass'; candidateIds: string[]; seq: number } | null
@@ -140,7 +146,15 @@ export interface WorkbenchState {
   setEmailOutboxDialogOpen: (open: boolean) => void
   setTalentPoolDialogOpen: (open: boolean) => void
   setOfferCenterDialogOpen: (open: boolean) => void
-  openOfferDraftForCandidate: (target: { jobId: string; candidateId: string; candidateCode: string; jobTitle: string } | null) => void
+  openOfferDraftForCandidate: (
+    target: {
+      jobId: string
+      candidateId: string
+      candidateCode: string
+      realName?: string | null
+      jobTitle: string
+    } | null
+  ) => void
   setCopilotOpen: (open: boolean) => void
   openCopilotWithPrompt: (prompt: string) => void
   consumeCopilotPendingPrompt: () => void
@@ -153,7 +167,6 @@ export interface WorkbenchState {
   setExecutionModeState: (mode: ExecutionMode, expiresAt: number | null) => void
   setAuthenticatedSession: (token: string, user: AuthUser) => void
   markAuthAnonymous: () => void
-  toggleBlindView: (queryClient: QueryClient) => void
   logoutSession: (queryClient: QueryClient) => void
   confirmEnterAdmin: (accessToken: string, username: string) => void
   switchToBlindMode: (queryClient: QueryClient) => void
@@ -163,14 +176,14 @@ let toastTimer: number | null = null
 
 /**
  * 全局工作台状态树：
- * 严禁挂载 persist 中间件；角色/JWT/PII/草稿仅保留在纯内存，切回盲筛时执行 <200ms 四层销毁并吊销服务端 Token
+ * 严禁挂载 persist 中间件；角色/JWT/草稿仅保留在纯内存，退出登录时执行清理并吊销服务端 Token
  */
 export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   authInitialized: false,
   isAuthenticated: false,
   currentUser: null,
   systemRole: null,
-  blindView: true,
+  blindView: false,
   role: 'interviewer_blind',
   viewEpoch: 1,
   hasConfirmedAdminInSession: false,
@@ -389,16 +402,15 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   setAuthenticatedSession: (token, user) => {
     setMemoryAdminToken(token)
     const canManage = user.systemRole === 'admin' || user.systemRole === 'hr'
-    const blindView = canManage ? Boolean(user.blindView) : true
-    const effectiveRole: RoleMode = canManage && !blindView ? 'hr_admin' : 'interviewer_blind'
+    const effectiveRole: RoleMode = canManage ? 'hr_admin' : 'interviewer_blind'
     set((s) => ({
       authInitialized: true,
       isAuthenticated: true,
-      currentUser: { ...user, blindView },
+      currentUser: { ...user, blindView: false },
       systemRole: user.systemRole,
-      blindView,
+      blindView: false,
       role: effectiveRole,
-      hasConfirmedAdminInSession: canManage && !blindView,
+      hasConfirmedAdminInSession: canManage,
       adminUsername: user.username,
       executionMode: 'review',
       turboExpiresAt: null,
@@ -413,43 +425,11 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       isAuthenticated: false,
       currentUser: null,
       systemRole: null,
-      blindView: true,
+      blindView: false,
       role: 'interviewer_blind',
       hasConfirmedAdminInSession: false,
       adminUsername: null,
     })
-  },
-
-  toggleBlindView: (queryClient) => {
-    const prev = get()
-    if (!prev.currentUser) return
-    if (prev.systemRole !== 'admin' && prev.systemRole !== 'hr') return
-    const nextBlind = !prev.blindView
-    const nextRole: RoleMode = nextBlind ? 'interviewer_blind' : 'hr_admin'
-    const nextEpoch = prev.viewEpoch + 1
-    if (nextBlind) {
-      prev.activeObjectUrls.forEach((url) => URL.revokeObjectURL(url))
-      queryClient.removeQueries({
-        predicate: (query) => query.meta?.hasPlaintextPii === true,
-      })
-    }
-    set({
-      blindView: nextBlind,
-      role: nextRole,
-      hasConfirmedAdminInSession: !nextBlind,
-      currentUser: { ...prev.currentUser, blindView: nextBlind },
-      viewEpoch: nextEpoch,
-      activeObjectUrls: nextBlind ? [] : prev.activeObjectUrls,
-    })
-    queryClient.invalidateQueries({ queryKey: ['candidateFeed'] })
-    if (prev.activeCandidateId) {
-      queryClient.invalidateQueries({ queryKey: ['candidateDetail', prev.activeCandidateId] })
-    }
-    get().showToast(
-      nextBlind
-        ? '已开启投屏盲筛视图：候选人实名与联系方式已隐藏'
-        : '已关闭盲筛视图，恢复完整 HR 操作权限'
-    )
   },
 
   logoutSession: (queryClient) => {
@@ -477,7 +457,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       isAuthenticated: false,
       currentUser: null,
       systemRole: null,
-      blindView: true,
+      blindView: false,
       role: 'interviewer_blind',
       hasConfirmedAdminInSession: false,
       adminUsername: null,
@@ -522,13 +502,6 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   },
 
   switchToBlindMode: (queryClient) => {
-    const prev = get()
-    if (prev.isAuthenticated && (prev.systemRole === 'admin' || prev.systemRole === 'hr')) {
-      if (!prev.blindView) {
-        get().toggleBlindView(queryClient)
-      }
-      return
-    }
     get().logoutSession(queryClient)
   },
 }))

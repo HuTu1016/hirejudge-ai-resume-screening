@@ -95,6 +95,9 @@ export interface JobProfile {
 export interface CandidateSummary {
   id: string
   maskedName: string
+  realName?: string | null
+  phone?: string | null
+  email?: string | null
   schoolPlaintext: string
   aiSummary: string
   matchedSkills: string[]
@@ -168,6 +171,7 @@ export interface CandidateDetail extends CandidateSummary {
   }>
   modelDisagreements?: Array<{ model: string; score: number }>
   payloadSanitizedDiff?: string
+  contactInfo?: UnmaskedPiiPayload | null
   interviewQuestions?: InterviewQuestionItem[]
   interviewFeedback?: InterviewFeedbackRecord | null
   interviewSchedule?: InterviewScheduleInfo | null
@@ -331,6 +335,7 @@ export interface SystemHealthSnapshot {
 export interface BatchEmailItemResult {
   candidateId: string
   candidateCode: string
+  realName?: string | null
   recipientMasked: string
   status: 'sent' | 'simulated_sent' | 'skipped_duplicate' | 'skipped_no_email' | 'failed'
   outboxId: string | null
@@ -351,6 +356,7 @@ export interface EmailOutboxItem {
   jobId: string
   resumeId: string | null
   candidateCode: string | null
+  realName?: string | null
   emailType:
     | 'interview_invite'
     | 'screening_reject'
@@ -376,6 +382,7 @@ export interface TalentPoolItem {
   sourceJobId: string
   sourceJobTitle: string
   candidateCode: string
+  realName?: string | null
   schoolPlaintext: string
   matchedSkills: string[]
   aiSummary: string
@@ -410,6 +417,7 @@ export interface OfferRecordItem {
   jobId: string
   resumeId: string
   candidateCode: string
+  realName?: string | null
   jobTitle: string
   department: string
   jobLevel: string

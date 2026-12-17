@@ -580,12 +580,6 @@ class ExportFileArgs(BaseModel):
     domain="data",
 )
 async def tool_export_file(args: ExportFileArgs, ctx: RunContext) -> ToolResult:
-    if ctx.taint.candidate_data and ctx.role_mode != "hr_admin":
-        return ToolResult(
-            ok=False,
-            summary="盲筛视角且会话含候选人数据时，请使用岗位候选人列表的标准脱敏导出按钮",
-        )
-
     settings = get_settings()
     export_dir = Path(settings.upload_dir) / "agent_exports"
     export_dir.mkdir(parents=True, exist_ok=True)

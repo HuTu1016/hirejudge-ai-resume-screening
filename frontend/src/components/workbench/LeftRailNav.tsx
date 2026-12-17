@@ -84,7 +84,7 @@ export function LeftRailNav({ queueActiveCount, onFocusJobsSelector }: LeftRailN
         <button
           type="button"
           aria-label="打开 AI 招聘智能体副驾驶"
-          title="AI 招聘智能体问答副驾驶（盲筛/HR 双视角）"
+          title="AI 招聘智能体问答副驾驶"
           aria-expanded={copilotOpen}
           onClick={() => setCopilotOpen(!copilotOpen)}
           className={cn(
@@ -202,7 +202,7 @@ export function LeftRailNav({ queueActiveCount, onFocusJobsSelector }: LeftRailN
           <PopoverTrigger asChild>
             <button
               type="button"
-              aria-label={isHr ? '退出管理员并切回面试官盲筛模式' : '登录 HR 管理员模式'}
+              aria-label={isHr ? '退出管理员登录' : '登录 HR 管理员模式'}
               onClick={handleRoleClick}
               className={cn(
                 'flex h-9 w-9 items-center justify-center rounded-control border transition-colors',

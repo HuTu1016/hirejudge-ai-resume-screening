@@ -14,6 +14,7 @@ from core.security import (
     assert_job_accessible,
     decrypt_pii,
     get_request_context,
+    load_candidates_pii_map,
     require_authenticated_user,
     require_hr_admin,
 )
@@ -385,10 +386,10 @@ async def parse_job_description(
     "/{job_id}/candidates",
     summary="获取岗位候选人排行、漏斗统计与隔离区",
     description=(
-        "工作台核心聚合查询接口（支持盲筛与管理员双视角），一次性返回：\n"
+        "工作台核心聚合查询接口，一次性返回：\n"
         "1. `job`：当前岗位规则档案；\n"
         "2. `funnel`：有效人数、生效均分及三档位（强烈推荐/建议复核/不予推荐）与隔离区计数；\n"
-        "3. `candidates`：按生效总分降序排列的匿名候选人卡片列表（全程以 `CAND-001` 匿名展示，100% 保留高校明文）；\n"
+        "3. `candidates`：按生效总分降序排列的候选人卡片列表（直接返回加密金库中的真实姓名与联系方式，送入大模型前已自动脱敏）；\n"
         "4. `quarantined`：加密、损坏或非简历等异常文档隔离区待处理记录。"
     ),
     response_model=CandidateFeedResponse,
@@ -442,10 +443,15 @@ async def get_candidate_feed(
             jid,
         )
 
+        pii_map = await load_candidates_pii_map(conn, [r["id"] for r in cand_rows])
+
     candidates = [
         CandidateSummary(
             id=str(r["id"]),
             masked_name=r["candidate_code"],
+            real_name=pii_map.get(str(r["id"]), {}).get("PERSON"),
+            phone=pii_map.get(str(r["id"]), {}).get("PHONE"),
+            email=pii_map.get(str(r["id"]), {}).get("EMAIL"),
             school_plaintext=r["school_plaintext"],
             ai_summary=r["ai_summary"],
             matched_skills=[str(x) for x in (_parse_json(r["matched_skills"], []) or [])],
@@ -631,9 +637,9 @@ async def recalculate_job_weights(
     summary="导出候选人评估排名 Excel 报表",
     description=(
         "将选中的候选人评估记录按生效总分降序导出为 `.xlsx` 电子表格（内置 Excel 公式注入防护，所有 `= / + / - / @` 开头单元格自动前置单引号转义）。\n\n"
-        "### 双模式导出权限\n"
-        "- **脱敏导出 (`includeUnmaskedPii=false`)**：任意视角均可调用，导出列为：候选人代号、脱敏称呼、脱敏手机、院校与学历、AI共识分、人工校准分、生效总分、推荐档位、校准理由、AI评估摘要；\n"
-        "- **解敏导出 (`includeUnmaskedPii=true`)**：**仅限 HR 管理员视角**（否则返回 `HTTP 403 FORBIDDEN_UNMASKED_EXPORT`），实时从 AES-GCM 金库解密姓名、电话、邮箱（**永不导出身份证号**），并强制写入只追加审计日志 `export_unmasked_excel`。"
+        "### 导出说明\n"
+        "- 默认包含真实姓名、联系电话、电子邮箱（从 AES-GCM 金库实时解密，**永不导出身份证号**），所有拥有该岗位访问权限的已登录成员均可导出并自动记入审计日志 `export_unmasked_excel`；\n"
+        "- 若显式传入 `includeUnmaskedPii=false`，则导出脱敏简表。"
     ),
     response_description="二进制 Excel 工作簿文件流（`hirejudge_export.xlsx`）",
     responses={
@@ -651,7 +657,6 @@ async def recalculate_job_weights(
             422,
             503,
             overrides={
-                403: ("盲筛视角禁止导出解敏实名 Excel", "解敏全量导出仅限 HR 管理员权限执行", "FORBIDDEN_UNMASKED_EXPORT"),
                 422: ("未找到匹配的可导出候选人记录", "未找到符合条件的导出候选人记录", "EMPTY_EXPORT"),
             },
         ),
@@ -666,10 +671,7 @@ async def export_candidates_excel(
     body: ExportExcelRequest = ...,
     ctx: RequestContext = Depends(get_request_context),
 ) -> StreamingResponse:
-    """导出选中候选人的评估排名 Excel 报表（支持脱敏/解敏双模式与公式注入防护）。"""
-    if body.include_unmasked_pii and not ctx.is_admin:
-        raise HireJudgeError(403, "解敏全量导出仅限 HR 管理员权限执行", "FORBIDDEN_UNMASKED_EXPORT")
-
+    """导出选中候选人的评估排名 Excel 报表（含公式注入防护与导出审计留痕，永不导出身份证号）。"""
     jid = _validate_uuid(job_id)
     cand_uuids = [_validate_uuid(cid, "candidateId") for cid in body.candidate_ids]
     pool = await get_db_pool()
@@ -694,29 +696,17 @@ async def export_candidates_excel(
 
         pii_map: dict[str, dict[str, str]] = {}
         if body.include_unmasked_pii:
-            vault_rows = await conn.fetch(
-                """
-                SELECT resume_id, entity_type, nonce, ciphertext
-                FROM candidate_pii_vault
-                WHERE resume_id = ANY($1::uuid[])
-                  AND is_primary_contact = TRUE
-                  AND entity_type != 'ID_CARD'
-                """,
-                cand_uuids,
-            )
-            for vr in vault_rows:
-                rid = str(vr["resume_id"])
-                pii_map.setdefault(rid, {})[vr["entity_type"]] = decrypt_pii(
-                    bytes(vr["nonce"]), bytes(vr["ciphertext"])
-                )
+            pii_map = await load_candidates_pii_map(conn, cand_uuids)
 
             await conn.execute(
                 """
-                INSERT INTO pii_audit_logs (job_id, action, role_mode, view_epoch, reason, details)
-                VALUES ($1, 'export_unmasked_excel', $2, $3, 'HR 导出入围面试邀约表', $4::jsonb)
+                INSERT INTO pii_audit_logs (job_id, action, role_mode, operator_user_id, operator_name, view_epoch, reason, details)
+                VALUES ($1, 'export_unmasked_excel', $2, $3, $4, $5, '导出候选人评估名单（含实名联系信息）', $6::jsonb)
                 """,
                 jid,
                 ctx.role_mode,
+                ctx.operator_uuid,
+                ctx.operator_label,
                 ctx.view_epoch,
                 json.dumps(
                     {"count": len(rows), "candidateCodes": [r["candidate_code"] for r in rows]},

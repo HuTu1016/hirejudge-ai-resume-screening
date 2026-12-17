@@ -14,7 +14,7 @@ from fastapi import APIRouter, Depends, Path as ApiPath, Query
 from agents.graph import run_screening_graph
 from core.exceptions import HireJudgeError
 from core.openapi_docs import TAG_TALENT_POOL, build_error_responses
-from core.security import RequestContext, require_hr_admin
+from core.security import RequestContext, load_candidates_pii_map, require_hr_admin
 from db.pool import get_db_pool
 from pipeline.embedder import embed_text_512
 from pipeline.parser import chunk_sanitized_resume
@@ -60,7 +60,7 @@ def _parse_json(val: object, default: object) -> object:
     responses=build_error_responses(401, 403, 503),
 )
 async def list_talent_pool(
-    keyword: str = Query(default="", description="可选关键词（匹配技能标签、院校、摘要或匿名代号）"),
+    keyword: str = Query(default="", description="可选关键词（匹配候选人姓名、技能标签、院校、摘要或系统编号）"),
     stage: str | None = Query(default=None, description="可选淘汰来源筛选：`screening` / `interview` / `manual`"),
     limit: int = Query(default=60, ge=1, le=200, description="返回最大条数"),
     _ctx: RequestContext = Depends(require_hr_admin),
@@ -82,6 +82,7 @@ async def list_talent_pool(
             """,
             limit,
         )
+        pii_map = await load_candidates_pii_map(conn, [r["resume_id"] for r in rows])
 
     kw = keyword.strip().lower()
     items: list[TalentPoolItem] = []
@@ -90,7 +91,8 @@ async def list_talent_pool(
             continue
         skills = [str(x) for x in (_parse_json(r["matched_skills"], []) or [])]
         tags = [str(x) for x in (_parse_json(r["tags"], []) or [])]
-        haystack = " ".join([r["candidate_code"], r["school_plaintext"], r["ai_summary"], " ".join(skills), " ".join(tags)]).lower()
+        real_name = pii_map.get(str(r["resume_id"]), {}).get("PERSON")
+        haystack = " ".join([real_name or "", r["candidate_code"], r["school_plaintext"], r["ai_summary"], " ".join(skills), " ".join(tags)]).lower()
         if kw and kw not in haystack:
             continue
         items.append(
@@ -100,6 +102,7 @@ async def list_talent_pool(
                 source_job_id=r["source_job_id"],
                 source_job_title=r["source_job_title"] or "",
                 candidate_code=r["candidate_code"],
+                real_name=real_name,
                 school_plaintext=r["school_plaintext"],
                 matched_skills=skills,
                 ai_summary=r["ai_summary"],
@@ -167,6 +170,7 @@ async def recommend_talent_for_job(
             vec_literal,
             top_k,
         )
+        pii_map = await load_candidates_pii_map(conn, [r["resume_id"] for r in rows])
 
     target_cap_lower = {c.lower(): c for c in target_caps}
     recs: list[TalentPoolRecommendItem] = []
@@ -187,6 +191,7 @@ async def recommend_talent_for_job(
                 source_job_id=r["source_job_id"],
                 source_job_title=r["source_job_title"] or "",
                 candidate_code=r["candidate_code"],
+                real_name=pii_map.get(str(r["resume_id"]), {}).get("PERSON"),
                 school_plaintext=r["school_plaintext"],
                 matched_skills=skills,
                 ai_summary=r["ai_summary"],

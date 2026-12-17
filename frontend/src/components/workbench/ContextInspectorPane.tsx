@@ -10,7 +10,7 @@ import {
   X,
 } from 'lucide-react'
 import { useWorkbenchStore } from '@/stores/workbench-store'
-import { formatCandidateLabel } from '@/utils/formatters'
+import { formatCandidateLabel, resolveCandidateName } from '@/utils/formatters'
 import type {
   CandidateSummary,
   FunnelStats,
@@ -74,7 +74,16 @@ export function ContextInspectorPane({
     return [...candidates]
       .filter((c) => {
         if (!q) return true
-        return [c.maskedName, formatCandidateLabel(c.maskedName), c.schoolPlaintext, c.aiSummary, ...c.matchedSkills]
+        return [
+          c.realName ?? '',
+          c.phone ?? '',
+          c.email ?? '',
+          c.maskedName,
+          formatCandidateLabel(c.maskedName),
+          c.schoolPlaintext,
+          c.aiSummary,
+          ...c.matchedSkills,
+        ]
           .join(' ')
           .toLowerCase()
           .includes(q)
@@ -222,6 +231,7 @@ export function ContextInspectorPane({
                 const finalScore = person.overrideScore ?? person.aiScore
                 const stage = STAGE_LABEL[person.pipelineStage ?? 'screened']
                 const tierCls = TIER_CLASS[person.tier] ?? ''
+                const displayName = resolveCandidateName(person.realName, person.maskedName)
                 return (
                   <li key={person.id} className="inspector-row">
                     <button
@@ -230,12 +240,12 @@ export function ContextInspectorPane({
                       onClick={() => store.openDrawer(person.id)}
                     >
                       <div className="inspector-row-top">
-                        <span className="inspector-name">{formatCandidateLabel(person.maskedName)}</span>
+                        <span className="inspector-name">{displayName}</span>
                         <span className={`tier ${tierCls}`}>{person.tier}</span>
                         <span className="inspector-score">{finalScore}</span>
                       </div>
                       <p className="inspector-meta">
-                        <span>{person.schoolPlaintext || '院校信息脱敏'}</span>
+                        <span>{person.schoolPlaintext || '院校信息待补充'}</span>
                         <span aria-hidden>·</span>
                         <span>{stage}</span>
                       </p>
@@ -252,11 +262,11 @@ export function ContextInspectorPane({
                     <button
                       type="button"
                       className="inspector-ask-btn"
-                      title={`向智能体追问 ${formatCandidateLabel(person.maskedName)}`}
-                      aria-label={`向智能体追问 ${formatCandidateLabel(person.maskedName)}`}
+                      title={`向智能体追问 ${displayName}`}
+                      aria-label={`向智能体追问 ${displayName}`}
                       onClick={() =>
                         store.openCopilotWithPrompt(
-                          `详细分析 ${formatCandidateLabel(person.maskedName)} 的简历原文依据、匹配亮点与面试核实建议。`
+                          `详细分析 ${formatCandidateLabel(person.maskedName)}（${displayName}）的简历原文依据、匹配亮点与面试核实建议。`
                         )
                       }
                     >

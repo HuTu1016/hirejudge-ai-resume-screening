@@ -11,6 +11,7 @@ from core.security import (
     assert_job_accessible,
     decrypt_pii,
     get_request_context,
+    load_candidates_pii_map,
     require_hr_admin,
     require_interviewer_or_hr,
 )
@@ -57,11 +58,8 @@ def _parse_uuid(raw: str, name: str) -> UUID:
     "/{candidate_id}",
     summary="获取候选人评估详情与证据链",
     description=(
-        "支持 **面试官盲筛视角** 与 **HR 管理员视角** 调用，返回候选人完整四维评分明细、经过代码级子串核验的推荐理由与原文高亮锚点、"
-        "脱敏结构化简历正文分节、风险警示及三模型仲裁分歧明细。\n\n"
-        "### 双视角数据差异\n"
-        "- **盲筛视角**：`payloadSanitizedDiff` 强制置为 `null`，且全程不包含真实姓名/手机号/邮箱；\n"
-        "- **HR 管理员视角**（有效 JWT + `X-Role-Mode: hr_admin` + `X-Admin-Scope: true`）：返回 `payloadSanitizedDiff` 脱敏前后对比摘要。"
+        "面向所有拥有该岗位访问权限的已登录成员返回候选人完整四维评分明细、真实姓名与联系方式（永不含身份证号）、"
+        "经过代码级子串核验的推荐理由与原文高亮锚点、大模型脱敏简历分节、风险警示及三模型仲裁分歧明细。"
     ),
     response_model=CandidateDetail,
     response_description="候选人四维评估详情、原文引用链与脱敏简历正文",
@@ -120,6 +118,9 @@ async def get_candidate_detail(
             cid,
         )
 
+        pii_map = await load_candidates_pii_map(conn, [cid])
+        pii = pii_map.get(str(cid), {})
+
     dims = _parse_json(row["dimension_scores"], {}) or {}
     reasons_raw = _parse_json(row["recommend_reasons"], []) or []
     sections_raw = _parse_json(row["sanitized_sections"], []) or []
@@ -137,10 +138,24 @@ async def get_candidate_detail(
                 except Exception:
                     continue
 
+    contact_info = UnmaskedPiiPayload(
+        candidate_id=str(cid),
+        real_name=pii.get("PERSON", "-"),
+        phone=pii.get("PHONE", "-"),
+        email=pii.get("EMAIL", "-"),
+        wechat=pii.get("WECHAT"),
+        qq=pii.get("QQ"),
+        homepage=pii.get("URL"),
+    )
+
     return CandidateDetail(
         id=str(row["id"]),
         version=int(row["version"] or 1),
         masked_name=row["candidate_code"],
+        real_name=pii.get("PERSON"),
+        phone=pii.get("PHONE"),
+        email=pii.get("EMAIL"),
+        contact_info=contact_info,
         school_plaintext=row["school_plaintext"],
         education_plaintext=row["education_plaintext"],
         ai_summary=row["ai_summary"],
@@ -168,8 +183,7 @@ async def get_candidate_detail(
             if isinstance(disagree_raw, list)
             else None
         ),
-        # 盲筛视角严禁返回清洗前 Payload Diff
-        payload_sanitized_diff=row["payload_sanitized_diff"] if ctx.is_admin else None,
+        payload_sanitized_diff=row["payload_sanitized_diff"],
         interview_questions=parsed_questions,
         interview_feedback=(
             InterviewFeedbackRecord.model_validate(feedback_raw)
@@ -192,13 +206,10 @@ async def get_candidate_detail(
 
 @router.post(
     "/{candidate_id}/unlock-pii",
-    summary="按需解密查看候选人实名与联系方式",
+    summary="读取候选人实名与联系方式（兼容接口）",
     description=(
-        "**权限要求**：仅限 **HR 管理员视角**（`Authorization: Bearer <JWT>` + `X-Role-Mode: hr_admin` + `X-Admin-Scope: true`）。\n\n"
-        "### 安全与合规约束\n"
-        "- 从 `candidate_pii_vault` 读取密文并使用 12 字节随机 Nonce 执行 **AES-GCM** 实时解密，仅返回姓名、手机、邮箱、微信、QQ、个人主页；\n"
-        "- **身份证号 (`ID_CARD`) 永久禁止解密返回**；\n"
-        "- 每次调用均在同一数据库事务内强制写入不可篡改审计表 `pii_audit_logs`（`action = 'unlock_pii'`），记录操作角色与视角代次 `viewEpoch`。"
+        "面向所有拥有该岗位访问权限的已登录成员，从 `candidate_pii_vault` 读取密文并使用 **AES-GCM** 实时解密，"
+        "返回姓名、手机、邮箱、微信、QQ、个人主页（**身份证号 `ID_CARD` 永久禁止解密返回**），并写入审计日志 `pii_audit_logs`。"
     ),
     response_model=UnmaskedPiiPayload,
     response_description="解密后的候选人实名与联系方式（不含身份证号）",
@@ -218,17 +229,18 @@ async def unlock_candidate_pii(
     ),
     candidate_id: str = ApiPath(
         ...,
-        description="待解敏查看的候选人 UUID",
+        description="目标候选人 UUID",
         examples=["a1b2c3d4-5678-4012-9abc-def012345678"],
     ),
-    ctx: RequestContext = Depends(require_hr_admin),
+    ctx: RequestContext = Depends(get_request_context),
 ) -> UnmaskedPiiPayload:
-    """从 AES-GCM 隐私金库按需解密候选人实名与联系方式并落库审计。"""
+    """从 AES-GCM 隐私金库解密候选人实名与联系方式并落库审计（需通过岗位可见权限校验）。"""
     jid = _parse_uuid(job_id, "jobId")
     cid = _parse_uuid(candidate_id, "candidateId")
     pool = await get_db_pool()
 
     async with pool.acquire() as conn:
+        await assert_job_accessible(conn, ctx, jid)
         async with conn.transaction():
             res = await conn.fetchrow(
                 "SELECT candidate_code FROM resumes WHERE id = $1 AND job_id = $2",

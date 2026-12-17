@@ -5,6 +5,7 @@ import json
 import logging
 import os
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, Literal
 from uuid import UUID, uuid4
@@ -323,7 +324,7 @@ class RequestContext:
     display_name: str | None = None
     department: str | None = None
     system_role: SystemRole | None = None
-    blind_view: bool = True
+    blind_view: bool = False
     token_jti: str | None = None
 
     @property
@@ -388,13 +389,12 @@ def _build_context_from_payload(
     x_admin_scope: str | None,
 ) -> RequestContext:
     srole: SystemRole = payload["srole"]
-    # 面试官与审批主管从权限底层锁死盲筛（不可解敏 PII）；admin/hr 可通过 X-Role-Mode: interviewer_blind 主动开启投屏盲筛视图
+    # 已移除人工盲筛：所有已登录企业成员均直接查看候选人实名信息（仅保留送入大模型前自动脱敏），同时严格保持四角色操作权限边界
+    blind_view = False
     if srole in ("admin", "hr"):
-        blind_view = x_role_mode == "interviewer_blind"
-        role_mode: RoleMode = "interviewer_blind" if blind_view else "hr_admin"
-        admin_scope = (not blind_view) and (str(x_admin_scope).lower() == "true" or x_admin_scope is None)
+        role_mode: RoleMode = "hr_admin"
+        admin_scope = True
     else:
-        blind_view = True
         role_mode = "interviewer_blind"
         admin_scope = False
 
@@ -421,7 +421,7 @@ async def require_authenticated_user(
     x_role_mode: str = Header(
         default="hr_admin",
         alias="X-Role-Mode",
-        description="可选，HR/管理员用于切换个人投屏盲筛开关（`interviewer_blind` 开启盲筛）；面试官角色底层强制盲筛。",
+        description="兼容保留头字段；实际操作权限完全由已登录账号的 RBAC 角色决定。",
     ),
     x_view_epoch: int = Header(
         default=1,
@@ -462,9 +462,8 @@ async def require_hr_admin(
     x_admin_scope: str | None = Header(default=None, alias="X-Admin-Scope"),
 ) -> RequestContext:
     """
-    HR / 系统管理员写操作与 PII 解敏守卫：
-    1. 强制校验有效未吊销 Bearer JWT 且角色属于 admin 或 hr；
-    2. 若 HR 主动开启了投屏盲筛视图（X-Role-Mode: interviewer_blind），拦截敏感操作防误泄密。
+    HR / 系统管理员写操作守卫：
+    强制校验有效未吊销 Bearer JWT 且角色属于 admin 或 hr。
     """
     token = extract_bearer_token(authorization)
     if not token:
@@ -480,12 +479,6 @@ async def require_hr_admin(
             status_code=403,
             detail="当前角色无权执行该操作（仅限招聘 HR 或系统管理员）",
             code="FORBIDDEN_ROLE",
-        )
-    if x_role_mode == "interviewer_blind" or (x_admin_scope is not None and str(x_admin_scope).lower() != "true"):
-        raise HireJudgeError(
-            status_code=403,
-            detail="当前处于投屏盲筛保护视图，请先关闭盲筛开关后再执行该操作",
-            code="FORBIDDEN_BLIND_ROLE",
         )
     return _build_context_from_payload(
         payload,
@@ -612,3 +605,54 @@ def decrypt_pii(nonce: bytes, ciphertext: bytes, key: bytes | None = None) -> st
     aes_key = key if key is not None else get_settings().aes_key_bytes
     plaintext_bytes = AESGCM(aes_key).decrypt(nonce, ciphertext, None)
     return plaintext_bytes.decode("utf-8")
+
+
+async def load_candidates_pii_map(
+    conn: Any,
+    resume_ids: Sequence[UUID | str | None],
+) -> dict[str, dict[str, str]]:
+    """
+    批量从 AES-GCM 隐私金库加载候选人主联系信息（单次 SQL，无 N+1）：
+    - 仅提取 is_primary_contact = TRUE 的实名与联系方式（PERSON / PHONE / EMAIL / WECHAT / QQ / URL）；
+    - 永久排除身份证号（ID_CARD），严禁明文展示或导出。
+    """
+    normalized: list[UUID] = []
+    seen: set[UUID] = set()
+    for raw in resume_ids:
+        if raw is None:
+            continue
+        try:
+            uid = raw if isinstance(raw, UUID) else UUID(str(raw))
+        except ValueError:
+            continue
+        if uid not in seen:
+            seen.add(uid)
+            normalized.append(uid)
+
+    if not normalized:
+        return {}
+
+    vault_rows = await conn.fetch(
+        """
+        SELECT resume_id, entity_type, nonce, ciphertext
+        FROM candidate_pii_vault
+        WHERE resume_id = ANY($1::uuid[])
+          AND is_primary_contact = TRUE
+          AND entity_type != 'ID_CARD'
+        """,
+        normalized,
+    )
+    result: dict[str, dict[str, str]] = {}
+    for vr in vault_rows:
+        rid = str(vr["resume_id"])
+        etype = str(vr["entity_type"])
+        bucket = result.setdefault(rid, {})
+        if etype in bucket:
+            continue
+        try:
+            val = decrypt_pii(bytes(vr["nonce"]), bytes(vr["ciphertext"])).strip()
+            if val:
+                bucket[etype] = val
+        except Exception as exc:
+            logger.warning("Failed to decrypt PII entry (%s) for resume %s: %s", etype, rid, exc)
+    return result

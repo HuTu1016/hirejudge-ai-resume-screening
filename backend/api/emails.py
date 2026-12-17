@@ -12,7 +12,7 @@ from fastapi import APIRouter, Depends, Path as ApiPath, Query
 from core.config import get_settings
 from core.exceptions import HireJudgeError
 from core.openapi_docs import TAG_EMAILS, build_error_responses
-from core.security import RequestContext, decrypt_pii, require_hr_admin
+from core.security import RequestContext, decrypt_pii, load_candidates_pii_map, require_hr_admin
 from db.pool import get_db_pool
 from pipeline.mail_service import (
     MailAttachment,
@@ -161,6 +161,7 @@ async def send_batch_interview_invite(
                 BatchEmailItemResult(
                     candidate_id=rid_str,
                     candidate_code=code,
+                    real_name=pii.get("PERSON"),
                     recipient_masked=mask_email(to_email) if to_email else "-",
                     status="skipped_duplicate",
                     message="该候选人已发送过约面邮件（幂等防重跳过，如需改期请勾选重新发送）",
@@ -174,6 +175,7 @@ async def send_batch_interview_invite(
                 BatchEmailItemResult(
                     candidate_id=rid_str,
                     candidate_code=code,
+                    real_name=pii.get("PERSON"),
                     recipient_masked="-",
                     status="skipped_no_email",
                     message="简历中未提取到有效电子邮箱，已自动跳过",
@@ -269,6 +271,7 @@ async def send_batch_interview_invite(
             BatchEmailItemResult(
                 candidate_id=rid_str,
                 candidate_code=code,
+                real_name=pii.get("PERSON"),
                 recipient_masked=delivery.recipient_masked,
                 status=delivery.status,
                 outbox_id=str(outbox_id),
@@ -369,6 +372,7 @@ async def send_batch_rejection_email(
                 BatchEmailItemResult(
                     candidate_id=rid_str,
                     candidate_code=code,
+                    real_name=pii.get("PERSON"),
                     recipient_masked=mask_email(to_email) if to_email else "-",
                     status="skipped_duplicate",
                     message="该候选人已发送过婉拒通知（幂等防重跳过）",
@@ -382,6 +386,7 @@ async def send_batch_rejection_email(
                 BatchEmailItemResult(
                     candidate_id=rid_str,
                     candidate_code=code,
+                    real_name=pii.get("PERSON"),
                     recipient_masked="-",
                     status="skipped_no_email",
                     message="简历中未提取到有效电子邮箱，已自动跳过",
@@ -491,6 +496,7 @@ async def send_batch_rejection_email(
             BatchEmailItemResult(
                 candidate_id=rid_str,
                 candidate_code=code,
+                real_name=pii.get("PERSON"),
                 recipient_masked=delivery.recipient_masked,
                 status=delivery.status,
                 outbox_id=str(outbox_id),
@@ -585,6 +591,7 @@ async def send_batch_interview_pass(
                 BatchEmailItemResult(
                     candidate_id=rid_str,
                     candidate_code=code,
+                    real_name=pii.get("PERSON"),
                     recipient_masked=mask_email(to_email) if to_email else "-",
                     status="skipped_duplicate",
                     message="该候选人已发送过面试通过通知（幂等防重跳过）",
@@ -598,6 +605,7 @@ async def send_batch_interview_pass(
                 BatchEmailItemResult(
                     candidate_id=rid_str,
                     candidate_code=code,
+                    real_name=pii.get("PERSON"),
                     recipient_masked="-",
                     status="skipped_no_email",
                     message="简历中未提取到有效电子邮箱，已自动跳过",
@@ -668,6 +676,7 @@ async def send_batch_interview_pass(
             BatchEmailItemResult(
                 candidate_id=rid_str,
                 candidate_code=code,
+                real_name=pii.get("PERSON"),
                 recipient_masked=delivery.recipient_masked,
                 status=delivery.status,
                 outbox_id=str(outbox_id),
@@ -731,6 +740,7 @@ async def list_email_outbox(
                 """,
                 limit,
             )
+        pii_map = await load_candidates_pii_map(conn, [r["resume_id"] for r in rows if r["resume_id"]])
 
     return [
         EmailOutboxItem(
@@ -738,6 +748,7 @@ async def list_email_outbox(
             job_id=r["job_id"],
             resume_id=r["resume_id"],
             candidate_code=r["candidate_code"],
+            real_name=pii_map.get(r["resume_id"], {}).get("PERSON") if r["resume_id"] else None,
             email_type=r["email_type"],
             recipient_masked=r["recipient_masked"],
             subject=r["subject"],
