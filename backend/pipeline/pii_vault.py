@@ -52,7 +52,7 @@ _LITERAL_PLACEHOLDER_RE = re.compile(
 )
 _ID_CARD_RE = re.compile(r"(?<!\d)\d{17}[\dXx](?!\d)")
 _EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
-_PHONE_RE = re.compile(r"(?<!\d)(?:\+?86[-\s]?)?1[3-9]\d{9}(?!\d)")
+_PHONE_RE = re.compile(r"(?<!\d)(?:\+?86[-\s]?)?1[3-9]\d(?:[-\s]?\d{4}){2}(?!\d)")
 _URL_RE = re.compile(r"https?://[^\s,，。；;、)）>\]\"']+")
 _WECHAT_LABEL_RE = re.compile(
     r"(?:微信(?:号)?|WeChat|wx)\s*[:：]\s*([A-Za-z][-_A-Za-z0-9]{5,19})",
@@ -62,7 +62,7 @@ _QQ_LABEL_RE = re.compile(
     r"(?:(?:备用)?QQ(?:号)?|qq)\s*[:：]\s*([1-9]\d{4,10})(?!\d|@)"
 )
 _PRIMARY_NAME_LABEL_RE = re.compile(
-    r"(?:姓名|候选人姓名|候选人|求职者)\s*[:：]\s*([\u4e00-\u9fa5]{2,4})(?![\u4e00-\u9fa5])"
+    r"(?:姓\s*名|候选人姓名|候选人|求职者)\s*[:：]\s*([\u4e00-\u9fa5]{2,4})(?![\u4e00-\u9fa5])"
 )
 _SECONDARY_NAME_LABEL_RE = re.compile(
     r"(?:毕业设计指导教师|指导教师|指导老师|导师|推荐人|汇报对象|证明人|紧急联系人)\s*[:：]\s*([\u4e00-\u9fa5]{2,4})(?![\u4e00-\u9fa5])"
@@ -70,17 +70,20 @@ _SECONDARY_NAME_LABEL_RE = re.compile(
 _UNIVERSITY_SPAN_RE = re.compile(r"[\u4e00-\u9fa5]{2,14}(?:大学|学院)")
 _STANDALONE_CN_NAME_RE = re.compile(r"^([\u4e00-\u9fa5]{2,4})$")
 _HEADER_PIPE_CN_NAME_RE = re.compile(
-    r"^([\u4e00-\u9fa5]{2,4})\s*[|｜/·•]\s*(?:男|女|求职|电话|手机|邮箱|出生|年龄|1[3-9]\d{9}|[A-Za-z0-9._%+-]+@)"
+    r"^([\u4e00-\u9fa5]{2,4})\s*[-–—|｜/·•]\s*(?:男|女|求职|岗位|电话|手机|邮箱|出生|年龄|Tel|Wechat|Email|产品|开发|工程|架构|算法|前端|后端|全栈|设计|运营|销售|测试|运维|实习|应届|(?:\+?86[-\s]?)?1[3-9]\d|<PHONE|<EMAIL)",
+    re.IGNORECASE,
 )
 _FILENAME_CN_TOKEN_RE = re.compile(r"[\u4e00-\u9fa5]{2,4}")
 _NON_NAME_CN_STOPWORDS = frozenset({
     "个人简历", "中文简历", "英文简历", "求职简历", "简历", "个人简介", "基本信息",
-    "个人资料", "联系方式", "求职意向", "教育背景", "教育经历", "工作经历", "工作经验",
-    "项目经历", "项目经验", "专业技能", "技能特长", "个人优势", "自我评价", "自我介绍",
-    "获奖经历", "荣誉奖项", "证书荣誉", "在校经历", "实习经历", "校园经历", "作品集",
-    "附件简历", "最新简历", "应聘简历", "高级开发", "后端开发", "前端开发", "全栈开发",
-    "软件工程", "产品经理", "算法工程", "测试开发", "运维工程", "架构师", "工程师",
-    "本科", "硕士", "博士", "大专", "应届生", "社招", "校招", "全职", "实习",
+    "个人资料", "个人信息", "联系方式", "求职意向", "意向岗位", "教育背景", "教育经历",
+    "工作经历", "工作经验", "项目经历", "项目经验", "专业技能", "技能特长", "个人优势",
+    "个人总结", "自我评价", "自我介绍", "获奖经历", "荣誉奖项", "证书荣誉", "在校经历",
+    "实习经历", "校园经历", "作品集", "附件简历", "最新简历", "应聘简历", "政治面貌",
+    "出生年月", "毕业院校", "毕业时间", "主修课程", "核心课程", "语言能力", "资格证书",
+    "高级开发", "后端开发", "前端开发", "全栈开发", "软件工程", "产品经理", "算法工程",
+    "测试开发", "运维工程", "架构师", "工程师", "本科", "硕士", "博士", "大专",
+    "应届生", "社招", "校招", "全职", "实习", "共青团员", "中共党员", "群众", "汉族",
     "北京", "上海", "广州", "深圳", "杭州", "成都", "南京", "武汉", "西安", "苏州",
     "重庆", "天津", "长沙", "郑州", "青岛", "厦门", "福州", "南宁", "桂林", "合肥",
 })
@@ -94,22 +97,32 @@ def _is_plausible_cn_person_name(token: str) -> bool:
         return False
     if t in _NON_NAME_CN_STOPWORDS or t in PROTECTED_UNIVERSITY_WHITELIST:
         return False
-    if any(suf in t for suf in ("大学", "学院", "公司", "集团", "科技", "网络", "有限", "研发", "工程", "开发", "经理", "总监", "简历")):
+    if any(suf in t for suf in ("大学", "学院", "公司", "集团", "科技", "网络", "有限", "研发", "工程", "开发", "经理", "总监", "简历", "专业", "经验", "信息", "优势", "经历", "背景", "总结", "技能")):
         return False
     return True
 
 
 def infer_candidate_name_hint(raw_text: str, original_filename: str | None = None) -> str | None:
-    """保守推断未标注「姓名：」前缀的常见中文简历候选人真实姓名（优先文件名与正文前部交叉命中，其次首部独立姓名行）。"""
-    head_text = (raw_text or "")[:600]
+    """保守推断中文简历候选人真实姓名（支持「姓\\n名：」、文件名交叉命中、跳过平台水印后的独立姓名行与「姓名 | 手机 / 姓名-岗位」首部行）。"""
+    head_text = (raw_text or "")[:1000]
+
+    # 1. 优先匹配显式标签（含 PDF 断行导致的「姓\\n名：\\nXXX」）
+    m_label = _PRIMARY_NAME_LABEL_RE.search(head_text)
+    if m_label and _is_plausible_cn_person_name(m_label.group(1)):
+        return m_label.group(1)
+
+    # 2. 文件名与正文前部交叉命中
     if original_filename:
         stem = original_filename.rsplit(".", 1)[0]
         for token in _FILENAME_CN_TOKEN_RE.findall(stem):
             if _is_plausible_cn_person_name(token) and token in head_text:
                 return token
 
-    non_empty_lines = [ln.strip() for ln in (raw_text or "").splitlines() if ln.strip()][:6]
+    # 3. 扫描前 15 个非空行（跳过 Boss 直聘等平台散列水印行）
+    non_empty_lines = [ln.strip() for ln in head_text.splitlines() if ln.strip()][:15]
     for ln in non_empty_lines:
+        if ln.endswith("~~") or len(ln) > 120:
+            continue
         m_plain = _STANDALONE_CN_NAME_RE.match(ln)
         if m_plain and _is_plausible_cn_person_name(m_plain.group(1)):
             return m_plain.group(1)
@@ -117,6 +130,12 @@ def infer_candidate_name_hint(raw_text: str, original_filename: str | None = Non
         if m_pipe and _is_plausible_cn_person_name(m_pipe.group(1)):
             return m_pipe.group(1)
     return None
+
+
+def extract_first_phone(text: str) -> str | None:
+    """从文本前部提取首个中国大陆手机号（兼容 191-4438-1495 等带分隔符写法，排除 18 位身份证号）。"""
+    m = _PHONE_RE.search((text or "")[:1200])
+    return m.group(0).strip() if m else None
 
 _GENDER_RE = re.compile(r"(?<![\u4e00-\u9fa5])(男|女)(?![\u4e00-\u9fa5])")
 _AGE_RE = re.compile(r"(?<!\d)[1-6]\d\s*岁")

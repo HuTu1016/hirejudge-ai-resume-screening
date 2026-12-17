@@ -114,6 +114,24 @@ def test_infer_candidate_name_hint_and_llm_masking_without_label():
     heading_only = "个人简历\n桂林学院\n技术研发部\n北京\n项目经历：负责高并发服务开发。"
     assert infer_candidate_name_hint(heading_only, "个人简历_北京_高级开发.pdf") is None
 
+    # 真实场景覆盖：带连字符手机号、Boss直聘水印、换行「姓\\n名：」与「姓名-岗位」
+    pipe_resume = "陈启明 | 191-4438-1495 | 岗位：Java开发工程师 | chen@example.com\n教育背景：桂林学院 本科"
+    assert infer_candidate_name_hint(pipe_resume) == "陈启明"
+    res_pipe = desensitize_resume_text(pipe_resume)
+    assert "陈启明" not in res_pipe.sanitized_text
+    assert "191-4438-1495" not in res_pipe.sanitized_text
+    assert "<PERSON_1>" in res_pipe.sanitized_text
+    assert "<PHONE_1>" in res_pipe.sanitized_text
+
+    boss_standalone = "e5a72febf557a4ba03Vy0t-_FVtSwYu4UfOXWOKimPPXNxdg3g~~\ne5a72febf557a4ba03Vy0t-_FVtSwYu4UfOXWOKimPPXNxdg3g~~\n苏晚晴\nTel：136-1234-5678"
+    assert infer_candidate_name_hint(boss_standalone) == "苏晚晴"
+
+    vertical_label = "9dddd1ed2343554c~~\n个人信息\n姓\n名：\n周子昂\n手机：13800138000"
+    assert infer_candidate_name_hint(vertical_label) == "周子昂"
+
+    dash_title = "700d5fc498f3fb~~\n林若溪-产品经理\n电话：13800138000"
+    assert infer_candidate_name_hint(dash_title) == "林若溪"
+
 
 def test_no_human_blind_view_while_preserving_rbac():
     import asyncio
