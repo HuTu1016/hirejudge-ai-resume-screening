@@ -18,6 +18,7 @@ from agents.runtime.guards import validate_memory_bias_free
 from agents.runtime.internal_api import call_internal_api
 from agents.runtime.registry import Risk
 from agents.runtime.undo import record_action_to_ledger
+from agents.tools.lark_tools import normalize_lark_argv, run_lark_cli_subprocess, validate_lark_cli_args
 from agents.tools.research_tools import ingest_kb_document_to_db
 from core.config import get_settings
 from db.pool import get_db_pool
@@ -51,6 +52,7 @@ ACTION_CATALOG: dict[str, ActionDefinition] = {
     "export_unmasked": ActionDefinition("export_unmasked", "导出含实名联系方式 Excel（特权）", Risk.PRIVILEGED, ["reason"]),
     "ingest_kb_doc": ActionDefinition("ingest_kb_doc", "新增企业制度知识库文档", Risk.WRITE_INTERNAL, ["title", "category"]),
     "memory_write": ActionDefinition("memory_write", "保存长期工作偏好记忆", Risk.WRITE_INTERNAL, ["value"]),
+    "lark_cli_exec": ActionDefinition("lark_cli_exec", "执行飞书 CLI 写入操作", Risk.WRITE_EXTERNAL, ["args", "summary"]),
 }
 
 
@@ -400,6 +402,21 @@ async def execute_approved_action(
             "previousValue": prev_val,
         }
         result = {"scope": scope, "key": mkey, "saved": True}
+
+    elif action_name == "lark_cli_exec":
+        raw_args = args.get("args")
+        raw_cmd = args.get("command")
+        argv = normalize_lark_argv(
+            args=raw_args if isinstance(raw_args, list) else None,
+            command=str(raw_cmd) if raw_cmd else None,
+        )
+        ok_args, err_msg = validate_lark_cli_args(argv)
+        if not ok_args:
+            return {"ok": False, "error": err_msg}
+        cli_res = await run_lark_cli_subprocess(argv, timeout_seconds=args.get("timeoutSeconds"))
+        if not cli_res.get("ok"):
+            return {"ok": False, "error": cli_res.get("error") or "飞书命令执行失败", "details": cli_res}
+        result = cli_res
 
     else:
         return {"ok": False, "error": f"未实现的动作处理器: {action_name}"}

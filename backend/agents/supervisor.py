@@ -38,6 +38,7 @@ from agents.runtime.policy import (
     create_pending_action_record,
     decide_action_policy,
     get_execution_mode_for_jti,
+    write_agent_audit_log,
 )
 from agents.runtime.registry import (
     ADMIN_ONLY,
@@ -50,6 +51,12 @@ from agents.runtime.registry import (
 )
 from agents.runtime.undo import execute_undo_action
 from agents.specialists import SPECIALISTS
+from agents.tools.lark_tools import (
+    is_lark_cli_readonly,
+    normalize_lark_argv,
+    run_lark_cli_subprocess,
+    validate_lark_cli_args,
+)
 from core.config import get_settings
 from core.exceptions import AllFreeModelsExhaustedError
 from core.security import RequestContext
@@ -85,31 +92,58 @@ class _ApprovalInterruptSignal(Exception):
 
 class PlanItemInput(BaseModel):
     id: str = Field(..., description="步骤短编号，如 s1, s2")
-    title: str = Field(..., description="步骤标题")
-    status: Literal["pending", "in_progress", "done"] = Field(default="pending")
+    title: str = Field(..., description="步骤标题（简短直观，建议 6~20 字）")
+    status: Literal["pending", "in_progress", "done", "failed", "skipped"] = Field(default="pending")
 
 
 class PlanTasksArgs(BaseModel):
     items: list[PlanItemInput] = Field(..., min_length=1, max_length=8, description="多步骤执行计划列表")
 
 
+async def _advance_plan_after_step(ctx: RunContext, emit: EventEmitter | None) -> None:
+    """在子智能体完成一次阶段性委派后，若计划清单仍有进行中/待办项则平滑推进一项并推送实时勾选进度。"""
+    if not ctx.plan_items:
+        return
+    in_prog_idx = next((i for i, it in enumerate(ctx.plan_items) if it.get("status") == "in_progress"), None)
+    pending_indices = [i for i, it in enumerate(ctx.plan_items) if it.get("status") == "pending"]
+    if in_prog_idx is not None and pending_indices:
+        updated = [dict(it) for it in ctx.plan_items]
+        updated[in_prog_idx]["status"] = "done"
+        next_idx = next((i for i in pending_indices if i > in_prog_idx), pending_indices[0])
+        updated[next_idx]["status"] = "in_progress"
+        ctx.plan_items = updated
+        if emit is not None:
+            await emit("plan", {"items": ctx.plan_items})
+
+
 @register_tool(
     name="plan_tasks",
-    description="为跨领域或多步复杂任务创建或更新执行计划清单（前端实时展示勾选进度）",
+    description="为多步骤分析、对比评估、文档生成或跨领域任务创建/更新执行计划清单（前端实时展示勾选卡片）",
     args_model=PlanTasksArgs,
     risk=Risk.COMPUTE,
     roles=ALL_ROLES,
     domain="supervisor",
 )
 async def tool_plan_tasks(args: PlanTasksArgs, ctx: RunContext) -> ToolResult:
-    ctx.plan_items = [it.model_dump() for it in args.items]
+    had_plan = bool(ctx.plan_items)
+    items = [it.model_dump() for it in args.items]
+    # 首次建表时若模型全部标为 pending，自动将第 1 步置为 in_progress 以便前端立即呈现执行进度
+    if not had_plan and items and all(it.get("status") == "pending" for it in items):
+        items[0]["status"] = "in_progress"
+    ctx.plan_items = items
     binding = _ACTIVE_RUNTIME_BINDING.get()
     emit: EventEmitter | None = binding.get("emit") if binding else None
     if emit is not None:
         await emit("plan", {"items": ctx.plan_items})
+    done_cnt = sum(1 for it in ctx.plan_items if it.get("status") == "done")
+    summary = (
+        f"已更新执行计划进度（完成 {done_cnt}/{len(ctx.plan_items)} 步）"
+        if had_plan
+        else f"已制定 {len(ctx.plan_items)} 步执行计划"
+    )
     return ToolResult(
         ok=True,
-        summary=f"已更新 {len(ctx.plan_items)} 步任务计划",
+        summary=summary,
         data={"items": ctx.plan_items},
     )
 
@@ -175,6 +209,8 @@ async def _run_single_delegation(agent_key: SpecialistName, task: str, criteria:
 
     full_sub_task = f"【子任务】{task}\n【验收要求】{criteria}"
     outcome = await run_agent_loop(spec, full_sub_task, ctx, emit=emit)
+    if outcome.stopped_reason in ("completed", "degraded"):
+        await _advance_plan_after_step(ctx, emit)
     reason_cn = {
         "completed": "已完成",
         "degraded": "规则兜底完成",
@@ -424,6 +460,94 @@ async def tool_undo_action(args: UndoActionArgs, ctx: RunContext) -> ToolResult:
     return ToolResult(ok=True, summary=f"已成功撤销动作 {res['originalAction']}", data=res)
 
 
+class LarkCliArgs(BaseModel):
+    args: list[str] = Field(
+        default_factory=list,
+        description="传给 lark-cli 的参数数组（不含 lark-cli 本身），如 ['auth', 'status']、['calendar', '+agenda']、['im', '+chat-search', '--query', '招聘']、['im', '+messages-send', '--chat-id', 'oc_xxx', '--text', '通知内容']",
+    )
+    command: str = Field(
+        default="",
+        description="可选：当未传 args 数组时，传入完整子命令字符串（如 \"calendar +agenda\"），工具会自动安全拆词",
+    )
+    intent_summary: str = Field(
+        default="",
+        description="简短中文操作意图说明（如“查询今日飞书日程”或“向招聘群发送面试提醒”，用于写操作审批预览）",
+    )
+    timeout_seconds: int = Field(default=30, ge=5, le=60, description="命令执行超时秒数（5~60）")
+
+
+@register_tool(
+    name="lark_cli",
+    description=(
+        "通过本机已认证的飞书命令行工具（lark-cli）连接并操作飞书：支持查询认证状态（auth status）、"
+        "日程与会议室（calendar）、群聊与消息（im）、云文档（docs）、云盘（drive）、多维表格（base）、"
+        "电子表格（sheets）、任务待办（task）、通讯录（contact）、邮箱（mail）、审批（approval）、知识库（wiki）与视频会议（vc）。"
+        "只读查询直接返回结果；发送消息、创建日程、编辑文档等写操作自动经权限闸门执行或弹出审批卡片。仅限 HR 管理员视角。"
+    ),
+    args_model=LarkCliArgs,
+    risk=Risk.COMPUTE,
+    roles=ADMIN_ONLY,
+    domain="supervisor",
+)
+async def tool_lark_cli(args: LarkCliArgs, ctx: RunContext) -> ToolResult:
+    argv = normalize_lark_argv(args=args.args, command=args.command)
+    ok_args, err_msg = validate_lark_cli_args(argv)
+    if not ok_args:
+        return ToolResult(
+            ok=False,
+            summary=err_msg or "lark_cli 参数校验失败",
+            error=err_msg,
+            hint="请传入合法的 lark-cli 子命令参数列表；不确定参数时可先调用 ['<模块>', '--help'] 查看帮助。",
+        )
+
+    cmd_preview = "lark-cli " + " ".join(argv)
+    intent_label = (args.intent_summary or "").strip() or f"执行飞书命令：{cmd_preview[:80]}"
+
+    # 1. 只读命令直接执行，并落审计日志
+    if is_lark_cli_readonly(argv):
+        res = await run_lark_cli_subprocess(argv, timeout_seconds=args.timeout_seconds)
+        await write_agent_audit_log(
+            action="lark_cli_read",
+            role_mode=ctx.role_mode,
+            view_epoch=ctx.view_epoch,
+            reason=intent_label[:200],
+            details={
+                "argv": argv[:16],
+                "ok": bool(res.get("ok")),
+                "exitCode": res.get("exitCode"),
+                "latencyMs": res.get("latencyMs"),
+            },
+            job_id=ctx.active_job_id,
+        )
+        if not res.get("ok"):
+            return ToolResult(
+                ok=False,
+                summary=f"飞书查询失败：{res.get('error') or '未知错误'}",
+                data=res,
+                error=str(res.get("error") or "lark-cli 执行失败"),
+                hint="如遇参数错误，可先执行 ['<模块>', '--help'] 或 ['<模块>', '<子命令>', '--help'] 确认准确参数名。",
+            )
+        return ToolResult(
+            ok=True,
+            summary=f"飞书查询成功（{res.get('latencyMs', 0)}ms）：{intent_label}",
+            data=res,
+        )
+
+    # 2. 写操作统一交由 submit_action 走 WRITE_EXTERNAL 权限闸门（Review 挂起审批 / Turbo 自动执行并记账）
+    return await tool_submit_action(
+        SubmitActionArgs(
+            action_name="lark_cli_exec",
+            args={
+                "args": argv,
+                "summary": intent_label,
+                "commandPreview": cmd_preview,
+                "timeoutSeconds": args.timeout_seconds,
+            },
+        ),
+        ctx,
+    )
+
+
 # =============================================================================
 # LangGraph 双节点可挂起恢复总控图（supervisor_turn <-> approval_gate）
 # =============================================================================
@@ -504,6 +628,8 @@ def _synthesize_tool_brief(user_message: str, tool_calls: list[Any]) -> str:
         if labels:
             return f"我将协同调度{'、'.join(labels[:3])}并行检索与分析，为您汇总输出完整的结构化结论。"
 
+    if "lark_cli" in tool_names:
+        return "我将通过飞书工具（lark_cli）连接飞书查询或执行您指定的操作，并为您整理清晰结果。"
     if "submit_action" in tool_names:
         return "我将提交对应写操作至权限审批闸门校验，并为您展示执行结果或审批确认卡片。"
     if "ask_user" in tool_names:
@@ -552,8 +678,9 @@ def _build_supervisor_system_prompt(ctx: RunContext) -> str:
         "   - 核查简历解析质量、脱敏履历细节、时间线重叠与空窗期 -> delegate 给 `resume`；\n"
         "   - 按条件混合找人、单条能力核查、人才库跨岗复捞、一历多岗推荐或复核建议 -> delegate 给 `matching`；\n"
         "   - 多候选人横向对比表、给指定候选人定制一面/二面专业深度面试题、整理面评或全公司招聘进度周报 -> 直接 delegate 给 `summary`（`summary` 自带查询候选人详情能力）；\n"
-        "   - 准备或发送约面/婉拒/通过邮件、腾讯会议解析、Offer 定薪审批巡检/催办/发信（仅限 HR）-> delegate 给 `outreach`。\n"
-        "2. 跨领域或多步任务先调用 `plan_tasks` 建立步骤，必要时用 `delegate_parallel` 并发调度。\n"
+        "   - 准备或发送约面/婉拒/通过邮件、腾讯会议解析、Offer 定薪审批巡检/催办/发信（仅限 HR）-> delegate 给 `outreach`；\n"
+        "   - 连接操作飞书（如查询飞书登录状态、查日程/约日程、搜群发消息、读/写飞书文档、搜云盘、操作多维表格/任务/通讯录/邮件/审批/会议纪要，仅限 HR 管理员）-> 直接调用 `lark_cli` 工具（例如 `args=['auth', 'status']`、`args=['calendar', '+agenda']`、`args=['task', '+get-my-tasks']`、`args=['im', '+chat-search', '--query', '关键词']`、`args=['drive', '+search', '--query', '关键词']`；不确定某个子命令参数时，先调 `args=['<模块>', '--help']` 或 `args=['<模块>', '<子命令>', '--help']` 确认后再调用，切勿凭空猜测参数；写操作会自动进入权限审批闸门）。\n"
+        "2. 凡涉及多步骤分析、候选人对比、简历深挖、文档/网页生成或跨领域协同的任务，请先调用 `plan_tasks` 列出 3~6 条简短清晰的中文步骤（不要带序号前缀，当前执行项标为 `in_progress`，其余标为 `pending`），在推进关键阶段时更新已完成项为 `done`；简单日常问候或单句概念解释无需调用 `plan_tasks`。必要时用 `delegate_parallel` 并发调度。\n"
         "3. 子智能体返回的 `pendingProposals` 只是建议草案，尚未落库！若用户确实要求执行该写操作（如建岗、调权重、发邮件、发 Offer、录面评、入知识库），你必须紧接着调用 `submit_action` 提交权限闸门！\n"
         "4. 面向用户的表达必须清晰直观、通俗正式：\n"
         "   - 引用候选人原文事实时，请在句末使用直观的中文来源标注（如 `[依据1]`、`[依据2]`），不要直接写 `[E1]`、`[E2]` 等英文缩写；\n"
@@ -1323,6 +1450,24 @@ async def stream_supervisor_run(
     clean_ans = scrub_output_pii(raw_ans) or "任务已处理完成。"
     ev_map = final_state_holder.get("evidence_map") or {}
     valid_citations = filter_valid_citations(clean_ans, ev_map)
+
+    # 若本轮建立了任务规划清单，在正常收尾时将未显式封口的步骤置为 done 并同步持久化
+    raw_final_plan = list(final_state_holder.get("plan_items") or [])
+    if raw_final_plan:
+        finalized_plan = [
+            {
+                **it,
+                "status": "done" if it.get("status") in ("pending", "in_progress") else it.get("status", "done"),
+            }
+            for it in raw_final_plan
+            if isinstance(it, dict) and it.get("title")
+        ]
+        if finalized_plan:
+            yield _sse("plan", {"items": finalized_plan})
+            for st in reversed(persisted_steps):
+                if isinstance(st, dict) and (st.get("stage") == "planning" or st.get("tool") == "plan_tasks"):
+                    st["planItems"] = finalized_plan
+                    break
 
     # 记录并推送最终 Synthesis 阶段（结果汇总 + 隐私脱敏与证据核验）
     synth_latency_ms = round((time.perf_counter() - t0) * 1000.0, 1)

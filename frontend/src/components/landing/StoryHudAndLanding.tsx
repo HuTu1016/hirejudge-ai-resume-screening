@@ -9,13 +9,11 @@ import {
   CalendarX2,
   Check,
   Clock,
-  Eye,
   FileSearch,
   FileText,
   HelpCircle,
   History,
   LayoutGrid,
-  Lock,
   Mail,
   MailX,
   Menu,
@@ -35,6 +33,7 @@ import {
   X,
 } from 'lucide-react'
 import { OFFICIAL_COPY, type OfficialLang } from './landing-i18n'
+import { HeroScrollStage } from './HeroScrollStage'
 import '@/styles/landing.css'
 
 type OfficialTheme = 'dark' | 'light'
@@ -278,138 +277,27 @@ export default function StoryHudAndLanding() {
       </header>
 
       <main id="main-content">
-        {/* ==================== 首屏全屏黑底容器（Hero + 关键指标条，精准撑满 100dvh） ==================== */}
-        <div className="off-first-screen">
-          {/* ==================== Band 1: Hero 首屏（深曜石黑） ==================== */}
-          <section id="top" className="off-band-dark off-hero">
-            <div className="off-container off-hero-grid">
-              <div>
-                <p className="off-eyebrow">{copy.hero.eyebrow}</p>
-                <h1 className="off-h1">
-                  {copy.hero.titleLine1}
-                  <br />
-                  <span className="off-accent-text">{copy.hero.titleLine2}</span>
-                </h1>
-                <p className="off-lead">{copy.hero.lead}</p>
+        {/* ==================== Band 1: 首屏滚动剧场（居中标题虚化退场 + 1 主窗 3 副窗扇形展开） ==================== */}
+        <HeroScrollStage
+          copy={copy}
+          lang={lang}
+          activeCand={activeCand}
+          onSelectCandidate={setSelectedCandId}
+          blindPreview={blindPreview}
+          onToggleBlindPreview={() => setBlindPreview((v) => !v)}
+        />
 
-                <div className="off-cta-row">
-                  <a href="/workbench" className="off-btn-primary">
-                    {copy.hero.primaryCta}
-                  </a>
-                  <a href="#how-it-works" className="off-btn-outline-dark">
-                    {copy.hero.secondaryCta}
-                  </a>
-                </div>
-
-                <ul className="off-check-row">
-                  {copy.hero.checks.map((item) => (
-                    <li key={item}>
-                      <span className="off-check-mark" aria-hidden="true">
-                        ✓
-                      </span>
-                      <span>{item}</span>
-                    </li>
-                  ))}
-                </ul>
+        {/* ==================== Band 2: 关键指标条（承接首屏滚动全景） ==================== */}
+        <section className="off-stats-band">
+          <div className="off-container off-stats-grid">
+            {copy.stats.map((st) => (
+              <div key={st.value}>
+                <div className="off-stat-val">{st.value}</div>
+                <div className="off-stat-label">{st.label}</div>
               </div>
-
-              {/* 右侧：可交互纸面候选人排序演示卡 */}
-              <div>
-                <div className="off-paper-card" aria-label={copy.hero.cardAria}>
-                  <div className="off-paper-meta">
-                    <span>{copy.hero.cardMetaLeft}</span>
-                    <span>{copy.hero.cardMetaRight}</span>
-                  </div>
-                  <p className="off-paper-job">{copy.hero.jobTitle}</p>
-                  <hr className="off-paper-divider" />
-
-                  <div>
-                    {copy.candidates.map((cand) => {
-                      const isSelected = cand.id === activeCand.id
-                      return (
-                        <button
-                          key={cand.id}
-                          type="button"
-                          aria-pressed={isSelected}
-                          onClick={() => setSelectedCandId(cand.id)}
-                          className="off-hero-cand-row"
-                        >
-                          <div className="off-hero-cand-head">
-                            <span className="off-hero-cand-name">
-                              {blindPreview
-                                ? cand.blindCode
-                                : lang === 'zh'
-                                  ? `${cand.realName}（${cand.blindCode}）`
-                                  : `${cand.realName} (${cand.blindCode})`}
-                            </span>
-                            <span className={cand.isTop ? 'off-hero-cand-score is-top' : 'off-hero-cand-score'}>
-                              {cand.score}
-                            </span>
-                          </div>
-                          <div className="off-hero-cand-status">{cand.status}</div>
-
-                          {isSelected && (
-                            <>
-                              <div className="off-hero-dim-grid">
-                                {cand.dims.map((d) => (
-                                  <div key={d.label} className="off-hero-dim-item">
-                                    <span>{d.label}</span>
-                                    <strong>{d.value}</strong>
-                                  </div>
-                                ))}
-                              </div>
-                              <div className="off-chip-group">
-                                {cand.matched.map((skill) => (
-                                  <span key={skill} className="off-chip-match">
-                                    {skill}
-                                  </span>
-                                ))}
-                              </div>
-                            </>
-                          )}
-                        </button>
-                      )
-                    })}
-                  </div>
-                </div>
-
-                <div className="off-paper-caption">
-                  <span>{copy.hero.caption}</span>
-                  <button
-                    type="button"
-                    className="off-blind-toggle"
-                    onClick={() => setBlindPreview((v) => !v)}
-                    aria-pressed={blindPreview}
-                  >
-                    {blindPreview ? (
-                      <>
-                        <Lock size={11} aria-hidden="true" />
-                        <span>{copy.hero.blindOn}</span>
-                      </>
-                    ) : (
-                      <>
-                        <Eye size={11} aria-hidden="true" />
-                        <span>{copy.hero.blindOff}</span>
-                      </>
-                    )}
-                  </button>
-                </div>
-              </div>
-            </div>
-          </section>
-
-          {/* ==================== Band 2: 关键指标条 ==================== */}
-          <section className="off-stats-band">
-            <div className="off-container off-stats-grid">
-              {copy.stats.map((st) => (
-                <div key={st.value}>
-                  <div className="off-stat-val">{st.value}</div>
-                  <div className="off-stat-label">{st.label}</div>
-                </div>
-              ))}
-            </div>
-          </section>
-        </div>
+            ))}
+          </div>
+        </section>
 
         {/* ==================== Band 3: 招聘痛点（#why，暖砂岩纸） ==================== */}
         <section id="why" className="off-band-cream">

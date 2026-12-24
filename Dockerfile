@@ -36,9 +36,19 @@ WORKDIR /app
 # 仅安装 libgomp1（约 135KB），全部 Python 依赖均命中 Linux manylinux 预编译轮子，无需 91MB build-essential
 RUN (sed -i 's|deb.debian.org|mirrors.aliyun.com|g; s|security.debian.org|mirrors.aliyun.com|g' /etc/apt/sources.list /etc/apt/sources.list.d/* 2>/dev/null || true) \
     && apt-get update \
-    && apt-get install -y --no-install-recommends libgomp1 \
+    && apt-get install -y --no-install-recommends libgomp1 ca-certificates \
     && rm -rf /var/lib/apt/lists/* \
-    && pip install --no-cache-dir -i https://mirrors.aliyun.com/pypi/simple/ uv
+    && pip install --no-cache-dir -i https://mirrors.aliyun.com/pypi/simple/ uv \
+    && python3 -c "import io, os, platform, tarfile, urllib.request; \
+arch = 'arm64' if platform.machine().lower() in ('aarch64', 'arm64') else 'amd64'; \
+ver = '1.0.101'; \
+url = f'https://registry.npmmirror.com/-/binary/lark-cli/v{ver}/lark-cli-{ver}-linux-{arch}.tar.gz'; \
+data = urllib.request.urlopen(url, timeout=60).read(); \
+tf = tarfile.open(fileobj=io.BytesIO(data), mode='r:gz'); \
+member = next(m for m in tf.getmembers() if m.isfile() and os.path.basename(m.name) == 'lark-cli'); \
+open('/usr/local/bin/lark-cli', 'wb').write(tf.extractfile(member).read()); \
+os.chmod('/usr/local/bin/lark-cli', 0o755)" \
+    && lark-cli --version
 
 COPY backend/pyproject.toml backend/uv.lock ./
 RUN uv sync --frozen --no-dev

@@ -501,7 +501,7 @@ export type AgentTraceStage =
 export interface AgentPlanItem {
   id: string
   title: string
-  status: 'pending' | 'in_progress' | 'done'
+  status: 'pending' | 'in_progress' | 'done' | 'failed' | 'skipped'
 }
 
 export interface AgentStageEvent {

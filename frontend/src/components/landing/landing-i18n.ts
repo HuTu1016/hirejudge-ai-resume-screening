@@ -5,13 +5,16 @@ export interface BilingualCandidate {
   blindCode: string
   realName: string
   status: string
+  heroStatus: string
   score: number
   isTop?: boolean
   dims: { label: string; value: number }[]
   matched: string[]
   missing: string[]
   evidenceQuote: string
+  heroEvidence: string
   summary: string
+  heroVerdict: string
 }
 
 export interface OfficialCopy {
@@ -44,6 +47,45 @@ export interface OfficialCopy {
     caption: string
     blindOn: string
     blindOff: string
+    stage: {
+      windowBreadcrumb: string
+      pauseDemo: string
+      resumeDemo: string
+      sidebarNav: string[]
+      activeJobCount: string
+      weights: { label: string; pct: string }[]
+      colCandidate: string
+      colTags: string
+      colVerify: string
+      colScore: string
+      verifyingLabel: string
+      verifiedLabel: string
+      privacyCard: {
+        badge: string
+        title: string
+        activeLabel: string
+        standbyLabel: string
+        nameField: string
+        contactField: string
+        contactRaw: string
+        contactMasked: string
+        llmRuleLabel: string
+        llmRuleVal: string
+      }
+      copilotCard: {
+        title: string
+        modeBadge: string
+        prompt: string
+        steps: string[]
+        footerNote: string
+      }
+      evidenceCard: {
+        title: string
+        quoteLabel: string
+        matchedLabel: string
+        missingLabel: string
+      }
+    }
   }
 
   candidates: BilingualCandidate[]
@@ -257,6 +299,54 @@ export const OFFICIAL_COPY: Record<OfficialLang, OfficialCopy> = {
       caption: '自动完成解析、评分与优先排序',
       blindOn: '大模型送模脱敏态',
       blindOff: '团队实名视图',
+      stage: {
+        windowBreadcrumb: '岗位与候选人 · 资深后端研发工程师',
+        pauseDemo: '暂停演示',
+        resumeDemo: '恢复演示',
+        sidebarNav: ['招聘智能体', '岗位与候选人', '招聘进度', 'Offer 与发件箱', '知识库与记忆'],
+        activeJobCount: '128 份 → 推荐 12 人',
+        weights: [
+          { label: '技能', pct: '35%' },
+          { label: '项目', pct: '30%' },
+          { label: '年限', pct: '20%' },
+          { label: '学历', pct: '15%' },
+        ],
+        colCandidate: '候选人',
+        colTags: '核心命中',
+        colVerify: '核验结论',
+        colScore: '匹配度',
+        verifyingLabel: '核验中…',
+        verifiedLabel: '已核验',
+        privacyCard: {
+          badge: '隐私金库',
+          title: '隐私零外泄 · 仅送脱敏履历',
+          activeLabel: '已脱敏',
+          standbyLabel: '脱敏护航',
+          nameField: '姓名',
+          contactField: '手机',
+          contactRaw: '138****9021',
+          contactMasked: '[已加密隔离]',
+          llmRuleLabel: '安全结果',
+          llmRuleVal: 'AES-GCM 隔离 · 隐私不出内网',
+        },
+        copilotCard: {
+          title: 'HireJudge Copilot',
+          modeBadge: '人工审批',
+          prompt: '对比 Top 2 并生成一面追问与约面',
+          steps: [
+            '已核验 6 处简历原文依据',
+            '已输出 5 道定制面试追问',
+            '约面邮件已就绪 · 待确认发送',
+          ],
+          footerNote: '每步可追溯 · 确认后再发送',
+        },
+        evidenceCard: {
+          title: '原文依据',
+          quoteLabel: '核心原文证据',
+          matchedLabel: '命中',
+          missingLabel: '待核实',
+        },
+      },
     },
 
     candidates: [
@@ -265,6 +355,7 @@ export const OFFICIAL_COPY: Record<OfficialLang, OfficialCopy> = {
         blindCode: '候选人 001',
         realName: '林致远',
         status: '强烈推荐 · 建议安排初面',
+        heroStatus: '强烈推荐 · 进入初面',
         score: 92,
         isTop: true,
         dims: [
@@ -277,13 +368,16 @@ export const OFFICIAL_COPY: Record<OfficialLang, OfficialCopy> = {
         missing: ['海外市场经验'],
         evidenceQuote:
           '【简历原文依据 01】主导企业核心业务平台从零到一建设与迭代，带领 12 人研发团队完成多期交付，核心业务处理效率提升 41%。',
+        heroEvidence: '主导核心平台 0→1 建设，带队 12 人交付，处理效率提升 41%。',
         summary: '具备 6 年中大型企业级系统架构与项目落地经验，核心能力与岗位要求高度契合，仅在海外业务拓展方面尚待面试确认。',
+        heroVerdict: '评估结论：6 年核心架构实战，效率提升 41%，建议直通初面。',
       },
       {
         id: 'c2',
         blindCode: '候选人 002',
         realName: '苏婉清',
         status: '建议复核 · 需重点面谈核实',
+        heroStatus: '建议复核 · 核实统筹深度',
         score: 81,
         dims: [
           { label: '技能匹配', value: 84 },
@@ -295,13 +389,16 @@ export const OFFICIAL_COPY: Record<OfficialLang, OfficialCopy> = {
         missing: ['大型团队管理', '复杂项目统筹'],
         evidenceQuote:
           '【简历原文依据 02】负责企业内部业务数字化平台需求规划与上线推进，核心流程流转准确率提升至 91.4%。',
+        heroEvidence: '负责业务数字化平台上线，核心流程准确率达 91.4%。',
         summary: '专业基础扎实、业务理解清晰，但在独立统筹大型跨部门项目方面履历相对较少，建议一面围绕项目管理深度展开追问。',
+        heroVerdict: '评估结论：业务流程准确率 91.4%，建议一面核实大团队统筹经验。',
       },
       {
         id: 'c3',
         blindCode: '候选人 003',
         realName: '陈明哲',
         status: '已入人才库 · 暂不符合当前岗位',
+        heroStatus: '已入人才库 · 暂不匹配',
         score: 64,
         dims: [
           { label: '技能匹配', value: 66 },
@@ -313,7 +410,9 @@ export const OFFICIAL_COPY: Record<OfficialLang, OfficialCopy> = {
         missing: ['系统架构经验', '项目全流程负责', '核心业务实战'],
         evidenceQuote:
           '【简历原文依据 03】过往工作以日常数据报表维护与基础信息整理为主，暂未承担核心系统设计与完整项目交付职责。',
+        heroEvidence: '以日常报表维护为主，暂无核心架构主导与完整交付经历。',
         summary: '履历偏重基础数据支持方向，与当前核心岗位要求存在差距，系统已将其自动分类归档至企业人才库，便于后续其他岗位匹配。',
+        heroVerdict: '评估结论：偏重日常报表支持，已自动归档至企业人才库。',
       },
     ],
 
@@ -725,6 +824,54 @@ export const OFFICIAL_COPY: Record<OfficialLang, OfficialCopy> = {
       caption: 'SCORED, RANKED AND SHORTLISTED FOR YOU.',
       blindOn: 'LLM sanitized view',
       blindOff: 'Team real-name view',
+      stage: {
+        windowBreadcrumb: 'Jobs & Candidates · Senior Backend Engineer',
+        pauseDemo: 'Pause',
+        resumeDemo: 'Play',
+        sidebarNav: ['AI Assistant', 'Jobs & Candidates', 'Pipeline', 'Offers & Outbox', 'Knowledge Base'],
+        activeJobCount: '128 → 12 shortlisted',
+        weights: [
+          { label: 'Skills', pct: '35%' },
+          { label: 'Projects', pct: '30%' },
+          { label: 'Exp', pct: '20%' },
+          { label: 'Edu', pct: '15%' },
+        ],
+        colCandidate: 'Candidate',
+        colTags: 'Matched',
+        colVerify: 'Verdict',
+        colScore: 'Fit',
+        verifyingLabel: 'Checking…',
+        verifiedLabel: 'Verified',
+        privacyCard: {
+          badge: 'PII Vault',
+          title: 'Zero PII Sent to LLMs',
+          activeLabel: 'Masked',
+          standbyLabel: 'Protected',
+          nameField: 'Name',
+          contactField: 'Phone',
+          contactRaw: '138****9021',
+          contactMasked: '[ENCRYPTED]',
+          llmRuleLabel: 'Guarantee',
+          llmRuleVal: 'AES-GCM · Local Vault Only',
+        },
+        copilotCard: {
+          title: 'HireJudge Copilot',
+          modeBadge: 'Approval Gate',
+          prompt: 'Compare Top 2 & prep round-1 invite',
+          steps: [
+            '6 resume citations verified',
+            '5 tailored interview questions ready',
+            'Invite drafted · awaiting OK',
+          ],
+          footerNote: 'Auditable · Sends only on approval',
+        },
+        evidenceCard: {
+          title: 'Source Proof',
+          quoteLabel: 'Key evidence',
+          matchedLabel: 'Matched',
+          missingLabel: 'To verify',
+        },
+      },
     },
 
     candidates: [
@@ -733,6 +880,7 @@ export const OFFICIAL_COPY: Record<OfficialLang, OfficialCopy> = {
         blindCode: 'Candidate 001',
         realName: 'Lin Zhiyuan',
         status: 'STRONG FIT · SHORTLISTED',
+        heroStatus: 'STRONG FIT · INTERVIEW',
         score: 92,
         isTop: true,
         dims: [
@@ -745,14 +893,17 @@ export const OFFICIAL_COPY: Record<OfficialLang, OfficialCopy> = {
         missing: ['Overseas expansion'],
         evidenceQuote:
           '[Source 01] Led end-to-end architecture and rollout of core enterprise platform with a 12-person engineering team, improving processing efficiency by 41%.',
+        heroEvidence: 'Led core platform 0→1 with 12 engineers; +41% throughput.',
         summary:
           'Six years of enterprise system architecture and full-cycle delivery experience. Strongly aligned on core technical and leadership requirements.',
+        heroVerdict: 'Verdict: 6 yrs core architecture, +41% throughput — advance to round 1.',
       },
       {
         id: 'c2',
         blindCode: 'Candidate 002',
         realName: 'Su Wanqing',
         status: 'REVIEW · VERIFY IN INTERVIEW',
+        heroStatus: 'REVIEW · PROBE SCOPE',
         score: 81,
         dims: [
           { label: 'SKILLS', value: 84 },
@@ -764,14 +915,17 @@ export const OFFICIAL_COPY: Record<OfficialLang, OfficialCopy> = {
         missing: ['Large team leadership', 'Program governance'],
         evidenceQuote:
           '[Source 02] Designed and launched internal workflow digitalization platform, raising operational accuracy to 91.4%.',
+        heroEvidence: 'Shipped workflow platform; raised process accuracy to 91.4%.',
         summary:
           'Solid domain fundamentals and clear execution record. Limited experience leading large cross-functional programs—worth probing in round one.',
+        heroVerdict: 'Verdict: 91.4% workflow accuracy — probe program scale in round 1.',
       },
       {
         id: 'c3',
         blindCode: 'Candidate 003',
         realName: 'Chen Mingzhe',
         status: 'TALENT POOL · NOT A FIT NOW',
+        heroStatus: 'ARCHIVED · LOW FIT',
         score: 64,
         dims: [
           { label: 'SKILLS', value: 66 },
@@ -783,8 +937,10 @@ export const OFFICIAL_COPY: Record<OfficialLang, OfficialCopy> = {
         missing: ['System Architecture', 'End-to-end Ownership', 'Production Delivery'],
         evidenceQuote:
           '[Source 03] Focused primarily on routine report maintenance and dataset cleanup without core system design ownership.',
+        heroEvidence: 'Routine reporting & data cleanup; no core architecture ownership.',
         summary:
           'Stronger fit for operations analytics than senior architecture. Automatically archived in your company talent pool for future roles.',
+        heroVerdict: 'Verdict: Reporting-focused background — archived to talent pool.',
       },
     ],
 

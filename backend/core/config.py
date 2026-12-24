@@ -89,6 +89,11 @@ class Settings(BaseSettings):
     undo_window_minutes: int = 10
     web_search_provider: str = "auto"
     tavily_api_key: str = ""
+    lark_cli_bin: str = ""
+    lark_cli_timeout_seconds: float = 30.0
+    lark_app_id: str = ""
+    lark_app_secret: str = ""
+    lark_brand: str = "feishu"
     deep_review_score_band: str = "75,85"
     deep_review_min_page_chars: int = 80
 

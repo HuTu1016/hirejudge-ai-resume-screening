@@ -1,6 +1,7 @@
 import * as React from 'react'
 import {
   AlertCircle,
+  ArrowDown,
   ArrowUp,
   ArrowUpRight,
   AtSign,
@@ -10,6 +11,7 @@ import {
   Check,
   CheckCircle2,
   ChevronRight,
+  Circle,
   Code2,
   Columns2,
   Copy,
@@ -565,6 +567,67 @@ function inferTraceStage(entry: {
 }
 
 /** 将同一 spanId 下的子工具/反思步骤归拢到其所属 Sub-Agent 节点下方，保证并发执行时仍呈清晰层级。 */
+const PLAN_STATUS_SR_LABEL: Record<AgentPlanItem['status'], string> = {
+  done: '已完成',
+  in_progress: '进行中',
+  pending: '待执行',
+  failed: '执行失败',
+  skipped: '已跳过',
+}
+
+/** 极简浅灰圆角任务规划进度清单（独立展示于思考链路折叠区上方，始终清晰可见）。 */
+function TaskPlanChecklist({
+  items,
+  settled,
+}: {
+  items: AgentPlanItem[]
+  settled: boolean
+}) {
+  if (!items.length) return null
+  return (
+    <div className="task-plan-card">
+      <ol role="list" className="task-plan-list" aria-label="任务执行计划">
+        {items.map((item, idx) => {
+          const effectiveStatus: AgentPlanItem['status'] =
+            settled && (item.status === 'pending' || item.status === 'in_progress')
+              ? 'done'
+              : item.status
+          const cleanTitle = formatDisplayText(item.title).replace(/^\s*\d+[.、)\s]+/, '')
+          return (
+            <li
+              key={item.id || `${idx}-${item.title}`}
+              className={cn(
+                'task-plan-row',
+                effectiveStatus === 'done' && 'is-done',
+                effectiveStatus === 'in_progress' && 'is-active',
+                effectiveStatus === 'pending' && 'is-pending',
+                effectiveStatus === 'failed' && 'is-failed',
+                effectiveStatus === 'skipped' && 'is-skipped'
+              )}
+            >
+              <span className="task-plan-icon">
+                {effectiveStatus === 'done' ? (
+                  <CheckCircle2 size={15.5} strokeWidth={1.7} aria-hidden="true" />
+                ) : effectiveStatus === 'in_progress' ? (
+                  <span role="progressbar" aria-label="进行中" className="task-plan-spinner" />
+                ) : effectiveStatus === 'failed' ? (
+                  <AlertCircle size={15.5} strokeWidth={1.7} aria-hidden="true" />
+                ) : (
+                  <Circle size={15} strokeWidth={1.6} aria-hidden="true" />
+                )}
+              </span>
+              {effectiveStatus !== 'in_progress' && (
+                <span className="sr-only">{PLAN_STATUS_SR_LABEL[effectiveStatus]}：</span>
+              )}
+              <span className="task-plan-text">{cleanTitle}</span>
+            </li>
+          )
+        })}
+      </ol>
+    </div>
+  )
+}
+
 function organizeTraceTimeline(entries: TraceEntry[]): Array<{ entry: TraceEntry; nested: boolean }> {
   const parentSpanIds = new Set(
     entries.filter((e) => e.stage === 'sub_agent' && e.spanId).map((e) => e.spanId as string)
@@ -1062,6 +1125,13 @@ export function CopilotPanel({
   const slashMenuRef = React.useRef<HTMLDivElement>(null)
   const pendingFilesRef = React.useRef<PendingAttachment[]>([])
   const attachRef = React.useRef<HTMLInputElement>(null)
+  const threadScrollRef = React.useRef<HTMLDivElement>(null)
+  const scrollToBottomBtnRef = React.useRef<HTMLButtonElement>(null)
+  const shouldAutoFollowRef = React.useRef(true)
+  const programmaticScrollRef = React.useRef(false)
+  const programmaticTimerRef = React.useRef<number | null>(null)
+  const touchStartYRef = React.useRef<number | null>(null)
+  const [showScrollToBottom, setShowScrollToBottom] = React.useState(false)
   const end = React.useRef<HTMLDivElement>(null)
   const depth = React.useRef(0)
   const threadSequence = React.useRef(0)
@@ -1385,11 +1455,132 @@ export function CopilotPanel({
     )
   }, [threads, active, streamingIds, onThreads])
 
-  React.useEffect(() => {
-    if (visible && current?.turns.length && !storeActiveCandidateId) {
-      end.current?.scrollIntoView({ block: 'nearest' })
+  const scrollThreadToBottom = React.useCallback((behavior: ScrollBehavior = 'auto') => {
+    const el = threadScrollRef.current
+    if (!el) return
+    if (behavior === 'auto' && el.scrollHeight - el.scrollTop - el.clientHeight <= 1) {
+      return
     }
-  }, [current, visible, storeActiveCandidateId])
+    if (programmaticTimerRef.current !== null) {
+      window.clearTimeout(programmaticTimerRef.current)
+      programmaticTimerRef.current = null
+    }
+    programmaticScrollRef.current = true
+    const prefersReduced =
+      typeof window !== 'undefined' &&
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+    const effectiveBehavior: ScrollBehavior = behavior === 'smooth' && !prefersReduced ? 'smooth' : 'auto'
+    if (effectiveBehavior === 'smooth') {
+      el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' })
+      programmaticTimerRef.current = window.setTimeout(() => {
+        programmaticScrollRef.current = false
+        programmaticTimerRef.current = null
+      }, 360)
+    } else {
+      el.scrollTop = el.scrollHeight
+      window.requestAnimationFrame(() => {
+        programmaticScrollRef.current = false
+      })
+    }
+  }, [])
+
+  const detachAutoFollow = React.useCallback(() => {
+    shouldAutoFollowRef.current = false
+    programmaticScrollRef.current = false
+    if (programmaticTimerRef.current !== null) {
+      window.clearTimeout(programmaticTimerRef.current)
+      programmaticTimerRef.current = null
+    }
+    const el = threadScrollRef.current
+    if (el && el.scrollHeight - el.clientHeight > 24) {
+      setShowScrollToBottom(true)
+    }
+  }, [])
+
+  const handleThreadWheel = React.useCallback(
+    (e: React.WheelEvent<HTMLDivElement>) => {
+      if (e.deltaY < 0) {
+        detachAutoFollow()
+      }
+    },
+    [detachAutoFollow]
+  )
+
+  const handleThreadPointerDown = React.useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      const el = threadScrollRef.current
+      if (!el) return
+      const rect = el.getBoundingClientRect()
+      // 点击或拖拽右侧滚动条轨道时立即让出自动滚动控制权
+      if (e.clientX >= rect.right - 20) {
+        detachAutoFollow()
+      }
+    },
+    [detachAutoFollow]
+  )
+
+  const handleThreadKeyDown = React.useCallback(
+    (e: React.KeyboardEvent<HTMLDivElement>) => {
+      if (e.key === 'ArrowUp' || e.key === 'PageUp' || e.key === 'Home') {
+        detachAutoFollow()
+      }
+    },
+    [detachAutoFollow]
+  )
+
+  const handleThreadTouchStart = React.useCallback((e: React.TouchEvent<HTMLDivElement>) => {
+    touchStartYRef.current = e.touches[0]?.clientY ?? null
+  }, [])
+
+  const handleThreadTouchMove = React.useCallback(
+    (e: React.TouchEvent<HTMLDivElement>) => {
+      const startY = touchStartYRef.current
+      const curY = e.touches[0]?.clientY
+      if (startY !== null && curY !== undefined && curY - startY > 6) {
+        detachAutoFollow()
+      }
+    },
+    [detachAutoFollow]
+  )
+
+  const handleThreadScroll = React.useCallback(() => {
+    const el = threadScrollRef.current
+    if (!el) return
+    if (programmaticScrollRef.current) return
+    const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight
+    if (distFromBottom > 48) {
+      shouldAutoFollowRef.current = false
+      setShowScrollToBottom(true)
+    } else if (distFromBottom <= 20) {
+      shouldAutoFollowRef.current = true
+      if (document.activeElement === scrollToBottomBtnRef.current) {
+        el.focus({ preventScroll: true })
+      }
+      setShowScrollToBottom(false)
+    }
+  }, [])
+
+  React.useEffect(() => {
+    return () => {
+      if (programmaticTimerRef.current !== null) {
+        window.clearTimeout(programmaticTimerRef.current)
+      }
+    }
+  }, [])
+
+  React.useEffect(() => {
+    shouldAutoFollowRef.current = true
+    setShowScrollToBottom(false)
+    if (visible && active && !storeActiveCandidateId) {
+      window.requestAnimationFrame(() => scrollThreadToBottom('auto'))
+    }
+  }, [active, visible, storeActiveCandidateId, scrollThreadToBottom])
+
+  React.useEffect(() => {
+    if (visible && current?.turns.length && !storeActiveCandidateId && shouldAutoFollowRef.current) {
+      scrollThreadToBottom('auto')
+    }
+  }, [current, visible, storeActiveCandidateId, scrollThreadToBottom])
 
   React.useEffect(() => {
     pendingFilesRef.current = pendingFiles
@@ -1551,6 +1742,10 @@ export function CopilotPanel({
     const targetThread =
       useDrawerContext && current && streamsRef.current.has(current.id) ? undefined : current
     if (targetThread && streamsRef.current.has(targetThread.id)) return
+
+    // 用户主动发出新一轮提问时恢复自动跟随到底部；流式输出期间只要用户向上滚动即立即让出控制权
+    shouldAutoFollowRef.current = true
+    setShowScrollToBottom(false)
 
     const role = storeRole
     const viewEpoch = storeViewEpoch
@@ -1876,12 +2071,14 @@ export function CopilotPanel({
               streamingThinking: (turn.streamingThinking ?? '') + chunk,
             })),
           onResetDelta: () => updateTurn((turn) => ({ ...turn, content: '' })),
+          onPlan: (items) => updateTurn((turn) => ({ ...turn, plan: items })),
           onStage: (item: AgentStageEvent) =>
             updateTurn((turn) => {
               const stage = inferTraceStage({ stage: item.stage, kind: item.kind, name: item.name, ok: item.ok })
               return {
                 ...turn,
                 streamingThinking: stage === 'thinking' ? '' : turn.streamingThinking,
+                plan: stage === 'planning' && item.planItems?.length ? item.planItems : turn.plan,
                 trace: [
                   ...turn.trace,
                   {
@@ -3144,7 +3341,17 @@ export function CopilotPanel({
     <section className={cn('agent', !current && 'is-home')} hidden={!visible} aria-label="招聘与办公多智能体">
       {current ? (
         <>
-          <div className="thread-scroll">
+          <div
+            ref={threadScrollRef}
+            className="thread-scroll"
+            tabIndex={-1}
+            onWheel={handleThreadWheel}
+            onScroll={handleThreadScroll}
+            onPointerDown={handleThreadPointerDown}
+            onKeyDown={handleThreadKeyDown}
+            onTouchStart={handleThreadTouchStart}
+            onTouchMove={handleThreadTouchMove}
+          >
             <div className="thread">
               {loadingThreadId === current.id && current.turns.length === 0 ? (
                 <p className="thinking" role="status" aria-live="polite">
@@ -3184,183 +3391,143 @@ export function CopilotPanel({
                       {/* 图1顶部：开场任务摘要（明确说明要做什么、输出什么） */}
                       {turn.brief && <p className="turn-brief">{turn.brief}</p>}
 
+                      {/* 任务规划进度卡片（极简浅灰圆角清单，置于思考链路折叠区上方保持常驻清晰可见） */}
+                      {turn.plan.length > 0 && (
+                        <TaskPlanChecklist
+                          items={turn.plan}
+                          settled={
+                            isTurnDone &&
+                            !turn.error &&
+                            !turn.approvals.some((a) => !a.resolved && !a.expiredHint)
+                          }
+                        />
+                      )}
+
                       {/* 方案 A：事件驱动 7 阶段思考链路（英文阶段微标 + 中文动作摘要，严格按需展示） */}
                       {(() => {
                         const organizedTrace = organizeTraceTimeline(turn.trace)
                         const hasLiveThinking = Boolean(!isTurnDone && turn.streamingThinking?.trim())
-                        const hasPlanningInTrace = turn.trace.some((tr) => tr.stage === 'planning')
                         const visibleSteps = organizedTrace.length + (hasLiveThinking ? 1 : 0)
                         if (visibleSteps === 0 && !durText && !turn.thinking) return null
                         return (
-                          <>
-                            <details
-                              className="trace-disclosure"
-                              open={!isTurnDone || undefined}
-                            >
-                              <summary className="trace-summary">
-                                {!isTurnDone && <span className="thinking-dot animate-pulse" aria-hidden />}
-                                <span>
-                                  {durText
-                                    ? `用时 ${durText}`
-                                    : !isTurnDone
-                                      ? '正在思考与调度'
-                                      : '思考与执行链路'}
-                                  {visibleSteps > 0 ? ` · ${visibleSteps} 步` : turn.thinking ? ' · 深度思考' : ''}
-                                </span>
-                                <ChevronRight size={13} className="trace-chevron" aria-hidden />
-                              </summary>
+                          <details
+                            className="trace-disclosure"
+                            open={!isTurnDone || undefined}
+                          >
+                            <summary className="trace-summary">
+                              {!isTurnDone && <span className="thinking-dot animate-pulse" aria-hidden />}
+                              <span>
+                                {durText
+                                  ? `用时 ${durText}`
+                                  : !isTurnDone
+                                    ? '正在思考与调度'
+                                    : '思考与执行链路'}
+                                {visibleSteps > 0 ? ` · ${visibleSteps} 步` : turn.thinking ? ' · 深度思考' : ''}
+                              </span>
+                              <ChevronRight size={13} className="trace-chevron" aria-hidden />
+                            </summary>
 
-                              <div className="trace-panel">
-                                {organizedTrace.length > 0 && (
-                                  <ul className="trace-list trace-timeline" aria-label="思考与执行阶段时间线">
-                                    {organizedTrace.map(({ entry: tr, nested }, ti) => {
-                                      const meta = TRACE_STAGE_META[tr.stage] ?? TRACE_STAGE_META.tool_call
-                                      const latText = formatStepLatency(tr.latencyMs)
-                                      const isFail = tr.ok === false
-                                      const toolSubLabel =
-                                        tr.stage === 'tool_call'
-                                          ? formatAgentTraceBadge('tool', tr.agent, tr.name)
-                                          : null
-                                      return (
-                                        <li
-                                          key={`${tr.stage}-${tr.spanId ?? ''}-${ti}`}
-                                          data-stage={tr.stage}
-                                          className={cn(
-                                            'trace-item',
-                                            nested && 'is-nested',
-                                            isFail && 'is-fail',
-                                            tr.live && 'is-live'
-                                          )}
-                                        >
-                                          <div className="trace-item-main">
-                                            <span className="trace-step-icon" aria-hidden>
-                                              {tr.live ? (
-                                                <span className="thinking-dot animate-pulse" />
-                                              ) : isFail ? (
-                                                <AlertCircle size={13} className="text-[#71717a]" />
-                                              ) : tr.stage === 'thinking' ? (
-                                                <Brain size={13} className="text-[#71717a]" />
-                                              ) : tr.stage === 'planning' ? (
-                                                <CheckCircle2 size={13} className="text-[#71717a]" />
-                                              ) : tr.stage === 'orchestration' ? (
-                                                <Zap size={13} className="text-[#71717a]" />
-                                              ) : tr.stage === 'sub_agent' ? (
-                                                <Bot size={13} className="text-[#52525b]" />
-                                              ) : tr.stage === 'reflection' ? (
-                                                <RotateCcw size={13} className="text-[#71717a]" />
-                                              ) : tr.stage === 'synthesis' ? (
-                                                <CheckCircle2 size={13} className="text-[#71717a]" />
-                                              ) : (
-                                                <Terminal size={13} className="text-[#71717a]" />
-                                              )}
-                                            </span>
-                                            <span
-                                              className={cn(
-                                                'trace-stage-pill',
-                                                meta.tone,
-                                                isFail && 'is-fail'
-                                              )}
-                                            >
-                                              {meta.badge}
-                                            </span>
-                                            {toolSubLabel && (
-                                              <span className="trace-sub-label">{toolSubLabel}</span>
-                                            )}
-                                            <span className="trace-item-summary">
-                                              {isFail && tr.stage === 'tool_call'
-                                                ? `执行失败：${formatDisplayText(tr.summary)}`
-                                                : formatDisplayText(tr.summary).replace(/\s*[（(]degraded[)）]/gi, '（规则兜底）')}
-                                            </span>
-                                            {latText && <span className="trace-latency">{latText}</span>}
-                                          </div>
-
-                                          {tr.stage === 'planning' && tr.planItems && tr.planItems.length > 0 && (
-                                            <ul className="trace-plan-list">
-                                              {tr.planItems.map((p) => (
-                                                <li key={p.id} className="trace-plan-row">
-                                                  <span
-                                                    className={cn(
-                                                      'trace-plan-dot',
-                                                      p.status === 'done' && 'is-done',
-                                                      p.status === 'in_progress' && 'is-active'
-                                                    )}
-                                                    aria-hidden
-                                                  >
-                                                    {p.status === 'done' ? <Check size={9} /> : '·'}
-                                                  </span>
-                                                  <span>{formatDisplayText(p.title)}</span>
-                                                </li>
-                                              ))}
-                                            </ul>
-                                          )}
-
-                                          {tr.stage === 'thinking' && tr.detail && (
-                                            <details className="trace-args-disclosure">
-                                              <summary className="trace-args-summary">展开推理细节</summary>
-                                              <div className="trace-thinking-body trace-detail-box">
-                                                {formatDisplayText(tr.detail)}
-                                              </div>
-                                            </details>
-                                          )}
-
-                                          {tr.stage !== 'thinking' && tr.detail && (
-                                            <div className="trace-note-line">{formatDisplayText(tr.detail)}</div>
-                                          )}
-
-                                          {tr.argsPreview && tr.argsPreview !== '{}' && (
-                                            <details className="trace-args-disclosure">
-                                              <summary className="trace-args-summary">查看调用参数</summary>
-                                              <pre className="trace-args-pre">{tr.argsPreview}</pre>
-                                            </details>
-                                          )}
-                                        </li>
-                                      )
-                                    })}
-                                  </ul>
-                                )}
-
-                                {hasLiveThinking && (
-                                  <div className="trace-thinking-box">
-                                    <div className="trace-thinking-head">
-                                      <Brain size={12.5} className="text-[#71717a]" aria-hidden />
-                                      <span className="trace-stage-pill is-thinking">Thinking</span>
-                                      <span>模型实时推理中…</span>
-                                    </div>
-                                    <div className="trace-thinking-body">{turn.streamingThinking}</div>
-                                  </div>
-                                )}
-                              </div>
-                            </details>
-
-                            {turn.plan.length > 0 && !hasPlanningInTrace && (
-                              <div className="my-2.5 rounded-xl border border-[#ebebee] bg-[#fafafa] px-3.5 py-2.5 text-[12.5px]">
-                                <div className="mb-1.5 flex items-center gap-2 font-semibold text-[#52525b]">
-                                  <span className="trace-stage-pill is-planning">Planning</span>
-                                  <span>执行计划</span>
-                                </div>
-                                <ul className="space-y-1">
-                                  {turn.plan.map((p) => (
-                                    <li key={p.id} className="flex items-center gap-2 text-[#52525b]">
-                                      <span
+                            <div className="trace-panel">
+                              {organizedTrace.length > 0 && (
+                                <ul className="trace-list trace-timeline" aria-label="思考与执行阶段时间线">
+                                  {organizedTrace.map(({ entry: tr, nested }, ti) => {
+                                    const meta = TRACE_STAGE_META[tr.stage] ?? TRACE_STAGE_META.tool_call
+                                    const latText = formatStepLatency(tr.latencyMs)
+                                    const isFail = tr.ok === false
+                                    const toolSubLabel =
+                                      tr.stage === 'tool_call'
+                                        ? formatAgentTraceBadge('tool', tr.agent, tr.name)
+                                        : null
+                                    return (
+                                      <li
+                                        key={`${tr.stage}-${tr.spanId ?? ''}-${ti}`}
+                                        data-stage={tr.stage}
                                         className={cn(
-                                          'inline-flex h-4 w-4 items-center justify-center rounded-full border text-[10px]',
-                                          p.status === 'done'
-                                            ? 'border-[#71717a] bg-[#71717a] text-white'
-                                            : p.status === 'in_progress'
-                                              ? 'border-[#52525b] text-[#52525b]'
-                                              : 'border-[#d4d4d8] text-[#71717a]'
+                                          'trace-item',
+                                          nested && 'is-nested',
+                                          isFail && 'is-fail',
+                                          tr.live && 'is-live'
                                         )}
-                                        aria-hidden
                                       >
-                                        {p.status === 'done' ? <Check size={10} /> : '·'}
-                                      </span>
-                                      <span>{p.title}</span>
-                                    </li>
-                                  ))}
+                                        <div className="trace-item-main">
+                                          <span className="trace-step-icon" aria-hidden>
+                                            {tr.live ? (
+                                              <span className="thinking-dot animate-pulse" />
+                                            ) : isFail ? (
+                                              <AlertCircle size={13} className="text-[#71717a]" />
+                                            ) : tr.stage === 'thinking' ? (
+                                              <Brain size={13} className="text-[#71717a]" />
+                                            ) : tr.stage === 'planning' ? (
+                                              <CheckCircle2 size={13} className="text-[#71717a]" />
+                                            ) : tr.stage === 'orchestration' ? (
+                                              <Zap size={13} className="text-[#71717a]" />
+                                            ) : tr.stage === 'sub_agent' ? (
+                                              <Bot size={13} className="text-[#52525b]" />
+                                            ) : tr.stage === 'reflection' ? (
+                                              <RotateCcw size={13} className="text-[#71717a]" />
+                                            ) : tr.stage === 'synthesis' ? (
+                                              <CheckCircle2 size={13} className="text-[#71717a]" />
+                                            ) : (
+                                              <Terminal size={13} className="text-[#71717a]" />
+                                            )}
+                                          </span>
+                                          <span
+                                            className={cn(
+                                              'trace-stage-pill',
+                                              meta.tone,
+                                              isFail && 'is-fail'
+                                            )}
+                                          >
+                                            {meta.badge}
+                                          </span>
+                                          {toolSubLabel && (
+                                            <span className="trace-sub-label">{toolSubLabel}</span>
+                                          )}
+                                          <span className="trace-item-summary">
+                                            {isFail && tr.stage === 'tool_call'
+                                              ? `执行失败：${formatDisplayText(tr.summary)}`
+                                              : formatDisplayText(tr.summary).replace(/\s*[（(]degraded[)）]/gi, '（规则兜底）')}
+                                          </span>
+                                          {latText && <span className="trace-latency">{latText}</span>}
+                                        </div>
+
+                                        {tr.stage === 'thinking' && tr.detail && (
+                                          <details className="trace-args-disclosure">
+                                            <summary className="trace-args-summary">展开推理细节</summary>
+                                            <div className="trace-thinking-body trace-detail-box">
+                                              {formatDisplayText(tr.detail)}
+                                            </div>
+                                          </details>
+                                        )}
+
+                                        {tr.stage !== 'thinking' && tr.detail && (
+                                          <div className="trace-note-line">{formatDisplayText(tr.detail)}</div>
+                                        )}
+
+                                        {tr.argsPreview && tr.argsPreview !== '{}' && (
+                                          <details className="trace-args-disclosure">
+                                            <summary className="trace-args-summary">查看调用参数</summary>
+                                            <pre className="trace-args-pre">{tr.argsPreview}</pre>
+                                          </details>
+                                        )}
+                                      </li>
+                                    )
+                                  })}
                                 </ul>
-                              </div>
-                            )}
-                          </>
+                              )}
+
+                              {hasLiveThinking && (
+                                <div className="trace-thinking-box">
+                                  <div className="trace-thinking-head">
+                                    <Brain size={12.5} className="text-[#71717a]" aria-hidden />
+                                    <span className="trace-stage-pill is-thinking">Thinking</span>
+                                    <span>模型实时推理中…</span>
+                                  </div>
+                                  <div className="trace-thinking-body">{turn.streamingThinking}</div>
+                                </div>
+                              )}
+                            </div>
+                          </details>
                         )
                       })()}
 
@@ -3483,11 +3650,29 @@ export function CopilotPanel({
                   </article>
                 )
               })}
-              <div ref={end} />
+              <div ref={end} className="thread-end-sentinel" aria-hidden="true" />
             </div>
           </div>
 
-          <div className="chat-compose">{renderComposer(false)}</div>
+          <div className="chat-compose">
+            {showScrollToBottom && (
+              <button
+                ref={scrollToBottomBtnRef}
+                type="button"
+                className="scroll-to-bottom-btn"
+                aria-label="回到底部"
+                title="回到底部"
+                onClick={() => {
+                  shouldAutoFollowRef.current = true
+                  setShowScrollToBottom(false)
+                  scrollThreadToBottom('smooth')
+                }}
+              >
+                <ArrowDown size={15} strokeWidth={1.9} aria-hidden="true" />
+              </button>
+            )}
+            {renderComposer(false)}
+          </div>
         </>
       ) : (
         <div className="agent-home-wrap">

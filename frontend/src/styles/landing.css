@@ -160,6 +160,28 @@
   background: #ff5c35;
 }
 
+.hj-official .off-brand-mark.is-xs {
+  inline-size: 20px;
+  block-size: 20px;
+  border-radius: 5px;
+}
+
+.hj-official .off-brand-mark.is-xs::before,
+.hj-official .off-brand-mark.is-xs::after {
+  inline-size: 3.5px;
+  block-size: 9px;
+}
+
+.hj-official .off-brand-mark.is-xs::before {
+  inset-inline-start: 5px;
+  inset-block-end: 4px;
+}
+
+.hj-official .off-brand-mark.is-xs::after {
+  inset-inline-end: 5px;
+  inset-block-start: 4px;
+}
+
 .hj-official .off-nav {
   display: flex;
   align-items: center;
@@ -526,26 +548,179 @@
   color: var(--off-cream-muted);
 }
 
-/* ==================== Hero 区块（首屏精准占满 100dvh，无底部浅色露边） ==================== */
-.hj-official .off-first-screen {
+/* ==================== Hero 滚动剧场（Attio 式双层 Sticky 滚道 × HireJudge Swiss Editorial） ==================== */
+@keyframes offHeroPillSweep {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes offHeroDotPulse {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.45;
+    transform: scale(0.82);
+  }
+}
+
+.hj-official .off-hero-runway {
+  position: relative;
+  padding-block: 0;
+  background: var(--off-dark);
+  color: var(--off-dark-ink);
+}
+
+.hj-official .off-hero-runway.is-scroll-stage {
+  /* 桌面端约 1.55 屏紧致滚动跑道（~760px 有效行程），不冗长、不劫持滚轮 */
+  min-block-size: calc(100svh - 64px + 760px);
+}
+
+.hj-official .off-hero-runway.is-static-stage {
+  padding-block: clamp(44px, 6vw, 76px) clamp(52px, 7vw, 84px);
+}
+
+.hj-official .off-hero-sticky-frame {
+  position: relative;
+}
+
+.hj-official .off-hero-runway.is-scroll-stage .off-hero-sticky-frame {
+  position: sticky;
+  inset-block-start: 64px;
+  block-size: calc(100svh - 64px);
+  overflow: clip;
   display: flex;
   flex-direction: column;
-  min-block-size: calc(100dvh - 64px);
-  background: var(--off-dark);
+  align-items: center;
 }
 
-.hj-official .off-hero {
-  flex: 1;
+/* 建筑感细竖纹 + 底部克制暖橙气氛层（保留品牌辨识度，拒绝蓝紫泛光） */
+.hj-official .off-hero-atmosphere {
+  pointer-events: none;
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  background-image:
+    radial-gradient(ellipse 72% 46% at 50% 96%, rgba(255, 92, 53, 0.14) 0%, rgba(181, 62, 29, 0.05) 45%, transparent 76%),
+    repeating-linear-gradient(
+      90deg,
+      rgba(232, 227, 219, 0.032) 0 1px,
+      transparent 1px 44px
+    );
+  mask-image: linear-gradient(180deg, rgba(0, 0, 0, 0.12) 0%, rgba(0, 0, 0, 0.85) 58%, #000 100%);
+}
+
+.hj-official[data-official-theme='light'] .off-hero-atmosphere {
+  background-image:
+    radial-gradient(ellipse 72% 46% at 50% 96%, rgba(181, 62, 29, 0.1) 0%, rgba(255, 92, 53, 0.035) 46%, transparent 76%),
+    repeating-linear-gradient(
+      90deg,
+      rgba(18, 17, 16, 0.042) 0 1px,
+      transparent 1px 44px
+    );
+}
+
+/* 上层：居中标题与双 CTA（位于主窗图层之下，滚动时主窗干净覆过虚化标题，杜绝按钮压在主窗上） */
+.hj-official .off-hero-copy-layer {
+  position: relative;
+  z-index: 10;
+  inline-size: 100%;
+  will-change: transform, opacity, filter;
+}
+
+.hj-official .off-hero-runway.is-scroll-stage .off-hero-copy-layer {
+  position: absolute;
+  inset-inline: 0;
+  inset-block-start: clamp(24px, 4.4svh, 58px);
+}
+
+.hj-official .off-hero-runway.is-static-stage .off-hero-copy-layer {
+  margin-block-end: clamp(32px, 4.5vw, 48px);
+}
+
+.hj-official .off-hero-copy-inner {
   display: flex;
+  flex-direction: column;
   align-items: center;
-  padding-block: clamp(48px, 6dvh, 92px);
+  text-align: center;
+  max-inline-size: 860px;
 }
 
-.hj-official .off-hero-grid {
-  display: grid;
-  grid-template-columns: minmax(0, 1.2fr) minmax(320px, 0.88fr);
+/* 顶部克制流光胶囊标签 */
+.hj-official .off-hero-pill-wrap {
+  position: relative;
+  display: inline-flex;
+  padding: 1px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: var(--off-dark-line);
+  margin-block-end: clamp(14px, 2svh, 22px);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .hj-official .off-hero-pill-wrap::before {
+    content: '';
+    position: absolute;
+    inset: -140%;
+    background: conic-gradient(
+      from 0deg,
+      transparent 0deg,
+      transparent 285deg,
+      rgba(255, 92, 53, 0.85) 330deg,
+      rgba(232, 227, 219, 0.45) 352deg,
+      transparent 360deg
+    );
+    animation: offHeroPillSweep 7.5s linear infinite;
+  }
+}
+
+.hj-official .off-hero-pill {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
   align-items: center;
-  gap: clamp(32px, 5vw, 68px);
+  gap: 8px;
+  padding: 5px 14px;
+  border-radius: 999px;
+  background: var(--off-dark-elev);
+  color: var(--off-dark-muted);
+  font-family: var(--off-font-mono);
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.hj-official .off-hero-pill-dot {
+  inline-size: 6px;
+  block-size: 6px;
+  border-radius: 999px;
+  background: var(--off-accent);
+  flex: none;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .hj-official .off-hero-pill-dot {
+    animation: offHeroDotPulse 2.4s ease-in-out infinite;
+  }
+}
+
+.hj-official .off-hero-title {
+  font-size: clamp(2.15rem, 1.35rem + 2.85vw, 4.15rem);
+  line-height: 1.08;
+}
+
+.hj-official .off-hero-lead {
+  margin-block-start: clamp(12px, 1.8svh, 18px);
+  margin-inline: auto;
+  max-inline-size: 56ch;
+  font-size: clamp(14.5px, 1.15vw, 16.5px);
 }
 
 .hj-official .off-cta-row {
@@ -554,6 +729,11 @@
   align-items: center;
   gap: 12px;
   margin-block-start: 30px;
+}
+
+.hj-official .off-hero-cta-center {
+  justify-content: center;
+  margin-block-start: clamp(18px, 2.5svh, 26px);
 }
 
 .hj-official .off-check-row {
@@ -570,6 +750,12 @@
   color: var(--off-dark-muted);
 }
 
+.hj-official .off-hero-checks-center {
+  justify-content: center;
+  margin-block-start: clamp(14px, 1.8svh, 20px);
+  gap: 10px 20px;
+}
+
 .hj-official .off-check-row li {
   display: inline-flex;
   align-items: center;
@@ -579,6 +765,922 @@
 .hj-official .off-check-mark {
   color: var(--off-accent);
   font-weight: 700;
+}
+
+/* 下层：1 主工作台 + 3 协作副窗全景舞台 */
+.hj-official .off-hero-stage-shell {
+  position: relative;
+  z-index: 15;
+  inline-size: 100%;
+  display: grid;
+  place-items: center;
+}
+
+.hj-official .off-hero-runway.is-scroll-stage .off-hero-stage-shell {
+  position: absolute;
+  inset: 0;
+  padding-inline: 20px;
+  pointer-events: none;
+}
+
+.hj-official .off-hero-stage-canvas {
+  position: relative;
+  inline-size: min(100%, 1340px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+}
+
+/* 中央主工作台窗口（骨白纸面高对比，保留品牌材质感） */
+.hj-official .off-hero-main-window {
+  position: relative;
+  z-index: 15;
+  pointer-events: auto;
+  inline-size: clamp(560px, 56vw, 820px);
+  background: var(--off-paper);
+  color: #121110;
+  border: 1px solid rgba(18, 17, 16, 0.16);
+  border-radius: 10px;
+  overflow: hidden;
+  will-change: transform;
+  box-shadow:
+    0 0 0 1px rgba(232, 227, 219, 0.08),
+    0 2px 6px rgba(0, 0, 0, 0.14),
+    0 14px 36px -8px rgba(0, 0, 0, 0.36),
+    0 28px 64px -16px rgba(0, 0, 0, 0.44);
+}
+
+.hj-official[data-official-theme='light'] .off-hero-main-window {
+  box-shadow:
+    0 0 0 1px rgba(18, 17, 16, 0.06),
+    0 2px 6px rgba(18, 17, 16, 0.04),
+    0 12px 28px -6px rgba(18, 17, 16, 0.1),
+    0 24px 52px -12px rgba(18, 17, 16, 0.14);
+}
+
+.hj-official .off-win-chrome {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  background: var(--off-paper-inset);
+  border-block-end: 1px solid rgba(18, 17, 16, 0.12);
+}
+
+.hj-official .off-win-chrome-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-inline-size: 0;
+}
+
+.hj-official .off-win-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+}
+
+.hj-official .off-win-dots i {
+  display: block;
+  inline-size: 8px;
+  block-size: 8px;
+  border-radius: 999px;
+  background: rgba(18, 17, 16, 0.22);
+}
+
+.hj-official .off-win-dots i:first-child {
+  background: var(--off-accent);
+}
+
+.hj-official .off-win-crumb {
+  font-family: var(--off-font-mono);
+  font-size: 10.5px;
+  letter-spacing: 0.05em;
+  color: #514c46;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.hj-official .off-win-chrome-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.hj-official .off-win-blind-btn,
+.hj-official .off-win-pause-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 9px;
+  border: 1px solid rgba(18, 17, 16, 0.18);
+  border-radius: 3px;
+  background: var(--off-paper);
+  color: #121110;
+  font-family: var(--off-font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease;
+}
+
+.hj-official .off-win-blind-btn:hover,
+.hj-official .off-win-pause-btn:hover {
+  border-color: #121110;
+}
+
+.hj-official .off-win-blind-btn.is-on {
+  background: #121110;
+  border-color: #121110;
+  color: #e8e3db;
+}
+
+.hj-official .off-win-body {
+  display: grid;
+  grid-template-columns: 168px minmax(0, 1fr);
+  min-block-size: 400px;
+}
+
+.hj-official .off-win-sidebar {
+  display: flex;
+  flex-direction: column;
+  padding: 14px 12px;
+  background: #e6e0d7;
+  border-inline-end: 1px solid rgba(18, 17, 16, 0.11);
+}
+
+.hj-official .off-win-side-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-family: var(--off-font-display);
+  font-size: 13.5px;
+  font-weight: 700;
+  color: #121110;
+  margin-block-end: 14px;
+}
+
+.hj-official .off-win-side-nav {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 3px;
+  flex: 1;
+}
+
+.hj-official .off-win-side-nav li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 4px;
+  font-size: 12px;
+  font-weight: 500;
+  color: #5a554e;
+}
+
+.hj-official .off-win-side-nav li.is-active {
+  background: var(--off-paper);
+  color: #121110;
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(18, 17, 16, 0.08);
+}
+
+.hj-official .off-win-side-nav li.is-active svg {
+  color: var(--off-rust);
+}
+
+.hj-official .off-win-side-job {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  padding: 9px 8px;
+  border-radius: 4px;
+  border: 1px solid rgba(18, 17, 16, 0.12);
+  background: rgba(255, 255, 255, 0.42);
+  color: #3b3732;
+}
+
+.hj-official .off-win-side-job strong {
+  display: block;
+  font-size: 11px;
+  line-height: 1.3;
+  color: #121110;
+}
+
+.hj-official .off-win-side-job span {
+  display: block;
+  margin-block-start: 2px;
+  font-family: var(--off-font-mono);
+  font-size: 9.5px;
+  color: #6b655c;
+}
+
+.hj-official .off-win-main {
+  display: flex;
+  flex-direction: column;
+  padding: 16px 18px 14px;
+  min-inline-size: 0;
+}
+
+.hj-official .off-win-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 10px 14px;
+  padding-block-end: 12px;
+  border-block-end: 1px solid rgba(18, 17, 16, 0.11);
+}
+
+.hj-official .off-win-job-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--off-font-mono);
+  font-size: 9.5px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: #6b655c;
+}
+
+.hj-official .off-win-job-title {
+  margin: 3px 0 0;
+  font-family: var(--off-font-display);
+  font-size: 16px;
+  font-weight: 700;
+  color: #121110;
+}
+
+.hj-official .off-win-weights {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.hj-official .off-win-weight-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border: 1px solid rgba(18, 17, 16, 0.13);
+  background: rgba(255, 255, 255, 0.45);
+  font-family: var(--off-font-mono);
+  font-size: 10px;
+  color: #5a554e;
+}
+
+.hj-official .off-win-weight-pill strong {
+  color: #121110;
+  font-weight: 700;
+}
+
+.hj-official .off-win-table-head {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1.1fr) 88px 54px;
+  gap: 10px;
+  padding: 9px 8px 7px;
+  border-block-end: 1px solid rgba(18, 17, 16, 0.1);
+  font-family: var(--off-font-mono);
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: #6b655c;
+}
+
+.hj-official .off-win-rows {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+}
+
+.hj-official .off-win-row {
+  display: block;
+  inline-size: 100%;
+  padding: 10px 8px;
+  border: 0;
+  border-block-end: 1px solid rgba(18, 17, 16, 0.1);
+  background: transparent;
+  text-align: start;
+  cursor: pointer;
+  transition: background-color 140ms ease;
+}
+
+.hj-official .off-win-row:last-child {
+  border-block-end: 0;
+}
+
+.hj-official .off-win-row:hover {
+  background: rgba(18, 17, 16, 0.035);
+}
+
+.hj-official .off-win-row.is-selected {
+  background: rgba(181, 62, 29, 0.055);
+}
+
+.hj-official .off-win-row-top {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1.1fr) 88px 54px;
+  align-items: center;
+  gap: 10px;
+}
+
+.hj-official .off-win-cand-col {
+  min-inline-size: 0;
+}
+
+.hj-official .off-win-cand-name {
+  display: block;
+  font-family: var(--off-font-display);
+  font-size: 13.5px;
+  font-weight: 700;
+  color: #121110;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.hj-official .off-win-cand-status {
+  display: block;
+  margin-block-start: 2px;
+  font-family: var(--off-font-mono);
+  font-size: 9.5px;
+  letter-spacing: 0.04em;
+  color: #6b655c;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.hj-official .off-win-tags-col {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.hj-official .off-win-verify-col {
+  display: flex;
+  align-items: center;
+}
+
+.hj-official .off-win-ai-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 3px;
+  border: 1px solid rgba(75, 106, 55, 0.3);
+  background: rgba(75, 106, 55, 0.08);
+  color: #365224;
+  font-family: var(--off-font-mono);
+  font-size: 9.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  transition: background-color 220ms ease, border-color 220ms ease, color 220ms ease;
+}
+
+.hj-official .off-win-ai-pill.is-thinking {
+  border-color: rgba(181, 62, 29, 0.45);
+  background: rgba(255, 92, 53, 0.14);
+  color: var(--off-rust);
+}
+
+.hj-official .off-win-score-col {
+  text-align: end;
+}
+
+.hj-official .off-win-row-detail {
+  margin-block-start: 9px;
+  padding-block-start: 8px;
+  border-block-start: 1px dashed rgba(18, 17, 16, 0.14);
+}
+
+.hj-official .off-win-dim-strip {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.hj-official .off-win-dim-chip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 7px;
+  background: rgba(255, 255, 255, 0.52);
+  border: 1px solid rgba(18, 17, 16, 0.1);
+  font-family: var(--off-font-mono);
+  font-size: 10px;
+  color: #5a554e;
+}
+
+.hj-official .off-win-dim-chip strong {
+  color: #121110;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.hj-official .off-win-footer-note {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-block-start: 10px;
+  padding-block-start: 9px;
+  border-block-start: 1px solid rgba(18, 17, 16, 0.1);
+  font-family: var(--off-font-mono);
+  font-size: 10px;
+  color: #6b655c;
+}
+
+.hj-official .off-win-footer-note.is-verdict {
+  justify-content: flex-start;
+  font-family: var(--off-font-body);
+  font-size: 12px;
+  font-weight: 600;
+  color: #121110;
+}
+
+.hj-official .off-win-footer-note.is-verdict span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* ---------- 3 张协作副窗：桌面端扇形悬浮排布 ---------- */
+.hj-official .off-hero-sat {
+  border-radius: 9px;
+  will-change: transform, opacity;
+}
+
+.hj-official .off-hero-runway.is-scroll-stage .off-hero-sat {
+  position: absolute;
+}
+
+/* 副窗 1：左上角 隐私脱敏闸门（浅骨白，位于主窗背后层级，展开时从背后丝滑滑出） */
+.hj-official .off-hero-sat-privacy {
+  z-index: 12;
+  inline-size: clamp(212px, 19.5vw, 266px);
+  padding: 13px 14px;
+  background: #f5f2ec;
+  color: #121110;
+  border: 1px solid rgba(18, 17, 16, 0.16);
+  box-shadow:
+    0 8px 24px -6px rgba(0, 0, 0, 0.28),
+    0 2px 6px rgba(0, 0, 0, 0.12);
+  transition: border-color 180ms ease, box-shadow 180ms ease;
+}
+
+.hj-official .off-hero-runway.is-scroll-stage .off-hero-sat-privacy {
+  inset-inline-start: 0;
+  inset-block-start: -24px;
+}
+
+.hj-official .off-hero-sat-privacy.is-blind-active {
+  border-color: var(--off-accent);
+  box-shadow:
+    0 0 0 1px rgba(255, 92, 53, 0.35),
+    0 12px 28px -6px rgba(0, 0, 0, 0.34);
+}
+
+/* 副窗 2：左下角前景 招聘智能体 Copilot（深曜石黑高对比，视觉压舱石） */
+.hj-official .off-hero-sat-copilot {
+  z-index: 22;
+  inline-size: clamp(238px, 21.5vw, 298px);
+  padding: 14px 15px;
+  background: #161514;
+  color: #e8e3db;
+  border: 1px solid rgba(232, 227, 219, 0.2);
+  box-shadow:
+    0 0 0 1px rgba(0, 0, 0, 0.55),
+    0 18px 40px -8px rgba(0, 0, 0, 0.56),
+    0 4px 12px rgba(0, 0, 0, 0.35);
+}
+
+.hj-official .off-hero-runway.is-scroll-stage .off-hero-sat-copilot {
+  inset-inline-start: 10px;
+  inset-block-end: -34px;
+}
+
+/* 副窗 3：右侧 简历原文依据核验抽屉（浅骨白，位于主窗背后层级，展开时从背后滑出且零遮挡） */
+.hj-official .off-hero-sat-evidence {
+  z-index: 12;
+  inline-size: clamp(214px, 19.8vw, 272px);
+  padding: 14px 15px;
+  background: #f5f2ec;
+  color: #121110;
+  border: 1px solid rgba(18, 17, 16, 0.16);
+  box-shadow:
+    0 8px 24px -6px rgba(0, 0, 0, 0.28),
+    0 2px 6px rgba(0, 0, 0, 0.12);
+}
+
+.hj-official .off-hero-runway.is-scroll-stage .off-hero-sat-evidence {
+  inset-inline-end: 0;
+  inset-block-start: 50%;
+  margin-block-start: -168px;
+}
+
+.hj-official[data-official-theme='light'] .off-hero-sat-privacy,
+.hj-official[data-official-theme='light'] .off-hero-sat-evidence {
+  box-shadow:
+    0 8px 22px -6px rgba(18, 17, 16, 0.12),
+    0 2px 6px rgba(18, 17, 16, 0.05);
+}
+
+.hj-official[data-official-theme='light'] .off-hero-sat-copilot {
+  box-shadow:
+    0 16px 36px -8px rgba(18, 17, 16, 0.28),
+    0 4px 10px rgba(18, 17, 16, 0.14);
+}
+
+/* 副窗内部排版细节 */
+.hj-official .off-sat-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.hj-official .off-sat-title-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-family: var(--off-font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: #3b3732;
+  white-space: nowrap;
+}
+
+.hj-official .off-sat-icon-olive {
+  color: var(--off-olive);
+  flex: none;
+}
+
+.hj-official .off-sat-icon-rust {
+  color: var(--off-rust);
+  flex: none;
+}
+
+.hj-official .off-sat-pill-btn {
+  padding: 2px 7px;
+  border: 1px solid rgba(75, 106, 55, 0.36);
+  border-radius: 3px;
+  background: rgba(75, 106, 55, 0.09);
+  color: #365224;
+  font-family: var(--off-font-mono);
+  font-size: 9.5px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+
+.hj-official .off-sat-pill-btn[aria-pressed='true'] {
+  background: var(--off-accent);
+  border-color: var(--off-accent);
+  color: #121110;
+}
+
+.hj-official .off-sat-sub {
+  margin: 7px 0 9px;
+  font-family: var(--off-font-display);
+  font-size: 13px;
+  font-weight: 700;
+  color: #121110;
+}
+
+.hj-official .off-sat-redact-list {
+  display: grid;
+  gap: 6px;
+}
+
+.hj-official .off-sat-redact-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 7px;
+  background: var(--off-paper-inset);
+  border: 1px solid rgba(18, 17, 16, 0.09);
+  font-family: var(--off-font-mono);
+  font-size: 9.5px;
+  overflow: hidden;
+}
+
+.hj-official .off-sat-field {
+  color: #6b655c;
+  flex: none;
+}
+
+.hj-official .off-sat-raw {
+  color: #7c756c;
+  text-decoration: line-through;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.hj-official .off-sat-arrow {
+  color: var(--off-rust);
+  flex: none;
+}
+
+.hj-official .off-sat-token {
+  color: #121110;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.hj-official .off-sat-foot {
+  margin-block-start: 9px;
+  padding-block-start: 8px;
+  border-block-start: 1px solid rgba(18, 17, 16, 0.1);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 10.5px;
+  color: #6b655c;
+}
+
+.hj-official .off-sat-foot strong {
+  color: var(--off-olive);
+  font-weight: 600;
+}
+
+/* Copilot 深色终端副窗细节 */
+.hj-official .off-sat-dark-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-block-end: 10px;
+}
+
+.hj-official .off-sat-dark-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--off-font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  color: #e8e3db;
+}
+
+.hj-official .off-sat-mode-badge {
+  padding: 2px 7px;
+  border-radius: 3px;
+  border: 1px solid rgba(255, 92, 53, 0.45);
+  background: rgba(255, 92, 53, 0.14);
+  color: #ff8466;
+  font-family: var(--off-font-mono);
+  font-size: 9.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  flex: none;
+}
+
+.hj-official .off-sat-prompt-box {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  padding: 8px 10px;
+  border-radius: 5px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(232, 227, 219, 0.12);
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: #f4f1eb;
+}
+
+.hj-official .off-sat-step-list {
+  list-style: none;
+  margin: 10px 0 0;
+  padding: 0;
+  display: grid;
+  gap: 6px;
+}
+
+.hj-official .off-sat-step-list li {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  font-family: var(--off-font-mono);
+  font-size: 10.5px;
+  line-height: 1.45;
+  color: #a9a296;
+  transition: color 200ms ease;
+}
+
+.hj-official .off-sat-step-list li.is-live {
+  color: #f4f1eb;
+}
+
+.hj-official .off-sat-step-mark {
+  display: inline-grid;
+  place-items: center;
+  inline-size: 14px;
+  block-size: 14px;
+  margin-block-start: 1px;
+  color: #7ea362;
+  flex: none;
+  font-size: 9px;
+}
+
+.hj-official .off-sat-step-list li.is-live .off-sat-step-mark {
+  color: var(--off-accent);
+}
+
+.hj-official .off-sat-dark-foot {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-block-start: 11px;
+  padding-block-start: 9px;
+  border-block-start: 1px solid rgba(232, 227, 219, 0.12);
+  font-family: var(--off-font-mono);
+  font-size: 9.5px;
+  color: #b0a99e;
+}
+
+.hj-official .off-sat-live-dot {
+  inline-size: 6px;
+  block-size: 6px;
+  border-radius: 999px;
+  background: var(--off-accent);
+  flex: none;
+}
+
+/* 原文依据核验副窗细节 */
+.hj-official .off-sat-score-pill {
+  padding: 2px 7px;
+  border-radius: 3px;
+  background: #121110;
+  color: #e8e3db;
+  font-family: var(--off-font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  flex: none;
+}
+
+.hj-official .off-sat-ev-cand {
+  margin-block: 8px 6px;
+  font-family: var(--off-font-display);
+  font-size: 13px;
+  font-weight: 700;
+  color: #121110;
+}
+
+.hj-official .off-sat-quote-block {
+  padding: 8px 10px;
+  background: var(--off-paper-inset);
+  border-inline-start: 2.5px solid var(--off-rust);
+}
+
+.hj-official .off-sat-quote-label {
+  display: block;
+  font-family: var(--off-font-mono);
+  font-size: 9px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--off-rust);
+  font-weight: 600;
+  margin-block-end: 4px;
+}
+
+.hj-official .off-sat-quote-block p {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: #2b2824;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.hj-official .off-sat-bars {
+  display: grid;
+  gap: 7px;
+  margin-block-start: 10px;
+}
+
+.hj-official .off-sat-bar-meta {
+  display: flex;
+  justify-content: space-between;
+  font-family: var(--off-font-mono);
+  font-size: 10px;
+  color: #5a554e;
+}
+
+.hj-official .off-sat-bar-meta strong {
+  color: #121110;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.hj-official .off-sat-bar-track {
+  inline-size: 100%;
+  block-size: 4px;
+  background: rgba(18, 17, 16, 0.12);
+  margin-block-start: 3px;
+}
+
+.hj-official .off-sat-bar-fill {
+  block-size: 100%;
+  background: var(--off-rust);
+  transition: inline-size 260ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.hj-official .off-sat-chip-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-block-start: 10px;
+}
+
+/* 静态降级布局（移动端 < 1024px 或 prefers-reduced-motion: reduce） */
+.hj-official .off-hero-runway.is-static-stage .off-hero-stage-shell {
+  padding-inline: 20px;
+}
+
+.hj-official .off-hero-runway.is-static-stage .off-hero-stage-canvas {
+  inline-size: min(100%, 1180px);
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+  align-items: stretch;
+}
+
+.hj-official .off-hero-runway.is-static-stage .off-hero-main-window {
+  grid-column: 1 / -1;
+  order: 0;
+  inline-size: 100%;
+}
+
+.hj-official .off-hero-runway.is-static-stage .off-hero-copy-layer,
+.hj-official .off-hero-runway.is-static-stage .off-hero-main-window,
+.hj-official .off-hero-runway.is-static-stage .off-hero-sat {
+  opacity: 1 !important;
+  transform: none !important;
+  filter: none !important;
+  pointer-events: auto !important;
+}
+
+.hj-official .off-hero-runway.is-static-stage .off-hero-sat {
+  position: static;
+  inline-size: 100%;
+  margin: 0;
+  order: 1;
+}
+
+/* 短屏笔记本高度自适应，防止 720px~820px 高屏幕首屏文字与主工作台顶部碰撞 */
+@media (min-width: 1024px) and (max-height: 820px) {
+  .hj-official .off-hero-runway.is-scroll-stage .off-hero-copy-layer {
+    inset-block-start: 16px;
+  }
+
+  .hj-official .off-hero-pill-wrap {
+    margin-block-end: 10px;
+  }
+
+  .hj-official .off-hero-title {
+    font-size: clamp(2rem, 1.4rem + 2vw, 3.25rem);
+  }
+
+  .hj-official .off-hero-lead {
+    margin-block-start: 10px;
+    font-size: 14.5px;
+  }
+
+  .hj-official .off-hero-cta-center {
+    margin-block-start: 14px;
+  }
+
+  .hj-official .off-win-body {
+    min-block-size: 356px;
+  }
+}
+
+@media (max-width: 1200px) {
+  .hj-official .off-win-body {
+    grid-template-columns: 1fr;
+  }
+
+  .hj-official .off-win-sidebar {
+    display: none;
+  }
 }
 
 /* ==================== 纸面架构示例卡（对标 hirejudge.com 经典骨白卡片） ==================== */
@@ -722,6 +1824,12 @@
   font-family: var(--off-font-mono);
   font-size: 11px;
   font-weight: 500;
+}
+
+.hj-official .off-chip-match.is-compact,
+.hj-official .off-chip-miss.is-compact {
+  padding: 1px 6px;
+  font-size: 10px;
 }
 
 .hj-official .off-paper-caption {
@@ -1325,7 +2433,6 @@
 
 /* ==================== 响应式断点（1024 / 768 / 375） ==================== */
 @media (max-width: 1024px) {
-  .hj-official .off-hero-grid,
   .hj-official .off-showcase-row,
   .hj-official .off-faq-grid,
   .hj-official .off-contact-grid {
@@ -1402,6 +2509,38 @@
 
   .hj-official .off-footer-grid {
     grid-template-columns: 1fr;
+  }
+
+  .hj-official .off-hero-runway.is-static-stage .off-hero-stage-canvas {
+    grid-template-columns: 1fr;
+  }
+
+  .hj-official .off-win-table-head,
+  .hj-official .off-win-row-top {
+    grid-template-columns: minmax(0, 1fr) 82px 48px;
+  }
+
+  .hj-official .off-win-table-head span:nth-child(2),
+  .hj-official .off-win-tags-col {
+    display: none;
+  }
+
+  .hj-official .off-win-dim-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .hj-official .off-win-footer-note {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 4px;
+  }
+
+  .hj-official .off-win-footer-note span:last-child {
+    white-space: normal;
+  }
+
+  .hj-official .off-win-crumb {
+    display: none;
   }
 }
 
