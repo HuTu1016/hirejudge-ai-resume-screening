@@ -1,7 +1,16 @@
 import * as React from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { Briefcase, Sparkles, AlertTriangle, RotateCcw, SlidersHorizontal, Users } from 'lucide-react'
-import { createJob, fetchJobMembers, fetchUsers, parseJobDescription, updateJob, updateJobMembers } from '@/api/hirejudge'
+import {
+  createJob,
+  fetchJobMembers,
+  fetchUsers,
+  parseJobDescription,
+  recalculateJobWeights,
+  updateJob,
+  updateJobMembers,
+} from '@/api/hirejudge'
+import { DIMENSION_HINTS, DIMENSION_LABELS } from '@/constants/labels'
 import { useWorkbenchStore } from '@/stores/workbench-store'
 import type { DimensionWeights, UserItem } from '@/types/hirejudge'
 import { cn } from '@/lib/utils'
@@ -38,10 +47,10 @@ const DEFAULT_WEIGHTS: DimensionWeights = {
 const DEFAULT_REDLINES = '简历造假, 竞业限制未解除'
 
 const WEIGHT_FIELDS: Array<{ key: keyof DimensionWeights; label: string; hint: string }> = [
-  { key: 'skill', label: '技能', hint: '硬技能与资质' },
-  { key: 'project', label: '项目', hint: '项目与业绩成果' },
-  { key: 'experience', label: '经验', hint: '行业与年限匹配' },
-  { key: 'education', label: '学历', hint: '院校与专业背景' },
+  { key: 'skill', label: DIMENSION_LABELS.skill, hint: DIMENSION_HINTS.skill },
+  { key: 'project', label: DIMENSION_LABELS.project, hint: DIMENSION_HINTS.project },
+  { key: 'experience', label: DIMENSION_LABELS.experience, hint: DIMENSION_HINTS.experience },
+  { key: 'education', label: DIMENSION_LABELS.education, hint: DIMENSION_HINTS.education },
 ]
 
 const JOB_TEMPLATES: JobTemplatePreset[] = [
@@ -151,7 +160,50 @@ function normalizeWeightsToInt(raw: DimensionWeights): DimensionWeights {
   }
 }
 
-export function JobCreateDialog() {
+/**
+ * 联动配平四维权重：用户修改任一维度为 nextVal 时，系统自动按比例分配剩余 (100 - nextVal) 给其余三项，
+ * 并确保总和恒为 100 且最多 1 项为 0，永远不让用户手工做加减算术。
+ */
+function rebalanceWeightsOnChange(
+  prev: DimensionWeights,
+  changedKey: keyof DimensionWeights,
+  rawNextVal: number
+): DimensionWeights {
+  const keys: Array<keyof DimensionWeights> = ['skill', 'project', 'experience', 'education']
+  const clampedVal = Math.max(0, Math.min(90, Math.round(rawNextVal)))
+  const others = keys.filter((k) => k !== changedKey)
+  const remaining = 100 - clampedVal
+  const otherSum = others.reduce((acc, k) => acc + Math.max(0, prev[k]), 0)
+
+  const allocated: number[] = []
+  if (otherSum <= 0) {
+    const base = Math.floor(remaining / others.length)
+    let rem = remaining - base * others.length
+    for (let i = 0; i < others.length; i += 1) {
+      allocated.push(base + (rem > 0 ? 1 : 0))
+      if (rem > 0) rem -= 1
+    }
+  } else {
+    const scaled = others.map((k) => (Math.max(0, prev[k]) * remaining) / otherSum)
+    const floors = scaled.map((v) => Math.floor(v))
+    let rem = remaining - floors.reduce((a, b) => a + b, 0)
+    const order = scaled
+      .map((v, idx) => ({ idx, frac: v - floors[idx] }))
+      .sort((a, b) => b.frac - a.frac)
+    for (let i = 0; i < rem; i += 1) {
+      floors[order[i % order.length].idx] += 1
+    }
+    allocated.push(...floors)
+  }
+
+  const next: DimensionWeights = { ...prev, [changedKey]: clampedVal }
+  others.forEach((k, idx) => {
+    next[k] = allocated[idx]
+  })
+  return normalizeWeightsToInt(next)
+}
+
+export function JobCreateDialog({ hasAnyOverrides = false }: { hasAnyOverrides?: boolean }) {
   const queryClient = useQueryClient()
   const {
     role,
@@ -179,6 +231,7 @@ export function JobCreateDialog() {
   const [errorMsg, setErrorMsg] = React.useState<string | null>(null)
   const [assignableUsers, setAssignableUsers] = React.useState<UserItem[]>([])
   const [selectedMemberIds, setSelectedMemberIds] = React.useState<string[]>([])
+  const [preserveOverrides, setPreserveOverrides] = React.useState(true)
 
   React.useEffect(() => {
     if (!jobCreateDialogOpen) return
@@ -210,6 +263,7 @@ export function JobCreateDialog() {
     if (!jobCreateDialogOpen) return
     setErrorMsg(null)
     setPrevDescBeforeAi(null)
+    setPreserveOverrides(true)
     if (editingJob) {
       setActivePreset('blank')
       setTitle(editingJob.title ?? '')
@@ -256,13 +310,8 @@ export function JobCreateDialog() {
 
   const handleWeightChange = (key: keyof DimensionWeights, rawVal: string | number) => {
     const parsed = typeof rawVal === 'number' ? rawVal : Number.parseInt(rawVal, 10)
-    const nextVal = Number.isNaN(parsed) ? 0 : Math.max(0, Math.min(100, parsed))
-    setWeights((prev) => ({ ...prev, [key]: nextVal }))
-    setErrorMsg(null)
-  }
-
-  const handleAutoBalanceWeights = () => {
-    setWeights((prev) => normalizeWeightsToInt(prev))
+    const nextVal = Number.isNaN(parsed) ? 0 : Math.max(0, Math.min(90, parsed))
+    setWeights((prev) => rebalanceWeightsOnChange(prev, key, nextVal))
     setErrorMsg(null)
   }
 
@@ -319,11 +368,11 @@ export function JobCreateDialog() {
     showToast('已恢复生成前的 JD 文本')
   }
 
-  const weightTotal = weights.skill + weights.project + weights.experience + weights.education
-  const zeroWeightCount = [weights.skill, weights.project, weights.experience, weights.education].filter(
-    (v) => v === 0
-  ).length
-  const weightsValid = weightTotal === 100 && zeroWeightCount <= 1
+  const weightChanged =
+    Boolean(editingJob) &&
+    (['skill', 'project', 'experience', 'education'] as const).some(
+      (k) => Math.round(editingJob?.weights?.[k] ?? 0) !== Math.round(weights[k])
+    )
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -332,21 +381,14 @@ export function JobCreateDialog() {
       setErrorMsg('岗位名称至少需要 2 个字符')
       return
     }
-    if (weightTotal !== 100) {
-      setErrorMsg(`四维评估权重总和必须等于 100%，当前为 ${weightTotal}%（可点击右上角「自动配平」）`)
-      return
-    }
-    if (zeroWeightCount > 1) {
-      setErrorMsg('最多允许 1 个评估维度权重为 0%，请调整权重分配')
-      return
-    }
+    const finalWeights = normalizeWeightsToInt(weights)
 
     const payload = {
       title: title.trim(),
       department: department.trim() || '综合业务部',
       description: description.trim(),
       capabilities: splitCsv(capsRaw),
-      weights,
+      weights: finalWeights,
       hardGatesSummary: hardGates.trim(),
       redlineKeywords: splitCsv(redlinesRaw),
     }
@@ -355,6 +397,13 @@ export function JobCreateDialog() {
     try {
       if (editingJob) {
         const saved = await updateJob(editingJob.id, payload, { roleMode: role, viewEpoch })
+        if (weightChanged && hasAnyOverrides && !preserveOverrides) {
+          await recalculateJobWeights(
+            saved.id,
+            { weights: finalWeights, preserveOverrides: false },
+            { roleMode: role, viewEpoch }
+          )
+        }
         if (assignableUsers.length > 0) {
           await updateJobMembers(saved.id, selectedMemberIds, { roleMode: role, viewEpoch }).catch(() => {})
         }
@@ -364,7 +413,11 @@ export function JobCreateDialog() {
           queryClient.invalidateQueries({ queryKey: ['candidateDetail'] }),
         ])
         setJobCreateDialogOpen(false)
-        showToast(`已保存岗位「${saved.title}」的修改并同步评估规则`)
+        showToast(
+          weightChanged
+            ? `已保存岗位「${saved.title}」并按新权重重算候选人排名`
+            : `已保存岗位「${saved.title}」的修改`
+        )
       } else {
         const created = await createJob(payload, { roleMode: role, viewEpoch })
         if (selectedMemberIds.length > 0) {
@@ -373,7 +426,7 @@ export function JobCreateDialog() {
         await queryClient.invalidateQueries({ queryKey: ['jobs'] })
         setActiveJobId(created.id)
         setJobCreateDialogOpen(false)
-        showToast(`已成功创建岗位「${created.title}」并切换为当前筛选岗位`)
+        showToast(`已创建岗位「${created.title}」并切换为当前筛选岗位`)
       }
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : editingJob ? '岗位保存失败' : '岗位创建失败')
@@ -498,7 +551,7 @@ export function JobCreateDialog() {
               rows={6}
               value={description}
               onChange={(e) => setDescription(e.target.value)}
-              placeholder="不懂岗位专业要求也没关系：只需填写上方「岗位名称」（或再补充几句业务要求），点击右上角「AI 智能生成 JD 与岗位画像」，系统将对照市场招聘标准并 100% 覆盖您的输入，自动生成标准岗位职责、任职要求与默认评估权重…"
+              placeholder="填岗位名称或粘贴几句业务要求，点击右上角「AI 智能生成 JD 与岗位画像」，系统会完整保留您的要求并自动补全岗位职责、能力标签与默认评估权重…"
               className="apple-input w-full rounded-2xl p-3 text-xs leading-relaxed"
             />
           </div>
@@ -526,150 +579,141 @@ export function JobCreateDialog() {
             )}
           </div>
 
-          {/* 可手动微调的四维评估权重配置 */}
-          <div className="rounded-2xl border border-border-subtle bg-surface/80 px-3.5 py-3">
-            <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5 text-xs font-medium text-ink-primary">
+          {/* 高级筛选规则与协作授权（新建时默认自动配置并折叠，编辑时展开） */}
+          <details
+            open={isEditMode}
+            className="rounded-2xl border border-border-subtle bg-surface/80 px-3.5 py-3"
+          >
+            <summary className="flex cursor-pointer list-none flex-wrap items-center justify-between gap-2 text-xs font-medium text-ink-primary">
+              <span className="inline-flex items-center gap-1.5">
                 <SlidersHorizontal className="h-3.5 w-3.5 text-ink-muted" aria-hidden="true" />
-                <span>四维评估权重配置</span>
-                <span className="text-[11px] font-normal text-ink-muted">
-                  （AI 自动推荐默认配比，可手动拖动或输入调整）
-                </span>
-              </div>
-              <div className="flex items-center gap-2">
-                {!weightsValid && (
-                  <button
-                    type="button"
-                    onClick={handleAutoBalanceWeights}
-                    className="rounded-full border border-border-control bg-canvas px-2.5 py-0.5 text-[11px] font-medium text-ink-primary transition-colors hover:bg-surface"
+                <span>评估权重、门槛与协作授权</span>
+              </span>
+              <span className="text-[11px] font-normal text-ink-muted">
+                技能 {weights.skill}% · 项目 {weights.project}% · 经验 {weights.experience}% · 学历 {weights.education}%（拖动自动配平）
+              </span>
+            </summary>
+
+            <div className="mt-3 space-y-3 border-t border-border-subtle pt-3">
+              <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+                {WEIGHT_FIELDS.map(({ key, label, hint }) => (
+                  <div
+                    key={key}
+                    className="rounded-xl border border-border-subtle/80 bg-canvas px-2.5 py-2"
                   >
-                    自动配平至 100%
-                  </button>
-                )}
-                <span
-                  className={cn(
-                    'rounded-full px-2 py-0.5 font-mono text-[11px] font-semibold tabular-nums',
-                    weightsValid
-                      ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300'
-                      : 'bg-danger-bg text-danger-fg'
-                  )}
-                >
-                  合计 {weightTotal}%
-                  {weightTotal !== 100
-                    ? `（${weightTotal > 100 ? `多 ${weightTotal - 100}%` : `差 ${100 - weightTotal}%`}）`
-                    : zeroWeightCount > 1
-                      ? '（0% 维度过多）'
-                      : ''}
-                </span>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
-              {WEIGHT_FIELDS.map(({ key, label, hint }) => (
-                <div
-                  key={key}
-                  className="rounded-xl border border-border-subtle/80 bg-canvas px-2.5 py-2"
-                >
-                  <div className="mb-1.5 flex items-center justify-between gap-1">
-                    <label
-                      htmlFor={`job-weight-${key}`}
-                      className="text-xs font-medium text-ink-primary"
-                      title={hint}
-                    >
-                      {label}
-                    </label>
-                    <div className="flex items-center gap-0.5">
-                      <input
-                        id={`job-weight-${key}`}
-                        type="number"
-                        min={0}
-                        max={100}
-                        step={1}
-                        value={weights[key]}
-                        aria-label={`${label}权重百分比`}
-                        onChange={(e) => handleWeightChange(key, e.target.value)}
-                        className="w-12 rounded-md border border-border-subtle bg-surface px-1.5 py-0.5 text-right font-mono text-xs font-semibold text-ink-primary tabular-nums outline-none focus:border-[#18181b]"
-                      />
-                      <span className="text-[11px] text-ink-muted">%</span>
+                    <div className="mb-1.5 flex items-center justify-between gap-1">
+                      <label
+                        htmlFor={`job-weight-${key}`}
+                        className="text-xs font-medium text-ink-primary"
+                        title={hint}
+                      >
+                        {label}
+                      </label>
+                      <div className="flex items-center gap-0.5">
+                        <input
+                          id={`job-weight-${key}`}
+                          type="number"
+                          min={0}
+                          max={90}
+                          step={1}
+                          value={weights[key]}
+                          aria-label={`${label}权重百分比`}
+                          onChange={(e) => handleWeightChange(key, e.target.value)}
+                          className="w-12 rounded-md border border-border-subtle bg-surface px-1.5 py-0.5 text-right font-mono text-xs font-semibold text-ink-primary tabular-nums outline-none focus:border-[#18181b]"
+                        />
+                        <span className="text-[11px] text-ink-muted">%</span>
+                      </div>
                     </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={90}
+                      step={1}
+                      value={weights[key]}
+                      aria-label={`${label}权重滑块`}
+                      onChange={(e) => handleWeightChange(key, Number(e.target.value))}
+                      className="h-1.5 w-full cursor-pointer accent-[#18181b]"
+                    />
+                    <div className="mt-1 truncate text-[10px] text-ink-muted">{hint}</div>
                   </div>
+                ))}
+              </div>
+
+              {isEditMode && weightChanged && hasAnyOverrides && (
+                <label className="flex cursor-pointer items-center gap-2 rounded-xl border border-border-subtle bg-canvas px-3 py-2 text-xs text-ink-primary">
                   <input
-                    type="range"
-                    min={0}
-                    max={100}
-                    step={5}
-                    value={weights[key]}
-                    aria-label={`${label}权重滑块`}
-                    onChange={(e) => handleWeightChange(key, Number(e.target.value))}
-                    className="h-1.5 w-full cursor-pointer accent-[#18181b]"
+                    type="checkbox"
+                    checked={preserveOverrides}
+                    onChange={(e) => setPreserveOverrides(e.target.checked)}
+                    className="h-4 w-4 accent-[#18181b]"
                   />
-                  <div className="mt-1 truncate text-[10px] text-ink-muted">{hint}</div>
+                  <span>重算排名时保留已有人工校准分（取消勾选将按新权重全部重评）</span>
+                </label>
+              )}
+
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div>
+                  <label htmlFor="job-gates-input" className="mb-1.5 block text-xs font-medium text-ink-secondary">
+                    硬门槛条件（未满足时总分封顶 ≤50 分）
+                  </label>
+                  <input
+                    id="job-gates-input"
+                    type="text"
+                    value={hardGates}
+                    onChange={(e) => setHardGates(e.target.value)}
+                    placeholder="例如：本科及以上学历 · 具备相关岗位实操经验"
+                    className="apple-input min-h-[38px] w-full px-3.5 text-xs"
+                  />
                 </div>
-              ))}
-            </div>
-          </div>
-
-          <div className="grid gap-3 sm:grid-cols-2">
-            <div>
-              <label htmlFor="job-gates-input" className="mb-1.5 block text-xs font-medium text-ink-secondary">
-                硬门槛一票否决条件（触发后 ≤50 分封顶）
-              </label>
-              <input
-                id="job-gates-input"
-                type="text"
-                value={hardGates}
-                onChange={(e) => setHardGates(e.target.value)}
-                placeholder="例如：本科及以上学历 · 具备相关岗位实操经验"
-                className="apple-input min-h-[38px] w-full px-3.5 text-xs"
-              />
-            </div>
-            <div>
-              <label htmlFor="job-redlines-input" className="mb-1.5 block text-xs font-medium text-ink-secondary">
-                风控预警红线词（仅填负向诚信/合规风险词）
-              </label>
-              <input
-                id="job-redlines-input"
-                type="text"
-                value={redlinesRaw}
-                onChange={(e) => setRedlinesRaw(e.target.value)}
-                placeholder="例如：简历造假, 竞业限制未解除"
-                className="apple-input min-h-[38px] w-full px-3.5 text-xs"
-              />
-            </div>
-          </div>
-
-          {assignableUsers.length > 0 && (
-            <div className="rounded-2xl border border-border-subtle bg-surface/80 px-3.5 py-3">
-              <div className="mb-2 flex items-center gap-1.5 text-xs font-medium text-ink-primary">
-                <Users className="h-3.5 w-3.5 text-ink-muted" aria-hidden="true" />
-                <span>岗位协作成员授权（面试官与审批主管可见范围）</span>
+                <div>
+                  <label htmlFor="job-redlines-input" className="mb-1.5 block text-xs font-medium text-ink-secondary">
+                    风险提示词（仅填负向诚信或合规风险词）
+                  </label>
+                  <input
+                    id="job-redlines-input"
+                    type="text"
+                    value={redlinesRaw}
+                    onChange={(e) => setRedlinesRaw(e.target.value)}
+                    placeholder="例如：简历造假, 竞业限制未解除"
+                    className="apple-input min-h-[38px] w-full px-3.5 text-xs"
+                  />
+                </div>
               </div>
-              <div className="flex flex-wrap gap-1.5">
-                {assignableUsers.map((u) => {
-                  const checked = selectedMemberIds.includes(u.id)
-                  return (
-                    <button
-                      key={u.id}
-                      type="button"
-                      onClick={() =>
-                        setSelectedMemberIds((prev) =>
-                          prev.includes(u.id) ? prev.filter((id) => id !== u.id) : [...prev, u.id]
-                        )
-                      }
-                      className={cn(
-                        'rounded-full border px-3 py-1 text-xs transition-colors',
-                        checked
-                          ? 'border-[#18181b] bg-[#18181b] text-white'
-                          : 'border-border-subtle bg-canvas text-ink-secondary hover:border-border-control hover:text-ink-primary'
-                      )}
-                    >
-                      {u.displayName}（{u.role === 'approver' ? '审批主管' : '面试官'}）
-                    </button>
-                  )
-                })}
-              </div>
+
+              {assignableUsers.length > 0 && (
+                <div className="rounded-xl border border-border-subtle bg-canvas px-3 py-2.5">
+                  <div className="mb-2 flex items-center gap-1.5 text-xs font-medium text-ink-primary">
+                    <Users className="h-3.5 w-3.5 text-ink-muted" aria-hidden="true" />
+                    <span>岗位协作成员（勾选可查看该岗位的面试官与审批主管）</span>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {assignableUsers.map((u) => {
+                      const checked = selectedMemberIds.includes(u.id)
+                      return (
+                        <button
+                          key={u.id}
+                          type="button"
+                          onClick={() =>
+                            setSelectedMemberIds((prev) =>
+                              prev.includes(u.id) ? prev.filter((id) => id !== u.id) : [...prev, u.id]
+                            )
+                          }
+                          className={cn(
+                            'rounded-full border px-3 py-1 text-xs transition-colors',
+                            checked
+                              ? 'border-[#18181b] bg-[#18181b] text-white'
+                              : 'border-border-subtle bg-surface text-ink-secondary hover:border-border-control hover:text-ink-primary'
+                          )}
+                        >
+                          {u.displayName}（{u.role === 'approver' ? '审批主管' : '面试官'}）
+                        </button>
+                      )
+                    })}
+                  </div>
+                </div>
+              )}
             </div>
-          )}
+          </details>
 
           <DialogFooter className="pt-2">
             <Button type="button" variant="ghost" onClick={() => setJobCreateDialogOpen(false)}>
@@ -679,7 +723,7 @@ export function JobCreateDialog() {
               type="submit"
               variant="primary"
               loading={isSaving}
-              disabled={!weightsValid || isParsing}
+              disabled={isParsing}
               className="!bg-[#18181b] !text-white hover:!bg-[#27272a]"
             >
               {isEditMode ? '保存岗位修改' : '确认创建岗位'}

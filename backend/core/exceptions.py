@@ -20,10 +20,10 @@ class AllFreeModelsExhaustedError(HireJudgeError):
         exhausted_models: list[str],
         detail: str | None = None,
     ):
-        models_text = "、".join(exhausted_models) if exhausted_models else "无可用免费模型"
+        models_text = "、".join(exhausted_models) if exhausted_models else "无可用模型"
         message = detail or (
-            f"天翼 AI 与阿里云百炼所有免费模型额度已全部用完，额度不够（已耗尽模型：{models_text}）。"
-            "请前往对应平台补充额度或在 .env 中添加新的可用免费模型。"
+            "AI 评估服务额度已用尽（额度不够），请联系系统管理员补充配额；"
+            f"已入库候选人的查看、调权排序与邮件通知不受影响。（当前已耗尽通道：{models_text}）"
         )
         super().__init__(
             status_code=402,

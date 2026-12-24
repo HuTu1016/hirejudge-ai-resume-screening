@@ -1,6 +1,70 @@
 const ALLOWED_EXTENSIONS = new Set(['pdf', 'docx', 'txt'])
 const MAX_FILE_BYTES = 10 * 1024 * 1024
-const MAX_BATCH_COUNT = 50
+export const MAX_BATCH_COUNT = 50
+export const MAX_CHAT_ATTACHMENTS = 10
+
+const OFFICE_DOC_NAME_RE =
+  /(?:制度|规范|管理办法|手册|员工手册|周报|月报|报表|汇总|预算|台账|合同|协议|模板|offer|jd|岗位说明|职位描述|组织架构|薪酬方案|面试指南)/i
+const RESUME_NAME_RE = /(?:简历|resume|cv|应聘|候选人|求职|个人资料)/i
+const IMAGE_EXTS = new Set(['png', 'jpg', 'jpeg', 'webp', 'bmp', 'gif'])
+const OFFICE_ONLY_EXTS = new Set(['xlsx', 'csv', 'md', 'json'])
+
+export interface ClassifiedDropResult {
+  resumeCandidates: File[]
+  chatAttachments: File[]
+  unsupportedFiles: string[]
+  legacyDocFiles: string[]
+  truncatedResumes: number
+  truncatedChatAttachments: number
+}
+
+/**
+ * 智能识别拖拽/选择文件意图：
+ * - 表格/图片/Markdown/JSON 归类为「对话附件」
+ * - 拥有岗位管理权限且存在在招岗位时，PDF/DOCX/TXT 默认归类为「候选人简历筛选」（明确命名为公司制度/报表等办公文档除外）
+ * - 明确返回截断计数，不再静默丢弃超出上限的文件
+ */
+export function classifyDroppedFiles(
+  files: File[],
+  canScreenResumes: boolean
+): ClassifiedDropResult {
+  const resumeRaw: File[] = []
+  const chatRaw: File[] = []
+  const unsupportedFiles: string[] = []
+  const legacyDocFiles: string[] = []
+
+  for (const file of files) {
+    const ext = file.name.split('.').pop()?.toLowerCase() ?? ''
+    if (ext === 'doc') {
+      legacyDocFiles.push(file.name)
+      continue
+    }
+    const isImg = file.type.startsWith('image/') || IMAGE_EXTS.has(ext)
+    if (isImg || OFFICE_ONLY_EXTS.has(ext)) {
+      chatRaw.push(file)
+      continue
+    }
+    if (ALLOWED_EXTENSIONS.has(ext)) {
+      const looksLikeOfficeDoc = OFFICE_DOC_NAME_RE.test(file.name) && !RESUME_NAME_RE.test(file.name)
+      if (canScreenResumes && !looksLikeOfficeDoc) {
+        resumeRaw.push(file)
+      } else {
+        chatRaw.push(file)
+      }
+      continue
+    }
+    unsupportedFiles.push(file.name)
+  }
+
+  return {
+    resumeCandidates: resumeRaw.slice(0, MAX_BATCH_COUNT),
+    chatAttachments: chatRaw.slice(0, MAX_CHAT_ATTACHMENTS),
+    unsupportedFiles,
+    legacyDocFiles,
+    truncatedResumes: Math.max(0, resumeRaw.length - MAX_BATCH_COUNT),
+    truncatedChatAttachments: Math.max(0, chatRaw.length - MAX_CHAT_ATTACHMENTS),
+  }
+}
 
 export interface PrecheckResult {
   validFiles: Array<{ file: File; sha256: string }>

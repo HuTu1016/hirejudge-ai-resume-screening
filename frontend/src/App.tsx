@@ -1,21 +1,8 @@
 import * as React from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
-  deleteArchivedJob,
-  fetchAuthMe,
-  fetchCandidateDetail,
-  fetchCandidateFeed,
-  fetchExecutionMode,
-  fetchJobs,
-  recalculateJobWeights,
-  setExecutionMode,
-  updateJobStatus,
-  uploadResumeBatch,
-} from '@/api/hirejudge'
-import { getMemoryAdminToken } from '@/api/auth-token'
-import { useWorkbenchStore, type WorkspaceView } from '@/stores/workbench-store'
-import {
   Archive,
+  ArrowLeft,
   BookOpen,
   Check,
   ChevronDown,
@@ -39,11 +26,21 @@ import {
   SquarePen,
   Trash2,
   UserCog,
-  Users,
 } from 'lucide-react'
+import {
+  deleteArchivedJob,
+  fetchAuthMe,
+  fetchCandidateDetail,
+  fetchCandidateFeed,
+  fetchJobs,
+  updateJobStatus,
+  uploadResumeBatch,
+} from '@/api/hirejudge'
+import { getMemoryAdminToken } from '@/api/auth-token'
+import { DIMENSION_LABELS, SYSTEM_ROLE_LABELS } from '@/constants/labels'
+import { useWorkbenchStore, type WorkspaceView } from '@/stores/workbench-store'
 import { useWorkbenchHotkeys } from '@/hooks/use-workbench-hotkeys'
-import type { DimensionWeights, JobProfile, RecommendationTier, SystemRole } from '@/types/hirejudge'
-import { JdWeightSidebar } from '@/components/workbench/JdWeightSidebar'
+import type { JobProfile, RecommendationTier } from '@/types/hirejudge'
 import { CandidateWorkspace } from '@/components/workbench/CandidateWorkspace'
 import { QueueIsland } from '@/components/workbench/QueueIsland'
 import { VerifyDrawer } from '@/components/workbench/VerifyDrawer'
@@ -63,7 +60,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip
 import { precheckResumeBatch, type PrecheckResult } from '@/utils/file-precheck'
 import '@/styles/workspace.css'
 
-/** 图4：招聘岗位专属 JD 图标（替代原文件夹图标）。 */
+/** 招聘岗位专属 JD 图标 */
 function JdIcon({ className }: { className?: string }) {
   return (
     <svg
@@ -99,17 +96,10 @@ function JdIcon({ className }: { className?: string }) {
   )
 }
 
-const SYSTEM_ROLE_LABEL: Record<SystemRole, string> = {
-  admin: '系统管理员',
-  hr: '招聘 HR',
-  interviewer: '业务面试官',
-  approver: '审批主管',
-}
-
 /**
- * 统一认证外壳（方案 B）：
- * - /workbench 与 /login 均必须持有有效 JWT 会话才可进入工作台，杜绝未登录浏览内部岗位、候选人或企业制度；
- * - 刷新页面自动校验 sessionStorage 令牌无感恢复登录态，登出或关闭标签页自动清理。
+ * 统一认证外壳：
+ * - /workbench 与 /login 必须持有有效 JWT 会话才可进入工作台；
+ * - 刷新页面自动校验 sessionStorage 令牌无感恢复登录态与同会话 viewEpoch。
  */
 export default function App() {
   const {
@@ -127,18 +117,23 @@ export default function App() {
       markAuthAnonymous()
       return
     }
-    void fetchAuthMe({ roleMode: 'hr_admin', viewEpoch: 1 })
+    const savedEpoch = useWorkbenchStore.getState().viewEpoch
+    void fetchAuthMe({ roleMode: 'hr_admin', viewEpoch: savedEpoch })
       .then((me) => {
         if (cancelled) return
         if (me.authenticated && me.systemRole && me.username) {
-          setAuthenticatedSession(token, {
-            id: me.userId ?? '',
-            username: me.username,
-            displayName: me.displayName ?? me.username,
-            department: me.department ?? '',
-            systemRole: me.systemRole,
-            blindView: false,
-          })
+          setAuthenticatedSession(
+            token,
+            {
+              id: me.userId ?? '',
+              username: me.username,
+              displayName: me.displayName ?? me.username,
+              department: me.department ?? '',
+              systemRole: me.systemRole,
+              blindView: false,
+            },
+            { preserveEpoch: true }
+          )
           if (window.location.pathname.startsWith('/login')) {
             window.history.replaceState(null, '', '/workbench')
           }
@@ -185,8 +180,7 @@ export default function App() {
 }
 
 /**
- * 招聘工作区主壳体（Codex 极简桌面工作台布局 + 四角色 RBAC 视图隔离）：
- * 统一组织左侧图标条、可折叠上下文侧栏、极简顶栏、多智能体主区与右侧岗位检视分栏。
+ * 招聘工作区主壳体（单一可折叠主侧栏 + 按四角色裁剪 + 非打断后台任务浮层）
  */
 function WorkbenchShell() {
   const queryClient = useQueryClient()
@@ -195,11 +189,10 @@ function WorkbenchShell() {
     systemRole,
     currentUser,
     viewEpoch,
-    executionMode,
-    turboExpiresAt,
     activeWorkspaceView,
     offerCenterTab,
     activeJobId,
+    activeBatchIds,
     activeCandidateId,
     activeEvidenceIndex,
     islandOpen,
@@ -207,18 +200,21 @@ function WorkbenchShell() {
     batchEmailDraftRequest,
     overrideDirty,
     toastMessage,
+    toastAction,
+    returnToCandidate,
     setActiveJobId,
     openDrawer,
     setActiveEvidenceIndex,
     toggleIsland,
     showToast,
+    dismissToast,
+    setReturnToCandidate,
     addBatchId,
     clearBatchEmailDraftRequest,
     setActiveWorkspaceView,
     setOfferCenterTab,
     setJobCreateDialogOpen,
     openJobEditDialog,
-    setExecutionModeState,
     logoutSession,
   } = useWorkbenchStore()
 
@@ -227,20 +223,18 @@ function WorkbenchShell() {
   const canViewOffers = systemRole === 'admin' || systemRole === 'hr' || systemRole === 'approver'
   const canViewTalentPool = systemRole === 'admin' || systemRole === 'hr'
   const canViewGovernance = systemRole === 'admin'
-  const roleLabel = systemRole ? SYSTEM_ROLE_LABEL[systemRole] : '访客'
+  const canViewKnowledge = systemRole === 'admin' || systemRole === 'hr' || systemRole === 'interviewer'
+  const roleLabel = systemRole ? SYSTEM_ROLE_LABELS[systemRole] : '访客'
 
   const searchInputRef = React.useRef<HTMLInputElement>(null)
   const fileInputRef = React.useRef<HTMLInputElement>(null)
   const [navOpen, setNavOpen] = React.useState(false)
-  const [iconRailExpanded, setIconRailExpanded] = React.useState(false)
   const [sidebarCollapsed, setSidebarCollapsed] = React.useState(false)
   const [sidebarSearchOpen, setSidebarSearchOpen] = React.useState(false)
   const [sidebarKeyword, setSidebarKeyword] = React.useState('')
   const [inspectorOpen, setInspectorOpen] = React.useState(false)
   const [authOpen, setAuthOpen] = React.useState(false)
-  const [switchingMode, setSwitchingMode] = React.useState(false)
-  const [nowSec, setNowSec] = React.useState(() => Math.floor(Date.now() / 1000))
-  const [rulesOpen, setRulesOpen] = React.useState(false)
+  const [rulesViewOpen, setRulesViewOpen] = React.useState(false)
   const [newChat, setNewChat] = React.useState(0)
   const [threadRequest, setThreadRequest] = React.useState<{ id: string; seq: number } | null>(null)
   const [deleteThreadRequest, setDeleteThreadRequest] = React.useState<{ id: string; seq: number } | null>(null)
@@ -251,8 +245,6 @@ function WorkbenchShell() {
   const [jobListTab, setJobListTab] = React.useState<'active' | 'archived'>('active')
   const [selectedArchivedJobId, setSelectedArchivedJobId] = React.useState<string | null>(null)
   const [archivingJobId, setArchivingJobId] = React.useState<string | null>(null)
-  const [moreMenuOpen, setMoreMenuOpen] = React.useState(false)
-  const [moreTipOpen, setMoreTipOpen] = React.useState(false)
   const [uploadJobPickerOpen, setUploadJobPickerOpen] = React.useState(false)
   const [threadMenuOpenId, setThreadMenuOpenId] = React.useState<string | null>(null)
   const [renamingSidebarId, setRenamingSidebarId] = React.useState<string | null>(null)
@@ -269,6 +261,8 @@ function WorkbenchShell() {
     mode: BatchEmailMode
     jobId: string
     ids: string[]
+    defaultNote?: string
+    defaultRejectStage?: 'screening' | 'interview'
   } | null>(null)
   const [upload, setUpload] = React.useState<{
     jobId: string
@@ -282,7 +276,6 @@ function WorkbenchShell() {
   const hr = role === 'hr_admin'
 
   const [queueActiveCount, setQueueActiveCount] = React.useState(0)
-  const [isRecalculating, setIsRecalculating] = React.useState(false)
   const [presetTierRequest, setPresetTierRequest] = React.useState<{
     tier: RecommendationTier
     score: number
@@ -290,7 +283,7 @@ function WorkbenchShell() {
   } | null>(null)
   const [externalCloseSeq, setExternalCloseSeq] = React.useState(0)
 
-  // 工作区统一使用浅色纸面主题。
+  // 工作区统一使用浅色纸面主题
   React.useEffect(() => {
     document.documentElement.classList.remove('dark')
     document.documentElement.setAttribute('data-theme', 'light')
@@ -373,7 +366,6 @@ function WorkbenchShell() {
     [candidates]
   )
 
-  // 离开页面前的未提交校准草稿护栏
   React.useEffect(() => {
     if (!overrideDirty) return
     const onBeforeUnload = (e: BeforeUnloadEvent) => {
@@ -409,12 +401,11 @@ function WorkbenchShell() {
     return Array.from(set).sort((a, b) => a - b)
   }, [detailQuery.data])
 
-  // 注册全局快捷键
   useWorkbenchHotkeys({
     role,
     drawerOpen: Boolean(activeCandidateId),
     islandOpen,
-    dialogOpen: jobCreateDialogOpen || Boolean(upload || authOpen || rulesOpen || mail),
+    dialogOpen: jobCreateDialogOpen || Boolean(upload || authOpen || rulesViewOpen || mail),
     evidenceIndices,
     activeEvidenceIndex: activeEvidenceIndex ?? 0,
     onFocusSearch: () => {
@@ -451,83 +442,11 @@ function WorkbenchShell() {
     },
   })
 
-  const handleRecalculateWeights = async (
-    weights: DimensionWeights,
-    preserveOverrides: boolean
-  ) => {
-    if (!selectedJobId || role !== 'hr_admin') return
-    setIsRecalculating(true)
-    try {
-      await recalculateJobWeights(
-        selectedJobId,
-        { weights, preserveOverrides },
-        { roleMode: role, viewEpoch }
-      )
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ['jobs'] }),
-        queryClient.invalidateQueries({
-          queryKey: ['candidateFeed', selectedJobId],
-        }),
-      ])
-      showToast('四维评估权重已生效，候选人排名已按新规则重算')
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : '权重重算请求失败')
-    } finally {
-      setIsRecalculating(false)
-    }
-  }
-
   const refreshFeedAndDetail = React.useCallback(() => {
     void queryClient.invalidateQueries({ queryKey: ['jobs'] })
     void queryClient.invalidateQueries({ queryKey: ['candidateFeed'] })
     void queryClient.invalidateQueries({ queryKey: ['candidateDetail'] })
   }, [queryClient])
-
-  React.useEffect(() => {
-    if (!hr) return
-    let cancelled = false
-    void fetchExecutionMode({ roleMode: role, viewEpoch })
-      .then((snap) => {
-        if (!cancelled) setExecutionModeState(snap.mode, snap.expiresAt)
-      })
-      .catch(() => {})
-    return () => {
-      cancelled = true
-    }
-  }, [hr, role, viewEpoch, setExecutionModeState])
-
-  React.useEffect(() => {
-    if (!hr || executionMode !== 'turbo') return
-    const timer = window.setInterval(() => {
-      const cur = Math.floor(Date.now() / 1000)
-      setNowSec(cur)
-      if (turboExpiresAt && cur >= turboExpiresAt) {
-        setExecutionModeState('review', null)
-        showToast('自动执行模式已满 30 分钟，已自动切回审批模式')
-      }
-    }, 10_000)
-    return () => window.clearInterval(timer)
-  }, [hr, executionMode, turboExpiresAt, setExecutionModeState, showToast])
-
-  async function applyExecutionMode(nextMode: 'review' | 'turbo') {
-    if (!hr || switchingMode) return
-    setSwitchingMode(true)
-    try {
-      const snap = await setExecutionMode(nextMode, selectedJobId, { roleMode: role, viewEpoch })
-      setNowSec(Math.floor(Date.now() / 1000))
-      setExecutionModeState(snap.mode, snap.expiresAt)
-      showToast(snap.mode === 'turbo' ? '已切换为自动执行模式（30 分钟有效）' : '已切回「帮我批准」审批模式')
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : '切换执行模式失败')
-    } finally {
-      setSwitchingMode(false)
-    }
-  }
-
-  const turboRemainingMin =
-    executionMode === 'turbo' && turboExpiresAt
-      ? Math.max(1, Math.ceil((turboExpiresAt - nowSec) / 60))
-      : null
 
   const feedIsLoading =
     (isViewingArchived ? archivedJobsQuery.isLoading : jobsQuery.isLoading) ||
@@ -554,6 +473,8 @@ function WorkbenchShell() {
       mode: batchEmailDraftRequest.mode,
       jobId: selectedJobId,
       ids: batchEmailDraftRequest.candidateIds,
+      defaultNote: batchEmailDraftRequest.defaultNote,
+      defaultRejectStage: batchEmailDraftRequest.defaultRejectStage,
     })
     clearBatchEmailDraftRequest()
   }, [batchEmailDraftRequest, hr, selectedJobId, viewEpoch, clearBatchEmailDraftRequest])
@@ -563,11 +484,9 @@ function WorkbenchShell() {
       uploadSelection.current++
       setUpload(null)
       setMail(null)
-      setRulesOpen(false)
     }
   }, [viewEpoch, hr])
 
-  /** 离开当前区域前保护候选人校准草稿。 */
   function navigate(view: WorkspaceView, jobId?: string) {
     if (overrideDirty) {
       showToast('请先保存或放弃当前校准草稿。')
@@ -587,19 +506,13 @@ function WorkbenchShell() {
   }
 
   function openCreateJobFlow() {
-    if (hr) {
-      setJobCreateDialogOpen(true)
-    } else {
-      showToast('当前角色无权新建岗位（仅招聘 HR 或系统管理员可操作）')
-    }
+    if (!canManageJobs) return
+    setJobCreateDialogOpen(true)
   }
 
   function openEditJobFlow(job: JobProfile) {
-    if (hr) {
-      openJobEditDialog(job)
-    } else {
-      showToast('当前角色无权编辑岗位（仅招聘 HR 或系统管理员可操作）')
-    }
+    if (!canManageJobs) return
+    openJobEditDialog(job)
   }
 
   async function handleArchiveJob(jobId: string, title: string) {
@@ -607,12 +520,20 @@ function WorkbenchShell() {
     setArchivingJobId(jobId)
     try {
       await updateJobStatus(jobId, 'archived', { roleMode: role, viewEpoch })
-      showToast(`已归档岗位「${title}」，可在左侧「已归档」中恢复或彻底删除`)
       await queryClient.invalidateQueries({ queryKey: ['jobs'] })
       if (activeJobId === jobId) {
         const nextJob = jobs.find((j) => j.id !== jobId) ?? null
         setActiveJobId(nextJob?.id ?? null)
       }
+      showToast(`已归档岗位「${title}」`, {
+        durationMs: 6000,
+        action: {
+          label: '撤销',
+          onAction: () => {
+            void handleRestoreJob(jobId, title)
+          },
+        },
+      })
     } catch (err) {
       showToast(err instanceof Error ? err.message : '归档岗位失败')
     } finally {
@@ -659,59 +580,32 @@ function WorkbenchShell() {
     }
   }
 
-  /** 校验批量文件并展示目标岗位，确认前保持文件本地。 */
-  async function stageFiles(files: File[], jobId: string | null) {
-    if (!files.length || uploadLock.current) return
-    if (!jobs.length) return showToast('请先选择或新建一个招聘岗位。')
-    if (overrideDirty) return showToast('请先保存或放弃当前校准草稿。')
-    const selection = ++uploadSelection.current
-    setUpload({ count: files.length, jobId: jobId ?? selectedJobId ?? jobs[0].id })
-    try {
-      const check = await precheckResumeBatch(files)
-      if (uploadSelection.current === selection) {
-        setUpload((current) => current && { ...current, check })
-      }
-    } catch (error) {
-      if (uploadSelection.current === selection) {
-        setUpload(
-          (current) =>
-            current && {
-              ...current,
-              error: error instanceof Error ? error.message : '无法读取所选文件。',
-            }
-        )
-      }
-    }
-  }
-
-  /** 经 HR 认证后把已校验文件提交到正式批次。 */
-  async function submitUpload() {
-    if (!hr) {
-      setAuthOpen(true)
-      return
-    }
-    if (!upload?.check?.validFiles.length || uploadLock.current) return
+  /** 将已预检通过的简历送入后台脱敏筛选队列，不打断用户当前页面停留。 */
+  async function dispatchUploadBatch(targetJobId: string, validFiles: PrecheckResult['validFiles']) {
+    if (!validFiles.length || uploadLock.current) return
+    const targetJobTitle = jobs.find((j) => j.id === targetJobId)?.title ?? '目标岗位'
     const body = new FormData()
-    for (const { file } of upload.check.validFiles) body.append('files', file, file.name)
+    for (const { file } of validFiles) body.append('files', file, file.name)
     uploadLock.current = true
     setUploading(true)
     try {
-      const result = await uploadResumeBatch(upload.jobId, body, { roleMode: role, viewEpoch })
+      const result = await uploadResumeBatch(targetJobId, body, { roleMode: role, viewEpoch })
       addBatchId(result.batchId)
       if (useWorkbenchStore.getState().viewEpoch !== viewEpoch) return
       setUpload(null)
-      setActiveJobId(upload.jobId)
-      navigate('queue')
-      showToast('已提交 ' + upload.check.validFiles.length + ' 份简历。')
+      setActiveJobId(targetJobId)
+      showToast(`已提交 ${validFiles.length} 份简历至「${targetJobTitle}」后台筛选`, {
+        durationMs: 6000,
+        action: {
+          label: '查看进度',
+          onAction: () => toggleIsland(true),
+        },
+      })
     } catch (error) {
       if (useWorkbenchStore.getState().viewEpoch === viewEpoch) {
-        setUpload(
-          (current) =>
-            current && {
-              ...current,
-              error: error instanceof Error ? error.message : '简历提交失败。',
-            }
-        )
+        const msg = error instanceof Error ? error.message : '简历提交失败，请稍后重试。'
+        setUpload((current) => (current ? { ...current, error: msg } : null))
+        showToast(msg)
       }
     } finally {
       uploadLock.current = false
@@ -719,54 +613,74 @@ function WorkbenchShell() {
     }
   }
 
-  const primaryMenu = [
-    { view: 'agent' as const, title: '招聘智能体', icon: MessageSquare, visible: true },
+  /**
+   * 校验批量简历文件：
+   * - 若已明确目标岗位且全部文件无异常，免弹窗直接进入后台脱敏筛选，不打断心流；
+   * - 若存在格式/大小/重复拦截项或未选定岗位，则弹出确认框清晰说明原因。
+   */
+  async function stageFiles(files: File[], jobId: string | null) {
+    if (!files.length || uploadLock.current) return
+    if (!hr) return
+    if (!jobs.length) return showToast('请先新建一个招聘岗位后再上传简历。')
+    if (overrideDirty) return showToast('请先保存或放弃当前校准草稿。')
+
+    const resolvedJobId = jobId ?? selectedJobId ?? jobs[0].id
+    const selection = ++uploadSelection.current
+
+    try {
+      const check = await precheckResumeBatch(files)
+      if (uploadSelection.current !== selection) return
+      if (check.validFiles.length > 0 && check.rejectedReasons.length === 0 && resolvedJobId) {
+        await dispatchUploadBatch(resolvedJobId, check.validFiles)
+        return
+      }
+      setUpload({ count: files.length, jobId: resolvedJobId, check })
+    } catch (error) {
+      if (uploadSelection.current === selection) {
+        setUpload({
+          count: files.length,
+          jobId: resolvedJobId,
+          error: error instanceof Error ? error.message : '无法读取所选文件。',
+        })
+      }
+    }
+  }
+
+  async function submitUpload() {
+    if (!hr || !upload?.check?.validFiles.length || uploadLock.current) return
+    await dispatchUploadBatch(upload.jobId, upload.check.validFiles)
+  }
+
+  // 单一清晰主导航（按角色精准裁剪，人才库提回 HR 一级，彻底移除冗余双栏与评测面板）
+  const primaryNav = [
+    { view: 'agent' as const, title: '智能助手', icon: MessageSquare, visible: true },
     { view: 'screening' as const, title: '岗位与候选人', icon: FileText, visible: true },
-    { view: 'pipeline' as const, title: '招聘进度', icon: Columns2, visible: true },
+    { view: 'pipeline' as const, title: '招聘看板', icon: Columns2, visible: true },
+    { view: 'talent_pool' as const, title: '人才库', icon: Archive, visible: canViewTalentPool },
     {
       view: 'offers' as const,
-      title: systemRole === 'approver' ? 'Offer 审批' : 'Offer 与发件箱',
+      title: systemRole === 'approver' ? 'Offer 审批' : 'Offer 与发件',
       icon: Inbox,
       visible: canViewOffers,
     },
-    { view: 'knowledge' as const, title: '知识库与记忆', icon: BookOpen, visible: true },
   ].filter((item) => item.visible)
 
-  const moreMenu = [
-    {
-      view: 'users' as const,
-      title: '账号与权限',
-      desc: '四角色账号增删、启停与密码重置',
-      icon: UserCog,
-      visible: isSysAdmin,
-    },
-    {
-      view: 'talent_pool' as const,
-      title: '人才库',
-      desc: '候选人沉淀与跨岗向量复捞',
-      icon: Archive,
-      visible: canViewTalentPool,
-    },
-    {
-      view: 'governance' as const,
-      title: '安全与评测',
-      desc: '隐私脱敏规则、审计与门控评测',
-      icon: Shield,
-      visible: canViewGovernance,
-    },
+  const secondaryNav = [
+    { view: 'knowledge' as const, title: '企业制度库', icon: BookOpen, visible: canViewKnowledge },
+    { view: 'users' as const, title: '账号与权限', icon: UserCog, visible: isSysAdmin },
+    { view: 'governance' as const, title: '安全与合规', icon: Shield, visible: canViewGovernance },
   ].filter((item) => item.visible)
 
-  const menu = [...primaryMenu, ...moreMenu]
-  const isMoreActive = moreMenu.some((item) => item.view === activeWorkspaceView)
+  const allNav = [...primaryNav, ...secondaryNav]
 
   const sectionName =
     activeWorkspaceView === 'queue'
-      ? '上传队列'
+      ? '上传进度'
       : activeWorkspaceView === 'offers' && offerCenterTab === 'offers'
         ? 'Offer 审批'
         : activeWorkspaceView === 'offers' && offerCenterTab === 'outbox'
           ? '发件箱'
-          : menu.find((item) => item.view === activeWorkspaceView)?.title ?? '招聘智能体'
+          : allNav.find((item) => item.view === activeWorkspaceView)?.title ?? '智能助手'
 
   const allRecentThreads = recent?.epoch === viewEpoch ? recent.threads : []
   const activeThreadObj =
@@ -804,533 +718,376 @@ function WorkbenchShell() {
         onClick={() => setNavOpen(false)}
       />
 
-      {/* Region 1: 可展开最左导航条（图7：默认收起，展开/收起按钮位于 Logo 上方，移除左下角收起导航） */}
-      <aside
-        className={iconRailExpanded ? 'icon-rail is-expanded' : 'icon-rail'}
-        aria-label="快捷功能导航"
-      >
-        <div className="icon-rail-top-toggle-wrap">
-          <button
-            type="button"
-            className="icon-rail-toggle-btn"
-            title={iconRailExpanded ? '收起左侧导航栏' : '展开左侧导航栏'}
-            aria-label={iconRailExpanded ? '收起左侧导航栏' : '展开左侧导航栏'}
-            aria-expanded={iconRailExpanded}
-            onClick={() => setIconRailExpanded((v) => !v)}
-          >
-            {iconRailExpanded ? (
-              <PanelLeftClose size={16} strokeWidth={1.75} aria-hidden />
-            ) : (
-              <PanelLeft size={16} strokeWidth={1.75} aria-hidden />
-            )}
-          </button>
-        </div>
-
-        <button
-          type="button"
-          className="icon-rail-home"
-          title="HireJudge 首页 / 新聊天"
-          aria-label="HireJudge 首页 / 新聊天"
-          onClick={handleStartNewChat}
-        >
-          <span className="brand-mark" aria-hidden />
-          {iconRailExpanded && <span className="icon-rail-brand-text">HireJudge</span>}
-        </button>
-
-        <nav className="icon-rail-nav" aria-label="工作区模块">
-          {primaryMenu.map(({ view, title, icon: Icon }) => (
-            <button
-              key={view}
-              type="button"
-              className="icon-rail-btn"
-              title={iconRailExpanded ? undefined : title}
-              aria-label={title}
-              aria-current={activeWorkspaceView === view ? 'page' : undefined}
-              onClick={() => {
-                navigate(view)
-              }}
-            >
-              <Icon size={17} strokeWidth={1.75} className="shrink-0" aria-hidden />
-              {iconRailExpanded && <span className="icon-rail-label">{title}</span>}
-            </button>
-          ))}
-
-          {canManageJobs && (
-            <button
-              type="button"
-              className="icon-rail-btn"
-              title={iconRailExpanded ? undefined : '上传队列'}
-              aria-label="上传队列"
-              aria-current={activeWorkspaceView === 'queue' ? 'page' : undefined}
-              onClick={() => navigate('queue')}
-            >
-              <Clock size={17} strokeWidth={1.75} className="shrink-0" aria-hidden />
-              {iconRailExpanded && <span className="icon-rail-label">上传队列</span>}
-              {canManageJobs && queueActiveCount > 0 && (
-                <span className="icon-rail-badge" aria-label={`${queueActiveCount} 项待处理`}>
-                  {queueActiveCount}
-                </span>
-              )}
-            </button>
-          )}
-        </nav>
-
-        <div className="icon-rail-foot">
-          <Popover
-            open={moreMenuOpen}
-            onOpenChange={(open) => {
-              setMoreMenuOpen(open)
-              if (open) setMoreTipOpen(false)
-            }}
-          >
-            <Tooltip
-              open={!iconRailExpanded && !moreMenuOpen && moreTipOpen}
-              onOpenChange={setMoreTipOpen}
-            >
-              <TooltipTrigger asChild>
-                <PopoverTrigger asChild>
-                  <button
-                    type="button"
-                    className={
-                      moreMenuOpen || isMoreActive
-                        ? 'icon-rail-btn is-more-active'
-                        : 'icon-rail-btn'
-                    }
-                    aria-label="更多"
-                    aria-haspopup="menu"
-                    aria-expanded={moreMenuOpen}
-                    aria-current={isMoreActive ? 'page' : undefined}
-                  >
-                    <MoreHorizontal size={17} strokeWidth={1.75} className="shrink-0" aria-hidden />
-                    {iconRailExpanded && <span className="icon-rail-label">更多</span>}
-                  </button>
-                </PopoverTrigger>
-              </TooltipTrigger>
-              <TooltipContent
-                side="right"
-                sideOffset={8}
-                className="rounded-full border-0 bg-[#18181b] px-2.5 py-1 text-[11.5px] font-medium text-white shadow-[0_4px_12px_rgba(0,0,0,0.16)]"
-              >
-                更多
-              </TooltipContent>
-            </Tooltip>
-            <PopoverContent
-              side="right"
-              align="end"
-              sideOffset={10}
-              className="hj-floating-menu w-[244px] rounded-2xl border border-[#e4e5e9] bg-white p-1.5 shadow-[0_12px_36px_-8px_rgba(15,23,42,0.14),0_2px_6px_rgba(15,23,42,0.05)]"
-            >
-              <div className="px-2.5 pb-1 pt-1 text-[11px] font-medium text-[#71717a]">
-                更多功能
-              </div>
-              <div
-                role="menu"
-                aria-label="更多功能"
-                className="space-y-0.5"
-                onKeyDown={(e) => {
-                  const items = Array.from(
-                    e.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')
-                  )
-                  const idx = items.indexOf(document.activeElement as HTMLButtonElement)
-                  if (!items.length) return
-                  if (e.key === 'ArrowDown') {
-                    e.preventDefault()
-                    items[(idx + 1) % items.length]?.focus()
-                  } else if (e.key === 'ArrowUp') {
-                    e.preventDefault()
-                    items[(idx - 1 + items.length) % items.length]?.focus()
-                  } else if (e.key === 'Home') {
-                    e.preventDefault()
-                    items[0]?.focus()
-                  } else if (e.key === 'End') {
-                    e.preventDefault()
-                    items[items.length - 1]?.focus()
-                  }
-                }}
-              >
-                {moreMenu.map(({ view, title, desc, icon: Icon }) => {
-                  const activeItem = activeWorkspaceView === view
-                  return (
-                    <button
-                      key={view}
-                      type="button"
-                      role="menuitem"
-                      onClick={() => {
-                        setMoreMenuOpen(false)
-                        navigate(view)
-                      }}
-                      className={`flex w-full items-start gap-2.5 rounded-xl px-2.5 py-2 text-left transition-colors ${
-                        activeItem ? 'bg-[#f4f4f5]' : 'hover:bg-[#f4f4f5]'
-                      }`}
-                    >
-                      <span
-                        className={`mt-0.5 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border ${
-                          activeItem
-                            ? 'border-[#d4d4d8] bg-white text-[#18181b]'
-                            : 'border-[#eceef1] bg-[#fafafa] text-[#52525b]'
-                        }`}
-                        aria-hidden
-                      >
-                        <Icon size={15} strokeWidth={1.75} />
-                      </span>
-                      <span className="min-w-0 flex-1">
-                        <span className="block text-[13px] font-medium leading-tight text-[#18181b]">
-                          {title}
-                        </span>
-                        <span className="mt-0.5 block text-[11.5px] leading-snug text-[#71717a]">
-                          {desc}
-                        </span>
-                      </span>
-                      {activeItem && (
-                        <Check size={14} className="mt-1 shrink-0 text-[#18181b]" aria-hidden />
-                      )}
-                    </button>
-                  )
-                })}
-                {moreMenu.length > 0 && <hr aria-hidden="true" className="my-1 border-[#f0f1f3]" />}
-                <div className="px-2.5 py-1.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="truncate text-[12.5px] font-medium text-[#18181b]">
-                      {currentUser?.displayName || currentUser?.username}
-                    </span>
-                    <span className="shrink-0 rounded bg-[#f4f4f5] px-1.5 py-0.5 text-[10.5px] font-medium text-[#52525b]">
-                      {roleLabel}
-                    </span>
-                  </div>
-                  {currentUser?.department && (
-                    <div className="mt-0.5 truncate text-[11px] text-[#71717a]">
-                      {currentUser.department}
-                    </div>
-                  )}
-                </div>
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setMoreMenuOpen(false)
-                    if (overrideDirty) {
-                      showToast('请先保存或放弃当前校准草稿。')
-                      return
-                    }
-                    logoutSession(queryClient)
-                  }}
-                  className="flex w-full items-center gap-2 rounded-xl px-2.5 py-1.5 text-left text-[12px] text-[#b91c1c] transition-colors hover:bg-[#fef2f2]"
-                >
-                  <LogOut size={14} className="shrink-0" aria-hidden />
-                  <span>退出登录</span>
-                </button>
-              </div>
-            </PopoverContent>
-          </Popover>
-        </div>
-      </aside>
-
-      {/* Region 2: Codex 风格可折叠上下文侧栏 (246px) */}
+      {/* 单一可折叠主侧栏（展开 240px 带中文标签 ↔ 收起 56px 带右侧 Tooltip） */}
       <aside
         id="hj-rail"
-        className={`sidebar${sidebarCollapsed ? ' is-collapsed' : ''}${navOpen ? ' open' : ''}`}
-        aria-label="岗位与会话导航"
+        className={`sidebar primary-sidebar${sidebarCollapsed ? ' is-rail-mini' : ''}${navOpen ? ' open' : ''}`}
+        aria-label="主工作区导航"
       >
         <div className="sidebar-head">
           <button
             type="button"
             className="brand-trigger"
             onClick={handleStartNewChat}
-            title="返回智能体首页"
+            title="返回智能助手首页"
           >
-            <span>HireJudge</span>
+            <span className="brand-mark" aria-hidden />
+            {!sidebarCollapsed && <span>HireJudge</span>}
           </button>
           <div className="sidebar-head-actions">
+            {!sidebarCollapsed && (
+              <button
+                type="button"
+                className={sidebarSearchOpen ? 'icon-btn is-active' : 'icon-btn'}
+                title="搜索历史对话"
+                aria-label="搜索历史对话"
+                aria-pressed={sidebarSearchOpen}
+                onClick={() => {
+                  setSidebarSearchOpen((v) => !v)
+                  if (sidebarSearchOpen) setSidebarKeyword('')
+                }}
+              >
+                <Search size={15} aria-hidden />
+              </button>
+            )}
             <button
               type="button"
               className="icon-btn"
-              title="收起侧边栏"
-              aria-label="收起侧边栏"
+              title={sidebarCollapsed ? '展开导航栏' : '收起导航栏'}
+              aria-label={sidebarCollapsed ? '展开导航栏' : '收起导航栏'}
+              aria-expanded={!sidebarCollapsed}
               onClick={() => {
-                setSidebarCollapsed(true)
+                setSidebarCollapsed((v) => !v)
                 setNavOpen(false)
               }}
             >
-              <PanelLeftClose size={15} aria-hidden />
-            </button>
-            <button
-              type="button"
-              className={sidebarSearchOpen ? 'icon-btn is-active' : 'icon-btn'}
-              title="搜索岗位与会话"
-              aria-label="搜索岗位与会话"
-              aria-pressed={sidebarSearchOpen}
-              onClick={() => {
-                setSidebarSearchOpen((v) => !v)
-                if (sidebarSearchOpen) setSidebarKeyword('')
-              }}
-            >
-              <Search size={15} aria-hidden />
+              {sidebarCollapsed ? <PanelLeft size={15} aria-hidden /> : <PanelLeftClose size={15} aria-hidden />}
             </button>
           </div>
         </div>
 
-        {sidebarSearchOpen && (
+        {!sidebarCollapsed && sidebarSearchOpen && (
           <div className="sidebar-search">
             <input
               type="search"
               value={sidebarKeyword}
               onChange={(e) => setSidebarKeyword(e.target.value)}
-              placeholder="过滤岗位或历史会话…"
-              aria-label="过滤岗位或历史会话"
+              placeholder="搜索历史对话…"
+              aria-label="搜索历史对话"
               autoFocus
             />
           </div>
         )}
 
         <div className="rail-scroll">
-          <div className="rail-quick">
-            <button type="button" className="nav-button" onClick={handleStartNewChat}>
-              <SquarePen className="icon" aria-hidden />
-              <span className="label">新聊天</span>
-            </button>
-            <button
-              type="button"
-              className="nav-button"
-              aria-current={activeWorkspaceView === 'screening' ? 'page' : undefined}
-              onClick={() => navigate('screening')}
-            >
-              <Users className="icon" aria-hidden />
-              <span className="label">候选人看板</span>
-              {funnel && funnel.totalCount > 0 && (
-                <span className="nav-pill-count" aria-label={`当前岗位 ${funnel.totalCount} 位候选人`}>
-                  {funnel.totalCount}
-                </span>
-              )}
-            </button>
-            <button
-              type="button"
-              className="nav-button"
-              aria-current={activeWorkspaceView === 'knowledge' ? 'page' : undefined}
-              onClick={() => navigate('knowledge')}
-            >
-              <BookOpen className="icon" aria-hidden />
-              <span className="label">企业知识库</span>
-            </button>
-            {canManageJobs && queueActiveCount > 0 && (
-              <button
-                type="button"
-                className="nav-button"
-                aria-current={activeWorkspaceView === 'queue' ? 'page' : undefined}
-                onClick={() => navigate('queue')}
-              >
-                <Clock className="icon" aria-hidden />
-                <span className="label">上传队列</span>
-                <span className="nav-pill-count">{queueActiveCount}</span>
+          {/* 主工作区模块导航 */}
+          <nav className="rail-quick" aria-label="核心工作区">
+            {primaryNav.map(({ view, title, icon: Icon }) => {
+              const isCurrent = activeWorkspaceView === view
+              const btn = (
+                <button
+                  key={view}
+                  type="button"
+                  className="nav-button"
+                  aria-label={title}
+                  aria-current={isCurrent ? 'page' : undefined}
+                  onClick={() => navigate(view)}
+                >
+                  <Icon className="icon" aria-hidden />
+                  {!sidebarCollapsed && <span className="label">{title}</span>}
+                  {!sidebarCollapsed && view === 'screening' && funnel && funnel.totalCount > 0 && (
+                    <span className="nav-pill-count" aria-label={`当前岗位 ${funnel.totalCount} 位候选人`}>
+                      {funnel.totalCount}
+                    </span>
+                  )}
+                </button>
+              )
+              if (sidebarCollapsed) {
+                return (
+                  <Tooltip key={view}>
+                    <TooltipTrigger asChild>{btn}</TooltipTrigger>
+                    <TooltipContent
+                      side="right"
+                      sideOffset={8}
+                      className="rounded-full border-0 bg-[#18181b] px-2.5 py-1 text-[11.5px] font-medium text-white shadow-md"
+                    >
+                      {title}
+                    </TooltipContent>
+                  </Tooltip>
+                )
+              }
+              return btn
+            })}
+
+            {!sidebarCollapsed && (
+              <button type="button" className="nav-button" onClick={handleStartNewChat}>
+                <SquarePen className="icon" aria-hidden />
+                <span className="label">新建对话</span>
               </button>
             )}
-          </div>
-
-          {/* 移动端菜单（桌面端由最左图标条承载） */}
-          <nav className="rail-group mobile-nav-group" aria-label="工作区模块">
-            <div className="rail-group-head">
-              <span className="rail-label">工作区</span>
-            </div>
-            {menu.map(({ view, title, icon: Icon }) => (
-              <button
-                type="button"
-                className="nav-button"
-                key={view}
-                aria-current={activeWorkspaceView === view ? 'page' : undefined}
-                onClick={() => {
-                  navigate(view)
-                }}
-              >
-                <Icon className="icon" aria-hidden />
-                <span className="label">{title}</span>
-              </button>
-            ))}
-            <button
-              type="button"
-              className="nav-button"
-              aria-current={activeWorkspaceView === 'queue' ? 'page' : undefined}
-              onClick={() => navigate('queue')}
-            >
-              <Clock className="icon" aria-hidden />
-              <span className="label">上传队列</span>
-            </button>
           </nav>
 
-          {/* 最近会话（每条右侧三点下拉菜单：重命名 / 置顶 / 删除，持久化于 PostgreSQL） */}
-          <div className="rail-group">
-            <div className="rail-group-head">
-              <span className="rail-label">最近</span>
-              <button
-                type="button"
-                className="icon-btn"
-                title="新建会话"
-                aria-label="新建会话"
-                onClick={handleStartNewChat}
-              >
-                <Plus size={14} aria-hidden />
-              </button>
-            </div>
-            {recentThreads.length ? (
-              recentThreads.map((thread) => {
-                const isRenaming = renamingSidebarId === thread.id
-                const isMenuOpen = threadMenuOpenId === thread.id
-                const commitSidebarRename = () => {
-                  const next = sidebarRenameDraft.trim()
-                  setRenamingSidebarId(null)
-                  if (next && next !== thread.title) {
-                    setRenameThreadRequest((prev) => ({
-                      id: thread.id,
-                      title: next,
-                      seq: (prev?.seq ?? 0) + 1,
-                    }))
-                  }
-                }
-                return (
-                  <div
-                    className={`nav-row has-more-menu${thread.pinned ? ' is-pinned' : ''}${
-                      isMenuOpen ? ' is-menu-open' : ''
-                    }`}
-                    key={thread.id}
+          {/* 制度与管理次级导航（仅对有权限角色展示） */}
+          {secondaryNav.length > 0 && (
+            <nav className="rail-group" aria-label="制度与系统管理">
+              {!sidebarCollapsed && (
+                <div className="rail-group-head">
+                  <span className="rail-label">管理与制度</span>
+                </div>
+              )}
+              {secondaryNav.map(({ view, title, icon: Icon }) => {
+                const isCurrent = activeWorkspaceView === view
+                const btn = (
+                  <button
+                    key={view}
+                    type="button"
+                    className="nav-button"
+                    aria-label={title}
+                    aria-current={isCurrent ? 'page' : undefined}
+                    onClick={() => navigate(view)}
                   >
-                    {isRenaming ? (
-                      <input
-                        type="text"
-                        className="nav-rename-input"
-                        value={sidebarRenameDraft}
-                        maxLength={60}
-                        autoFocus
-                        aria-label="重命名会话标题"
-                        onFocus={(e) => e.currentTarget.select()}
-                        onChange={(e) => setSidebarRenameDraft(e.target.value)}
-                        onBlur={commitSidebarRename}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter') {
-                            e.preventDefault()
-                            commitSidebarRename()
-                          } else if (e.key === 'Escape') {
-                            e.preventDefault()
-                            setRenamingSidebarId(null)
-                          }
-                        }}
-                      />
-                    ) : (
-                      <>
-                        <button
-                          type="button"
-                          className="nav-button recent"
-                          aria-current={
-                            activeWorkspaceView === 'agent' && recent?.active === thread.id
-                              ? 'true'
-                              : undefined
-                          }
-                          onClick={() => {
-                            if (navigate('agent')) {
-                              setThreadRequest((prev) => ({ id: thread.id, seq: (prev?.seq ?? 0) + 1 }))
+                    <Icon className="icon" aria-hidden />
+                    {!sidebarCollapsed && <span className="label">{title}</span>}
+                  </button>
+                )
+                if (sidebarCollapsed) {
+                  return (
+                    <Tooltip key={view}>
+                      <TooltipTrigger asChild>{btn}</TooltipTrigger>
+                      <TooltipContent
+                        side="right"
+                        sideOffset={8}
+                        className="rounded-full border-0 bg-[#18181b] px-2.5 py-1 text-[11.5px] font-medium text-white shadow-md"
+                      >
+                        {title}
+                      </TooltipContent>
+                    </Tooltip>
+                  )
+                }
+                return btn
+              })}
+            </nav>
+          )}
+
+          {/* 最近对话（收起态隐藏，展开态清晰列表） */}
+          {!sidebarCollapsed && (
+            <div className="rail-group">
+              <div className="rail-group-head">
+                <span className="rail-label">最近对话</span>
+                <button
+                  type="button"
+                  className="icon-btn"
+                  title="新建对话"
+                  aria-label="新建对话"
+                  onClick={handleStartNewChat}
+                >
+                  <Plus size={14} aria-hidden />
+                </button>
+              </div>
+              {recentThreads.length ? (
+                recentThreads.map((thread) => {
+                  const isRenaming = renamingSidebarId === thread.id
+                  const isMenuOpen = threadMenuOpenId === thread.id
+                  const commitSidebarRename = () => {
+                    const next = sidebarRenameDraft.trim()
+                    setRenamingSidebarId(null)
+                    if (next && next !== thread.title) {
+                      setRenameThreadRequest((prev) => ({
+                        id: thread.id,
+                        title: next,
+                        seq: (prev?.seq ?? 0) + 1,
+                      }))
+                    }
+                  }
+                  return (
+                    <div
+                      className={`nav-row has-more-menu${thread.pinned ? ' is-pinned' : ''}${
+                        isMenuOpen ? ' is-menu-open' : ''
+                      }`}
+                      key={thread.id}
+                    >
+                      {isRenaming ? (
+                        <input
+                          type="text"
+                          className="nav-rename-input"
+                          value={sidebarRenameDraft}
+                          maxLength={60}
+                          autoFocus
+                          aria-label="重命名对话标题"
+                          onFocus={(e) => e.currentTarget.select()}
+                          onChange={(e) => setSidebarRenameDraft(e.target.value)}
+                          onBlur={commitSidebarRename}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault()
+                              commitSidebarRename()
+                            } else if (e.key === 'Escape') {
+                              e.preventDefault()
+                              setRenamingSidebarId(null)
                             }
                           }}
-                          title={thread.title}
-                        >
-                          <span className="label">{thread.title}</span>
-                          {thread.streaming && (
-                            <span
-                              className="ml-auto inline-flex h-2 w-2 shrink-0 rounded-full bg-emerald-500 animate-pulse"
-                              aria-label="后台运行中"
-                              title="后台并行执行中"
-                            />
-                          )}
-                        </button>
-                        {!thread.streaming && (
-                          <div className="nav-row-more-wrap">
-                            {thread.pinned && (
+                        />
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            className="nav-button recent"
+                            aria-current={
+                              activeWorkspaceView === 'agent' && recent?.active === thread.id
+                                ? 'true'
+                                : undefined
+                            }
+                            onClick={() => {
+                              if (navigate('agent')) {
+                                setThreadRequest((prev) => ({ id: thread.id, seq: (prev?.seq ?? 0) + 1 }))
+                              }
+                            }}
+                            title={thread.title}
+                          >
+                            <span className="label">{thread.title}</span>
+                            {thread.streaming && (
                               <span
-                                className="nav-pin-indicator"
-                                title="已置顶"
-                                aria-label="已置顶"
-                              >
-                                <Pin size={11.5} aria-hidden />
-                              </span>
+                                className="ml-auto inline-flex h-2 w-2 shrink-0 rounded-full bg-emerald-500 animate-pulse"
+                                aria-label="后台运行中"
+                                title="后台并行执行中"
+                              />
                             )}
-                            <Popover
-                              open={isMenuOpen}
-                              onOpenChange={(open) => setThreadMenuOpenId(open ? thread.id : null)}
-                            >
-                              <PopoverTrigger asChild>
-                                <button
-                                  type="button"
-                                  className="nav-row-more-btn"
-                                  aria-label={`更多会话操作 ${thread.title}`}
-                                  title="更多操作"
-                                  onClick={(event) => event.stopPropagation()}
+                          </button>
+                          {!thread.streaming && (
+                            <div className="nav-row-more-wrap">
+                              {thread.pinned && (
+                                <span
+                                  className="nav-pin-indicator"
+                                  title="已置顶"
+                                  aria-label="已置顶"
                                 >
-                                  <MoreHorizontal size={14} aria-hidden />
-                                </button>
-                              </PopoverTrigger>
-                              <PopoverContent
-                                side="right"
-                                align="start"
-                                sideOffset={6}
-                                className="w-[144px] rounded-xl border border-[#e4e5e9] bg-white p-1 shadow-xl"
+                                  <Pin size={11.5} aria-hidden />
+                                </span>
+                              )}
+                              <Popover
+                                open={isMenuOpen}
+                                onOpenChange={(open) => setThreadMenuOpenId(open ? thread.id : null)}
                               >
-                                <button
-                                  type="button"
-                                  onClick={(event) => {
-                                    event.stopPropagation()
-                                    setThreadMenuOpenId(null)
-                                    setSidebarRenameDraft(thread.title)
-                                    setRenamingSidebarId(thread.id)
-                                  }}
-                                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-[#18181b] hover:bg-[#f4f4f5]"
+                                <PopoverTrigger asChild>
+                                  <button
+                                    type="button"
+                                    className="nav-row-more-btn"
+                                    aria-label={`更多对话操作 ${thread.title}`}
+                                    title="更多操作"
+                                    onClick={(event) => event.stopPropagation()}
+                                  >
+                                    <MoreHorizontal size={14} aria-hidden />
+                                  </button>
+                                </PopoverTrigger>
+                                <PopoverContent
+                                  side="right"
+                                  align="start"
+                                  sideOffset={6}
+                                  className="w-[144px] rounded-xl border border-[#e4e5e9] bg-white p-1 shadow-xl"
                                 >
-                                  <Pencil size={13} className="text-[#52525b]" aria-hidden />
-                                  <span>重命名</span>
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={(event) => {
-                                    event.stopPropagation()
-                                    setThreadMenuOpenId(null)
-                                    setPinThreadRequest((prev) => ({
-                                      id: thread.id,
-                                      pinned: !thread.pinned,
-                                      seq: (prev?.seq ?? 0) + 1,
-                                    }))
-                                  }}
-                                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-[#18181b] hover:bg-[#f4f4f5]"
-                                >
-                                  <Pin size={13} className="text-[#52525b]" aria-hidden />
-                                  <span>{thread.pinned ? '取消置顶' : '置顶'}</span>
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={(event) => {
-                                    event.stopPropagation()
-                                    setThreadMenuOpenId(null)
-                                    setDeleteThreadRequest((prev) => ({
-                                      id: thread.id,
-                                      seq: (prev?.seq ?? 0) + 1,
-                                    }))
-                                  }}
-                                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-[#dc2626] hover:bg-[#fef2f2]"
-                                >
-                                  <Trash2 size={13} aria-hidden />
-                                  <span>删除</span>
-                                </button>
-                              </PopoverContent>
-                            </Popover>
-                          </div>
-                        )}
-                      </>
-                    )}
-                  </div>
-                )
-              })
-            ) : (
-              <p className="rail-empty">{kw ? '无匹配会话' : '开始对话后显示'}</p>
+                                  <button
+                                    type="button"
+                                    onClick={(event) => {
+                                      event.stopPropagation()
+                                      setThreadMenuOpenId(null)
+                                      setSidebarRenameDraft(thread.title)
+                                      setRenamingSidebarId(thread.id)
+                                    }}
+                                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-[#18181b] hover:bg-[#f4f4f5]"
+                                  >
+                                    <Pencil size={13} className="text-[#52525b]" aria-hidden />
+                                    <span>重命名</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={(event) => {
+                                      event.stopPropagation()
+                                      setThreadMenuOpenId(null)
+                                      setPinThreadRequest((prev) => ({
+                                        id: thread.id,
+                                        pinned: !thread.pinned,
+                                        seq: (prev?.seq ?? 0) + 1,
+                                      }))
+                                    }}
+                                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-[#18181b] hover:bg-[#f4f4f5]"
+                                  >
+                                    <Pin size={13} className="text-[#52525b]" aria-hidden />
+                                    <span>{thread.pinned ? '取消置顶' : '置顶'}</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={(event) => {
+                                      event.stopPropagation()
+                                      setThreadMenuOpenId(null)
+                                      setDeleteThreadRequest((prev) => ({
+                                        id: thread.id,
+                                        seq: (prev?.seq ?? 0) + 1,
+                                      }))
+                                    }}
+                                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-[#dc2626] hover:bg-[#fef2f2]"
+                                  >
+                                    <Trash2 size={13} aria-hidden />
+                                    <span>删除</span>
+                                  </button>
+                                </PopoverContent>
+                              </Popover>
+                            </div>
+                          )}
+                        </>
+                      )}
+                    </div>
+                  )
+                })
+              ) : (
+                <p className="rail-empty">{kw ? '无匹配对话' : '开始提问后自动记录'}</p>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* 侧栏底部：非打断任务进度胶囊 + 当前账号名片 */}
+        <div className="sidebar-foot">
+          {canManageJobs && (queueActiveCount > 0 || activeBatchIds.length > 0) && (
+            <button
+              type="button"
+              className={`sidebar-queue-pill${queueActiveCount > 0 ? ' is-running' : ''}`}
+              title="查看简历筛选进度（不离开当前页面）"
+              onClick={() => toggleIsland()}
+            >
+              <Clock size={14} className="shrink-0" aria-hidden />
+              {!sidebarCollapsed && (
+                <span className="truncate">
+                  {queueActiveCount > 0 ? `正在筛选 ${queueActiveCount} 份简历…` : '查看近期上传进度'}
+                </span>
+              )}
+              {queueActiveCount > 0 && (
+                <span className="nav-pill-count">{queueActiveCount}</span>
+              )}
+            </button>
+          )}
+
+          <button
+            type="button"
+            className="sidebar-user-btn"
+            onClick={() => setAuthOpen(true)}
+            title={`${currentUser?.displayName || currentUser?.username} · ${roleLabel}`}
+          >
+            <span className={hr ? 'role-dot admin' : 'role-dot'} aria-hidden />
+            {!sidebarCollapsed && (
+              <span className="min-w-0 flex-1 text-left">
+                <span className="block truncate text-[12.5px] font-medium leading-tight text-[#18181b]">
+                  {currentUser?.displayName || currentUser?.username}
+                </span>
+                <span className="block truncate text-[11px] leading-tight text-[#71717a]">
+                  {roleLabel}
+                </span>
+              </span>
             )}
-          </div>
+          </button>
         </div>
       </aside>
 
-      {/* Region 3 & 4: 主工作区 + 可折叠右侧上下文检视分栏 */}
+      {/* 主工作区 + 可折叠右侧上下文检视分栏 */}
       <div className="workspace">
         <header className={isAgentHome ? 'top is-home' : 'top'}>
           <div className="top-left">
@@ -1345,15 +1102,20 @@ function WorkbenchShell() {
               <Menu size={16} aria-hidden />
             </button>
 
-            {sidebarCollapsed && (
+            {activeWorkspaceView === 'agent' && returnToCandidate && (
               <button
                 type="button"
-                className="icon-btn"
-                title="展开侧边栏"
-                aria-label="展开侧边栏"
-                onClick={() => setSidebarCollapsed(false)}
+                className="return-candidate-pill"
+                onClick={() => {
+                  const target = returnToCandidate
+                  setReturnToCandidate(null)
+                  if (navigate('screening', target.jobId)) {
+                    openDrawer(target.candidateId)
+                  }
+                }}
               >
-                <PanelLeft size={16} aria-hidden />
+                <ArrowLeft size={13} aria-hidden />
+                <span>返回「{returnToCandidate.name}」简历核验</span>
               </button>
             )}
 
@@ -1367,7 +1129,7 @@ function WorkbenchShell() {
                     value={headerRenameDraft}
                     maxLength={60}
                     autoFocus
-                    aria-label="编辑当前会话名称"
+                    aria-label="编辑当前对话名称"
                     onFocus={(e) => e.currentTarget.select()}
                     onChange={(e) => setHeaderRenameDraft(e.target.value)}
                     onBlur={() => {
@@ -1395,8 +1157,8 @@ function WorkbenchShell() {
                   <button
                     type="button"
                     className="top-title-editable"
-                    title="点击重命名当前会话"
-                    aria-label={`点击重命名会话：${activeThreadObj.title}`}
+                    title="点击重命名当前对话"
+                    aria-label={`点击重命名对话：${activeThreadObj.title}`}
                     onClick={() => {
                       setHeaderRenameDraft(activeThreadObj.title)
                       setEditingHeaderTitle(true)
@@ -1436,13 +1198,13 @@ function WorkbenchShell() {
                         <button
                           type="button"
                           className={`top-job-switcher${topJobMenuOpen ? ' is-open' : ''}`}
-                          aria-label="查看、切换或新建招聘岗位"
+                          aria-label="切换招聘岗位"
                           aria-haspopup="listbox"
                           aria-expanded={topJobMenuOpen}
                         >
                           <JdIcon className="h-[14px] w-[14px] shrink-0 text-[#52525b]" />
                           <span className="top-job-switcher-label">
-                            {activeJob ? activeJob.title : '暂无岗位 · 新建'}
+                            {activeJob ? activeJob.title : '暂无岗位'}
                           </span>
                           <span className="top-job-switcher-count">{jobs.length}</span>
                           <ChevronDown size={13} className="top-job-switcher-chevron shrink-0" aria-hidden />
@@ -1455,7 +1217,7 @@ function WorkbenchShell() {
                         className="hj-floating-menu w-[308px] rounded-2xl border border-[#e4e5e9] bg-white p-2 shadow-[0_12px_36px_-8px_rgba(15,23,42,0.14),0_2px_6px_rgba(15,23,42,0.05)]"
                       >
                         <div className="flex items-center justify-between px-2 pb-1.5 pt-0.5 text-[11.5px] font-medium text-[#71717a]">
-                          <span>全部招聘岗位 JD（{jobs.length}）</span>
+                          <span>{canManageJobs ? `全部招聘岗位（${jobs.length}）` : `已分配岗位（${jobs.length}）`}</span>
                           <button
                             type="button"
                             onClick={() => {
@@ -1464,7 +1226,7 @@ function WorkbenchShell() {
                             }}
                             className="text-[11px] font-medium text-[#52525b] hover:text-[#18181b] hover:underline"
                           >
-                            管理全部岗位
+                            岗位与候选人
                           </button>
                         </div>
                         {jobs.length > 3 && (
@@ -1531,41 +1293,45 @@ function WorkbenchShell() {
                                       <Check size={14} className="mt-0.5 shrink-0 text-[#18181b]" aria-hidden />
                                     )}
                                   </button>
-                                  <button
-                                    type="button"
-                                    title={`编辑岗位：${job.title}`}
-                                    aria-label={`编辑岗位 ${job.title}`}
-                                    onClick={(e) => {
-                                      e.stopPropagation()
-                                      setTopJobMenuOpen(false)
-                                      openEditJobFlow(job)
-                                    }}
-                                    className="mt-1 inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[#71717a] opacity-70 transition-colors hover:bg-white hover:text-[#18181b] hover:opacity-100"
-                                  >
-                                    <Pencil size={12} aria-hidden />
-                                  </button>
+                                  {canManageJobs && (
+                                    <button
+                                      type="button"
+                                      title={`编辑岗位：${job.title}`}
+                                      aria-label={`编辑岗位 ${job.title}`}
+                                      onClick={(e) => {
+                                        e.stopPropagation()
+                                        setTopJobMenuOpen(false)
+                                        openEditJobFlow(job)
+                                      }}
+                                      className="mt-1 inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[#71717a] opacity-70 transition-colors hover:bg-white hover:text-[#18181b] hover:opacity-100"
+                                    >
+                                      <Pencil size={12} aria-hidden />
+                                    </button>
+                                  )}
                                 </div>
                               )
                             })
                           ) : (
                             <div className="px-2 py-4 text-center text-[12px] text-[#71717a]">
-                              {jobs.length === 0 ? '暂无在招岗位，点击下方立即新建' : '未找到匹配的岗位'}
+                              {jobs.length === 0 ? '暂无在招岗位' : '未找到匹配的岗位'}
                             </div>
                           )}
                         </div>
-                        <div className="mt-1.5 border-t border-[#f0f1f3] pt-1.5">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setTopJobMenuOpen(false)
-                              openCreateJobFlow()
-                            }}
-                            className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left text-[12.5px] font-medium text-[#18181b] transition-colors hover:bg-[#f4f4f5]"
-                          >
-                            <Plus size={14} aria-hidden />
-                            <span>新建岗位 JD</span>
-                          </button>
-                        </div>
+                        {canManageJobs && (
+                          <div className="mt-1.5 border-t border-[#f0f1f3] pt-1.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setTopJobMenuOpen(false)
+                                openCreateJobFlow()
+                              }}
+                              className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left text-[12.5px] font-medium text-[#18181b] transition-colors hover:bg-[#f4f4f5]"
+                            >
+                              <Plus size={14} aria-hidden />
+                              <span>新建岗位 JD</span>
+                            </button>
+                          </div>
+                        )}
                       </PopoverContent>
                     </Popover>
                   </>
@@ -1575,22 +1341,12 @@ function WorkbenchShell() {
           </div>
 
           <div className="top-right">
-            <button
-              type="button"
-              className="role-button hide-when-rail-open"
-              onClick={() => setAuthOpen(true)}
-            >
-              <span className={hr ? 'role-dot admin' : 'role-dot'} aria-hidden />
-              <span>{currentUser?.displayName || roleLabel}</span>
-              <ChevronDown size={13} aria-hidden />
-            </button>
-
             {activeWorkspaceView === 'agent' && (
               <button
                 type="button"
                 className={inspectorOpen ? 'icon-btn is-active' : 'icon-btn'}
-                title={inspectorOpen ? '收起右侧岗位上下文栏' : '展开右侧岗位上下文栏'}
-                aria-label={inspectorOpen ? '收起右侧岗位上下文栏' : '展开右侧岗位上下文栏'}
+                title={inspectorOpen ? '收起右侧岗位参考栏' : '展开右侧岗位参考栏'}
+                aria-label={inspectorOpen ? '收起右侧岗位参考栏' : '展开右侧岗位参考栏'}
                 aria-pressed={inspectorOpen}
                 onClick={() => setInspectorOpen((v) => !v)}
               >
@@ -1618,11 +1374,6 @@ function WorkbenchShell() {
                 if (navigate('offers')) setOfferCenterTab('offers')
               }}
               onDataMutated={refreshFeedAndDetail}
-              executionMode={executionMode}
-              turboRemainingMin={turboRemainingMin}
-              switchingMode={switchingMode}
-              onSelectExecutionMode={(mode) => void applyExecutionMode(mode)}
-              onRequestAdminLogin={() => setAuthOpen(true)}
               onSelectJob={(id) => setActiveJobId(id)}
             />
 
@@ -1656,7 +1407,7 @@ function WorkbenchShell() {
                       if (viewingJobId) void feedQuery.refetch()
                     }}
                     onUpload={() => fileInputRef.current?.click()}
-                    onRules={() => setRulesOpen(true)}
+                    onRules={() => setRulesViewOpen(true)}
                     onSelectJob={(jobId) => {
                       if (isViewingArchived) {
                         if (overrideDirty) {
@@ -1688,9 +1439,6 @@ function WorkbenchShell() {
 
                 {activeWorkspaceView === 'talent_pool' && canViewTalentPool && (
                   <section className="page">
-                    <header className="page-head">
-                      <h1>人才库</h1>
-                    </header>
                     <div className="business-view">
                       <TalentPoolView jobs={jobs} onRevived={refreshFeedAndDetail} />
                     </div>
@@ -1699,24 +1447,18 @@ function WorkbenchShell() {
 
                 {activeWorkspaceView === 'offers' && canViewOffers && (
                   <section className="page">
-                    <header className="page-head">
-                      <h1>{sectionName}</h1>
-                    </header>
                     <div className="business-view">
-                      <OfferAndOutboxView onOfferChanged={refreshFeedAndDetail} />
+                      <OfferAndOutboxView jobs={jobs} onOfferChanged={refreshFeedAndDetail} />
                     </div>
                   </section>
                 )}
 
-                {activeWorkspaceView === 'knowledge' && (
+                {activeWorkspaceView === 'knowledge' && canViewKnowledge && (
                   <KnowledgeAndMemoryView onRequestAdminLogin={() => setAuthOpen(true)} />
                 )}
 
                 {activeWorkspaceView === 'governance' && canViewGovernance && (
                   <section className="page">
-                    <header className="page-head">
-                      <h1>安全与评测</h1>
-                    </header>
                     <div className="business-view">
                       <GovernanceAndEvalView />
                     </div>
@@ -1735,33 +1477,6 @@ function WorkbenchShell() {
                 )}
               </div>
             )}
-
-            {/* QueueIsland 保持常驻挂载以实时同步上传队列计数，非队列视图下隐藏 */}
-            <div className="page-scroll" hidden={activeWorkspaceView !== 'queue'}>
-              <section className="page queue-page">
-                <header className="page-head">
-                  <div>
-                    <p className="kicker">工作台</p>
-                    <h1>上传队列</h1>
-                    <p>查看每份简历的解析、脱敏和评分进度。</p>
-                  </div>
-                  {hr && (
-                    <button
-                      type="button"
-                      className="button primary"
-                      onClick={() => fileInputRef.current?.click()}
-                    >
-                      上传简历
-                    </button>
-                  )}
-                </header>
-                <QueueIsland
-                  embedded
-                  onBatchUpdated={refreshFeedAndDetail}
-                  onActiveCountChange={setQueueActiveCount}
-                />
-              </section>
-            </div>
           </main>
 
           {activeWorkspaceView === 'agent' && (
@@ -1774,12 +1489,21 @@ function WorkbenchShell() {
               loading={feedIsLoading}
               onClose={() => setInspectorOpen(false)}
               onOpenFullView={() => navigate('screening')}
-              onOpenRules={() => setRulesOpen(true)}
+              onOpenRules={() => {
+                if (activeJob && canManageJobs) openEditJobFlow(activeJob)
+                else setRulesViewOpen(true)
+              }}
               onUpload={() => fileInputRef.current?.click()}
             />
           )}
         </div>
       </div>
+
+      {/* 非模态筛选进度浮层（常驻以保持队列轮询同步，展开时不打断当前页面） */}
+      <QueueIsland
+        onBatchUpdated={refreshFeedAndDetail}
+        onActiveCountChange={setQueueActiveCount}
+      />
 
       <input
         type="file"
@@ -1794,6 +1518,7 @@ function WorkbenchShell() {
         }}
       />
 
+      {/* 存在异常拦截文件时才展示上传确认框 */}
       <Dialog
         open={Boolean(upload && !authOpen)}
         onOpenChange={(open) => {
@@ -1805,8 +1530,8 @@ function WorkbenchShell() {
       >
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>批量筛选简历</DialogTitle>
-            <DialogDescription>确认目标岗位后提交简历。</DialogDescription>
+            <DialogTitle>核对待筛选简历</DialogTitle>
+            <DialogDescription>部分文件未通过格式、大小或去重检查，其余有效文件可直接提交筛选。</DialogDescription>
           </DialogHeader>
           {upload && (
             <form
@@ -1817,13 +1542,13 @@ function WorkbenchShell() {
               }}
             >
               <div className="grid gap-1.5 text-sm">
-                <span className="text-[12.5px] font-medium text-[#3f3f46]">目标岗位 JD</span>
+                <span className="text-[12.5px] font-medium text-[#3f3f46]">目标岗位</span>
                 <Popover open={uploadJobPickerOpen} onOpenChange={setUploadJobPickerOpen}>
                   <PopoverTrigger asChild>
                     <button
                       type="button"
                       disabled={uploading}
-                      aria-label="选择目标岗位 JD"
+                      aria-label="选择目标岗位"
                       aria-expanded={uploadJobPickerOpen}
                       className="flex h-10 w-full items-center gap-2 rounded-xl border border-[#dcdde2] bg-white px-3 text-left text-[13px] font-medium text-[#18181b] transition-colors hover:border-[#c4c7cf] hover:bg-[#fafafa] disabled:opacity-50"
                     >
@@ -1870,11 +1595,6 @@ function WorkbenchShell() {
                               >
                                 {job.title}
                               </span>
-                              {job.capabilities.length > 0 && (
-                                <span className="mt-0.5 block truncate text-[11px] text-[#71717a]">
-                                  {job.capabilities.slice(0, 3).join(' · ')}
-                                </span>
-                              )}
                             </span>
                             {isSel && (
                               <Check size={14} className="mt-0.5 shrink-0 text-[#18181b]" aria-hidden />
@@ -1886,40 +1606,36 @@ function WorkbenchShell() {
                   </PopoverContent>
                 </Popover>
               </div>
-              <p role="status">
+              <p role="status" className="text-xs text-[#3f3f46]">
                 {upload.check
-                  ? '已选 ' + upload.check.validFiles.length + ' 份有效简历。'
+                  ? `有效简历 ${upload.check.validFiles.length} 份`
                   : upload.error
                     ? ''
-                    : '正在预检 ' + upload.count + ' 份简历…'}
+                    : `正在预检 ${upload.count} 份文件…`}
               </p>
-              {upload.check && (
-                <ul className="max-h-52 overflow-auto rounded-md border border-border-subtle text-sm">
+              {upload.check && upload.check.validFiles.length > 0 && (
+                <ul className="max-h-44 overflow-auto rounded-md border border-border-subtle text-xs">
                   {upload.check.validFiles.map(({ file, sha256 }, index) => (
                     <li
                       className="break-all border-b border-border-subtle px-3 py-2 last:border-b-0"
                       key={sha256 || index}
                     >
-                      {hr ? file.name : '简历 ' + (index + 1)}
+                      {file.name}
                     </li>
                   ))}
                 </ul>
               )}
               {upload.check && upload.check.rejectedReasons.length > 0 && (
-                <div role="status" className="text-xs text-warning-fg">
-                  {hr ? (
-                    <ul className="max-h-24 overflow-auto">
-                      {upload.check.rejectedReasons.map((reason, index) => (
-                        <li key={index}>{reason}</li>
-                      ))}
-                    </ul>
-                  ) : (
-                    '部分文件未通过格式、大小或重复检查。'
-                  )}
+                <div role="status" className="rounded-lg border border-[#fde68a] bg-[#fffbeb] p-2.5 text-xs text-[#92400e]">
+                  <ul className="max-h-28 space-y-1 overflow-auto">
+                    {upload.check.rejectedReasons.map((reason, index) => (
+                      <li key={index}>{reason}</li>
+                    ))}
+                  </ul>
                 </div>
               )}
               {upload.error && (
-                <p role="alert" className="text-danger-fg">
+                <p role="alert" className="text-xs text-danger-fg">
                   {upload.error}
                 </p>
               )}
@@ -1928,7 +1644,7 @@ function WorkbenchShell() {
                 className="rounded-lg bg-[#18181b] px-4 py-2 text-sm font-medium text-white hover:bg-[#27272a] disabled:opacity-50"
                 disabled={!upload.check?.validFiles.length || uploading}
               >
-                {uploading ? '正在提交…' : hr ? '开始筛选' : '登录 HR 后继续'}
+                {uploading ? '正在提交…' : `继续筛选 ${upload.check?.validFiles.length ?? 0} 份有效简历`}
               </button>
             </form>
           )}
@@ -1948,7 +1664,7 @@ function WorkbenchShell() {
             <div className="rounded-xl border border-[#e4e5e9] bg-[#fafafa] px-3.5 py-2.5 text-xs text-[#52525b]">
               {canManageJobs
                 ? '当前账号拥有岗位配置、简历筛选与通知发信权限；简历送入外部大模型前均已自动脱敏。'
-                : `当前角色（${roleLabel}）可访问已分配岗位并直接查看候选人实名信息；简历送入外部大模型前均已自动脱敏。`}
+                : `当前角色（${roleLabel}）可查看已分配岗位与候选人实名简历；简历送入外部大模型前均已自动脱敏。`}
             </div>
             <button
               type="button"
@@ -1966,22 +1682,55 @@ function WorkbenchShell() {
         </DialogContent>
       </Dialog>
 
-      <Dialog open={rulesOpen} onOpenChange={setRulesOpen}>
-        <DialogContent className="max-w-[min(94vw,600px)]">
+      {/* 面试官/审批主管只读查看岗位标准弹窗（替代冗余 JdWeightSidebar） */}
+      <Dialog open={rulesViewOpen} onOpenChange={setRulesViewOpen}>
+        <DialogContent className="max-w-[min(92vw,540px)]">
           <DialogHeader>
-            <DialogTitle>岗位筛选规则</DialogTitle>
+            <DialogTitle>{viewingJob?.title ?? '岗位评估标准'}</DialogTitle>
+            <DialogDescription>
+              {viewingJob?.department || '综合业务部'} · 当前岗位的筛选权重与任职门槛
+            </DialogDescription>
           </DialogHeader>
-          <div className="max-h-[72dvh] overflow-auto">
-            <JdWeightSidebar
-              embedded
-              jobs={jobs}
-              activeJob={activeJob}
-              hasAnyOverrides={hasAnyOverrides}
-              isRecalculating={isRecalculating}
-              onSelectJob={setActiveJobId}
-              onRecalculate={handleRecalculateWeights}
-            />
-          </div>
+          {viewingJob && (
+            <div className="space-y-3.5 text-xs text-[#3f3f46]">
+              <div className="grid grid-cols-4 gap-2">
+                {(['skill', 'project', 'experience', 'education'] as const).map((k) => (
+                  <div key={k} className="rounded-xl border border-[#e4e5e9] bg-[#fafafa] px-2.5 py-2 text-center">
+                    <div className="text-[11px] text-[#71717a]">{DIMENSION_LABELS[k]}</div>
+                    <div className="mt-0.5 font-mono text-sm font-semibold text-[#18181b]">
+                      {Math.round(viewingJob.weights[k])}%
+                    </div>
+                  </div>
+                ))}
+              </div>
+              {viewingJob.capabilities.length > 0 && (
+                <div>
+                  <div className="mb-1.5 font-medium text-[#18181b]">核心考察能力</div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {viewingJob.capabilities.map((cap) => (
+                      <span key={cap} className="rounded-md border border-[#e4e5e9] bg-[#fafafa] px-2 py-0.5">
+                        {cap}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
+              {viewingJob.hardGatesSummary && (
+                <div>
+                  <div className="mb-1 font-medium text-[#18181b]">硬门槛条件</div>
+                  <p className="leading-relaxed text-[#52525b]">{viewingJob.hardGatesSummary}</p>
+                </div>
+              )}
+              {viewingJob.description && (
+                <div>
+                  <div className="mb-1 font-medium text-[#18181b]">岗位职责与要求</div>
+                  <pre className="max-h-52 overflow-auto whitespace-pre-wrap rounded-xl border border-[#e4e5e9] bg-[#fafafa] p-3 font-sans leading-relaxed text-[#3f3f46]">
+                    {viewingJob.description}
+                  </pre>
+                </div>
+              )}
+            </div>
+          )}
         </DialogContent>
       </Dialog>
 
@@ -1991,6 +1740,8 @@ function WorkbenchShell() {
           mode={mail.mode}
           jobId={mail.jobId}
           jobTitle={activeJob?.title ?? ''}
+          defaultNote={mail.defaultNote}
+          defaultRejectStage={mail.defaultRejectStage}
           selectedCandidates={
             mail.jobId === selectedJobId
               ? candidates.filter((person) => mail.ids.includes(person.id))
@@ -2018,18 +1769,35 @@ function WorkbenchShell() {
         onOverrideSuccess={refreshFeedAndDetail}
       />
 
-      {/* 聚焦弹窗：新建/编辑招聘岗位与智能生成 JD */}
-      <JobCreateDialog />
+      {/* 新建/编辑招聘岗位与评估规则（唯一统一入口） */}
+      <JobCreateDialog hasAnyOverrides={hasAnyOverrides} />
 
-      {/* 极简悬浮 Toast 胶囊 */}
+      {/* 全局悬浮通知胶囊（支持可点击「撤销」或「查看进度」，不抢夺焦点） */}
       {toastMessage && (
         <div
-          role="status"
-          aria-live="polite"
+          role="region"
+          aria-label="系统通知"
           className="pointer-events-none fixed bottom-6 left-1/2 z-[60] -translate-x-1/2 px-4"
         >
-          <div className="glass-dock dock-motion rounded-full px-5 py-2.5 text-xs font-medium text-ink-primary">
-            {toastMessage}
+          <div
+            role="status"
+            aria-live="polite"
+            className="glass-dock dock-motion pointer-events-auto flex items-center gap-3 rounded-full px-5 py-2.5 text-xs font-medium text-ink-primary"
+          >
+            <span>{toastMessage}</span>
+            {toastAction && (
+              <button
+                type="button"
+                onClick={() => {
+                  const fn = toastAction.onAction
+                  dismissToast()
+                  fn()
+                }}
+                className="rounded-full bg-[#18181b] px-2.5 py-0.5 text-[11px] font-semibold text-white transition-colors hover:bg-[#27272a]"
+              >
+                {toastAction.label}
+              </button>
+            )}
           </div>
         </div>
       )}

@@ -1324,6 +1324,7 @@ async def stream_supervisor_run(
     active_candidate_id: str | None = None,
     selected_candidate_ids: list[str] | None = None,
     file_ids: list[str] | None = None,
+    auto_execute_internal: bool = False,
     resume_command_payload: dict[str, Any] | None = None,
 ) -> AsyncIterator[str]:
     """
@@ -1334,7 +1335,9 @@ async def stream_supervisor_run(
     tid = (thread_id or "").strip() or f"th_{uuid4().hex[:12]}"
     role_mode: RoleMode = "hr_admin" if req_ctx.is_admin else "interviewer_blind"
     mode_info = await get_execution_mode_for_jti(role_mode, req_ctx.token_jti)
-    exec_mode: ExecutionMode = mode_info["mode"]
+    exec_mode: ExecutionMode = (
+        "turbo" if (role_mode == "hr_admin" and auto_execute_internal) else mode_info["mode"]
+    )
 
     # 1. 送模脱敏边界提示：外部大模型通道不接收原始手机号/邮箱/身份证号，引导在工作台候选人卡片或详情中直接查看
     if resume_command_payload is None and _PII_PROBE_RE.search(user_message or ""):

@@ -9,7 +9,7 @@ import {
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { useWorkbenchStore } from '@/stores/workbench-store'
-import { formatCandidateLabel, formatDisplayText, resolveCandidateName } from '@/utils/formatters'
+import { formatDisplayText, resolveCandidateName } from '@/utils/formatters'
 import type { JobProfile } from '@/types/hirejudge'
 import { cn } from '@/lib/utils'
 
@@ -34,6 +34,9 @@ export function TalentPoolView({ jobs, onRevived }: TalentPoolViewProps) {
   const [keyword, setKeyword] = React.useState('')
   const [targetJobId, setTargetJobId] = React.useState<string>(activeJobId ?? jobs[0]?.id ?? '')
   const [revivingId, setRevivingId] = React.useState<string | null>(null)
+  const [revivedMap, setRevivedMap] = React.useState<
+    Record<string, { jobId: string; jobTitle: string; score: number }>
+  >({})
 
   React.useEffect(() => {
     if (!targetJobId && (activeJobId || jobs[0]?.id)) {
@@ -61,20 +64,33 @@ export function TalentPoolView({ jobs, onRevived }: TalentPoolViewProps) {
       showToast('请先选择需要复捞进入的目标岗位')
       return
     }
+    const targetJobTitle = jobs.find((j) => j.id === targetJobId)?.title ?? '目标岗位'
     setRevivingId(entryId)
     try {
       const res = await reviveTalentToJob(entryId, targetJobId, { roleMode: role, viewEpoch })
+      setRevivedMap((prev) => ({
+        ...prev,
+        [entryId]: { jobId: targetJobId, jobTitle: targetJobTitle, score: res.aiScore },
+      }))
       showToast(
-        `已成功将 ${displayLabel} 跨岗复捞为 ${formatCandidateLabel(res.newCandidateCode)}（新岗位评分 ${res.aiScore} 分 · ${res.tier}）`
+        `已将 ${displayLabel} 复捞至「${targetJobTitle}」（评分 ${res.aiScore} 分 · ${res.tier}）`,
+        {
+          durationMs: 5000,
+          action: {
+            label: '去查看',
+            onAction: () => {
+              setActiveJobId(targetJobId)
+              setActiveWorkspaceView('screening')
+            },
+          },
+        }
       )
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['talentPool'] }),
         queryClient.invalidateQueries({ queryKey: ['talentPoolRecommend'] }),
         queryClient.invalidateQueries({ queryKey: ['candidateFeed'] }),
       ])
-      setActiveJobId(targetJobId)
       onRevived(targetJobId)
-      setActiveWorkspaceView('screening')
     } catch (err) {
       showToast(err instanceof Error ? err.message : '复捞候选人失败')
     } finally {
@@ -83,7 +99,7 @@ export function TalentPoolView({ jobs, onRevived }: TalentPoolViewProps) {
   }
 
   return (
-    <main className="flex-1 overflow-y-auto px-5 py-6 sm:px-8">
+    <div className="flex-1 overflow-y-auto px-5 py-6 sm:px-8">
       <div className="mx-auto max-w-[1200px] space-y-6">
         {/* 顶部标题区 */}
         <div className="flex flex-wrap items-end justify-between gap-4">
@@ -214,16 +230,30 @@ export function TalentPoolView({ jobs, onRevived }: TalentPoolViewProps) {
                         </div>
                       </div>
 
-                      <Button
-                        variant="primary"
-                        size="sm"
-                        className="rounded-full"
-                        loading={revivingId === item.id}
-                        onClick={() => void handleRevive(item.id, resolveCandidateName(item.realName, item.candidateCode))}
-                      >
-                        <UserPlus className="h-3.5 w-3.5" aria-hidden="true" />
-                        <span>一键复捞</span>
-                      </Button>
+                      {revivedMap[item.id] ? (
+                        <Button
+                          variant="default"
+                          size="sm"
+                          className="rounded-full"
+                          onClick={() => {
+                            setActiveJobId(revivedMap[item.id].jobId)
+                            setActiveWorkspaceView('screening')
+                          }}
+                        >
+                          <span>已复捞 · 去查看 ↗</span>
+                        </Button>
+                      ) : (
+                        <Button
+                          variant="primary"
+                          size="sm"
+                          className="rounded-full"
+                          loading={revivingId === item.id}
+                          onClick={() => void handleRevive(item.id, resolveCandidateName(item.realName, item.candidateCode))}
+                        >
+                          <UserPlus className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>一键复捞</span>
+                        </Button>
+                      )}
                     </div>
 
                     <div className="rounded-control bg-accent-soft/75 px-3 py-2 text-xs font-medium text-calibrated-fg">
@@ -275,7 +305,19 @@ export function TalentPoolView({ jobs, onRevived }: TalentPoolViewProps) {
                     </div>
                   </div>
 
-                  {item.status === 'active' && (
+                  {revivedMap[item.id] ? (
+                    <Button
+                      variant="default"
+                      size="sm"
+                      className="rounded-full"
+                      onClick={() => {
+                        setActiveJobId(revivedMap[item.id].jobId)
+                        setActiveWorkspaceView('screening')
+                      }}
+                    >
+                      <span>已复捞 · 去查看 ↗</span>
+                    </Button>
+                  ) : item.status === 'active' ? (
                     <Button
                       variant="default"
                       size="sm"
@@ -286,7 +328,7 @@ export function TalentPoolView({ jobs, onRevived }: TalentPoolViewProps) {
                       <UserPlus className="h-3.5 w-3.5" aria-hidden="true" />
                       <span>复捞至选中岗位</span>
                     </Button>
-                  )}
+                  ) : null}
                 </div>
 
                 {item.eliminationReason && (
@@ -300,6 +342,6 @@ export function TalentPoolView({ jobs, onRevived }: TalentPoolViewProps) {
           </div>
         )}
       </div>
-    </main>
+    </div>
   )
 }

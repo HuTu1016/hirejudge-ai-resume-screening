@@ -91,6 +91,10 @@ class AgentChatRequest(CamelModel):
     candidate_id: str | None = Field(default=None, description="当前打开核验抽屉的候选人 UUID（可选）")
     selected_candidate_ids: list[str] = Field(default_factory=list, description="当前批量勾选的候选人 UUID 列表")
     file_ids: list[str] = Field(default_factory=list, description="关联的通用办公附件 fileId 列表")
+    auto_execute_internal: bool = Field(
+        default=False,
+        description="是否对内部可逆写操作自动执行并附 10 分钟撤销（对外发信与特权操作仍强制人工审批）",
+    )
 
 
 class AgentResumeRequest(CamelModel):
@@ -298,6 +302,7 @@ async def agent_chat_stream(
         active_candidate_id=body.candidate_id,
         selected_candidate_ids=body.selected_candidate_ids,
         file_ids=body.file_ids,
+        auto_execute_internal=body.auto_execute_internal,
     )
     return StreamingResponse(
         gen,

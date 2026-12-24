@@ -23,11 +23,11 @@ import { useWorkbenchStore } from '@/stores/workbench-store'
 import { ApiError } from '@/api/client'
 import {
   generateCandidateP0Questions,
-  sendBatchInterviewPass,
-  sendBatchRejectionEmail,
+  resetScoreOverride,
   submitInterviewFeedback,
   submitScoreOverride,
 } from '@/api/hirejudge'
+import { DIMENSION_LABELS, PIPELINE_STAGE_LABELS } from '@/constants/labels'
 import type {
   CandidateDetail,
   RecommendationTier,
@@ -102,16 +102,6 @@ function readSavedDrawerWidth(): number {
   return Math.min(DEFAULT_DRAWER_WIDTH, computeMaxDrawerWidth())
 }
 
-const PIPELINE_STAGE_LABELS: Record<string, string> = {
-  screened: '初筛完成',
-  interview_invited: '已约面',
-  interview_passed: '面试通过',
-  interview_rejected: '已入人才库',
-  offer_approval: 'Offer 审批中',
-  offer_ready: 'Offer 待发送',
-  offer_sent: 'Offer 已发送',
-}
-
 /**
  * 双栏证据核验抽屉（Apple Inspector 分段架构）：
  * - 左栏 45%：高对比可读纸面简历原文 + [E#] 证据锚点轨道 + 按需解敏槽位
@@ -146,6 +136,8 @@ export function VerifyDrawer({
     setDrawerTab,
     setOverrideDirty,
     openOfferDraftForCandidate,
+    requestOpenBatchEmailFromCopilot,
+    setReturnToCandidate,
     showToast,
   } = useWorkbenchStore()
 
@@ -163,11 +155,11 @@ export function VerifyDrawer({
   const [formError, setFormError] = React.useState<string | null>(null)
   const [conflictAlert, setConflictAlert] = React.useState<string | null>(null)
   const [isSubmittingOverride, setIsSubmittingOverride] = React.useState(false)
+  const [isResettingOverride, setIsResettingOverride] = React.useState(false)
 
   // 面试题与面评状态
   const [isGeneratingQuestions, setIsGeneratingQuestions] = React.useState(false)
   const [isSubmittingFeedback, setIsSubmittingFeedback] = React.useState(false)
-  const [isSendingSingleMail, setIsSendingSingleMail] = React.useState(false)
   const [feedbackDecision, setFeedbackDecision] = React.useState<'pass' | 'reject'>('pass')
   const [feedbackScore, setFeedbackScore] = React.useState(88)
   const [feedbackInterviewer, setFeedbackInterviewer] = React.useState('业务面试官')
@@ -325,17 +317,28 @@ export function VerifyDrawer({
     setOverrideDirty,
   ])
 
-  // 响应键盘 1/2/3 快捷键快捷打标并自动切入「人工校准」分段
+  // 仅在处于「人工校准」分段时响应 1/2/3 快捷预选，避免浏览简历时误触锁死导航；再按同键可收回
   React.useEffect(() => {
     if (!presetTierRequest || role !== 'hr_admin' || !candidateDetail) return
-    setRightTab('override')
+    if (rightTab !== 'override') return
+    if (
+      overrideDirty &&
+      tierInput === presetTierRequest.tier &&
+      reasonInput.trim() === ''
+    ) {
+      setScoreInput(String(effectiveScore(candidateDetail)))
+      setTierInput(candidateDetail.tier)
+      setOverrideDirty(false)
+      showToast('已收回快捷预选')
+      return
+    }
     setTierInput(presetTierRequest.tier)
     if (typeof presetTierRequest.score === 'number') {
       setScoreInput(String(presetTierRequest.score))
     }
     setOverrideDirty(true)
-    showToast(`已预选「${presetTierRequest.tier}」，请补充校准理由后提交`)
-  }, [presetTierRequest, role, candidateDetail, setOverrideDirty, showToast])
+    showToast(`已预选「${presetTierRequest.tier}」，补充理由后提交（再按同键可收回）`)
+  }, [presetTierRequest, role, candidateDetail, rightTab, overrideDirty, tierInput, reasonInput, setOverrideDirty, showToast])
 
   // 响应全局 Esc 键的脏草稿检查关闭信号
   React.useEffect(() => {
@@ -439,13 +442,31 @@ export function VerifyDrawer({
     } catch (err) {
       if (err instanceof ApiError && err.status === 409) {
         setConflictAlert(
-          '后台记录已被其他评审更新（HTTP 409 并发冲突）。您的表单草稿已保留，请刷新比对后重试。'
+          '其他同事刚刚更新了这位候选人的评分。您的修改草稿已保留，请刷新查看最新记录后再提交。'
         )
       } else {
         setFormError(err instanceof Error ? err.message : '提交人工校准失败')
       }
     } finally {
       setIsSubmittingOverride(false)
+    }
+  }
+
+  const handleResetOverride = async () => {
+    if (!jobId || !candidateDetail || role !== 'hr_admin' || isResettingOverride) return
+    setIsResettingOverride(true)
+    setFormError(null)
+    try {
+      await resetScoreOverride(jobId, candidateDetail.id, { roleMode: role, viewEpoch })
+      setOverrideDirty(false)
+      showToast(
+        `已撤回人工校准，恢复 ${resolveCandidateName(candidateDetail.realName, candidateDetail.maskedName)} 的 AI 初评（${fmtScore.format(candidateDetail.aiScore)} 分）`
+      )
+      onOverrideSuccess()
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : '恢复 AI 初评失败，请稍后重试')
+    } finally {
+      setIsResettingOverride(false)
     }
   }
 
@@ -527,38 +548,12 @@ export function VerifyDrawer({
     }
   }
 
-  const handleSendSingleInterviewResult = async (result: 'pass' | 'reject') => {
+  const handleOpenSingleInterviewResult = (result: 'pass' | 'reject') => {
     if (!jobId || !candidateDetail || role !== 'hr_admin') return
-    setIsSendingSingleMail(true)
-    try {
-      const res =
-        result === 'pass'
-          ? await sendBatchInterviewPass(
-              jobId,
-              {
-                candidateIds: [candidateDetail.id],
-                feedbackNote: candidateDetail.interviewFeedback?.summary ?? '',
-              },
-              { roleMode: role, viewEpoch }
-            )
-          : await sendBatchRejectionEmail(
-              jobId,
-              {
-                candidateIds: [candidateDetail.id],
-                stage: 'interview',
-                summaryNote: candidateDetail.interviewFeedback?.summary ?? '',
-                keepInTalentPool: true,
-              },
-              { roleMode: role, viewEpoch }
-            )
-      const first = res.results[0]
-      showToast(first ? `${resolveCandidateName(first.realName, first.candidateCode)}：${first.message}` : '结果邮件处理完成')
-      onOverrideSuccess()
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : '发送面试结果邮件失败')
-    } finally {
-      setIsSendingSingleMail(false)
-    }
+    requestOpenBatchEmailFromCopilot(result, [candidateDetail.id], {
+      defaultNote: candidateDetail.interviewFeedback?.summary ?? '',
+      defaultRejectStage: 'interview',
+    })
   }
 
   const adminIsolationKey = `${activeCandidateId}-${role}-${viewEpoch}`
@@ -717,6 +712,13 @@ export function VerifyDrawer({
                   showToast('请先保存或放弃当前校准草稿。')
                   return
                 }
+                if (jobId && candidateDetail) {
+                  setReturnToCandidate({
+                    jobId,
+                    candidateId: candidateDetail.id,
+                    name: resolvedCandidateName,
+                  })
+                }
                 openCopilotWithPrompt('核查 ' + formatCandidateLabel(candidateDetail?.maskedName) + '（' + resolvedCandidateName + '）的评分依据，列出原文和需要在面试中核实的问题。')
               }}
               aria-label="打开 AI 单人深挖追问"
@@ -796,7 +798,7 @@ export function VerifyDrawer({
                 <span>候选人核验详情加载失败</span>
               </div>
               <p className="mt-1.5 text-xs leading-relaxed">
-                {errorMessage || '未能读取该候选人详情接口响应，请确认 FastAPI 服务正常运行。'}
+                {errorMessage || '暂时无法读取该候选人详情，请点击下方重新加载；若持续失败请联系系统管理员。'}
               </p>
               <Button variant="default" size="sm" className="mt-4" onClick={onRetryDetail}>
                 <RefreshCw className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
@@ -957,18 +959,20 @@ export function VerifyDrawer({
                       {fmtScore.format(effectiveScore(candidateDetail))}
                     </span>
                     <div className="text-xs text-ink-muted">
-                      <div>AI 初评 {fmtScore.format(candidateDetail.aiScore)} · {formatModelMode(candidateDetail.modelMode)}</div>
-                      <div className="mt-0.5 text-[11px]">快捷键 J/K 跳依据 · ↑/↓ 切候选人</div>
+                      <div>
+                        AI 初评 {fmtScore.format(candidateDetail.aiScore)}
+                        {candidateDetail.modelMode === '3M' ? ` · ${formatModelMode(candidateDetail.modelMode)}` : ''}
+                      </div>
                     </div>
                   </div>
 
                   <div className="grid grid-cols-4 gap-2">
                     {(
                       [
-                        ['技能', candidateDetail.dimensionScores.skill],
-                        ['项目', candidateDetail.dimensionScores.project],
-                        ['经历', candidateDetail.dimensionScores.experience],
-                        ['学历', candidateDetail.dimensionScores.education],
+                        [DIMENSION_LABELS.skill, candidateDetail.dimensionScores.skill],
+                        [DIMENSION_LABELS.project, candidateDetail.dimensionScores.project],
+                        [DIMENSION_LABELS.experience, candidateDetail.dimensionScores.experience],
+                        [DIMENSION_LABELS.education, candidateDetail.dimensionScores.education],
                       ] as const
                     ).map(([label, val]) => (
                       <div
@@ -1105,9 +1109,9 @@ export function VerifyDrawer({
 
                       {candidateDetail.modelDisagreements &&
                         candidateDetail.modelDisagreements.length > 0 && (
-                          <details open className="rounded-card border border-border-subtle bg-canvas/70 p-4">
+                          <details className="rounded-card border border-border-subtle bg-canvas/70 p-4">
                             <summary className="cursor-pointer text-xs font-semibold text-ink-primary">
-                              跨厂商三模型独立打分明细（{candidateDetail.modelDisagreements.length} 个模型）
+                              查看多模型复核打分明细（{candidateDetail.modelDisagreements.length} 个模型）
                             </summary>
                             <div className="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-3">
                               {candidateDetail.modelDisagreements.map((m) => {
@@ -1330,11 +1334,11 @@ export function VerifyDrawer({
                         </div>
                       </form>
 
-                      {/* 面后动作卡片（仅 HR 管理员可执行外发邮件与发起定薪） */}
+                      {/* 面后动作卡片（仅 HR 管理员可执行外发邮件与发起定薪，发信统一先预览确认） */}
                       {isAdmin && (
                       <div className="rounded-card border border-border-subtle bg-canvas/70 p-4">
                         <div className="mb-3 text-xs font-semibold text-ink-primary">
-                          后续人工确认动作（严禁静默自动外发）
+                          后续推进动作（外发邮件前将打开模板预览确认）
                         </div>
                         <div className="flex flex-wrap gap-2">
                           <Button
@@ -1342,22 +1346,20 @@ export function VerifyDrawer({
                             variant="default"
                             size="sm"
                             className="rounded-full"
-                            loading={isSendingSingleMail}
-                            onClick={() => void handleSendSingleInterviewResult('pass')}
+                            onClick={() => handleOpenSingleInterviewResult('pass')}
                           >
                             <Mail className="h-3.5 w-3.5" aria-hidden="true" />
-                            <span>发送面试通过邮件</span>
+                            <span>起草面试通过邮件</span>
                           </Button>
                           <Button
                             type="button"
                             variant="default"
                             size="sm"
                             className="rounded-full"
-                            loading={isSendingSingleMail}
-                            onClick={() => void handleSendSingleInterviewResult('reject')}
+                            onClick={() => handleOpenSingleInterviewResult('reject')}
                           >
                             <Mail className="h-3.5 w-3.5" aria-hidden="true" />
-                            <span>发送面试婉拒邮件</span>
+                            <span>起草面试婉拒邮件</span>
                           </Button>
                           <Button
                             type="button"
@@ -1394,11 +1396,20 @@ export function VerifyDrawer({
                       <div className="flex items-center justify-between">
                         <h3 className="inline-flex items-center gap-1.5 text-sm font-semibold text-ink-primary">
                           <SlidersHorizontal className="h-4 w-4 text-accent" aria-hidden="true" />
-                          <span>HR 人工复核与分数校准</span>
+                          <span>人工复核与分数校准</span>
                         </h3>
-                        <span className="text-[11px] text-ink-muted">
-                          快捷键 1/2/3 快速预选推荐档位
-                        </span>
+                        {candidateDetail.overrideScore !== null && candidateDetail.overrideScore !== undefined && (
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            loading={isResettingOverride}
+                            onClick={() => void handleResetOverride()}
+                            className="text-xs text-ink-secondary hover:text-ink-primary"
+                          >
+                            撤回改判，恢复 AI 初评（{fmtScore.format(candidateDetail.aiScore)} 分）
+                          </Button>
+                        )}
                       </div>
 
                       {conflictAlert && (

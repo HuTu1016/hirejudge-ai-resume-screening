@@ -16,19 +16,31 @@ import {
   createOfferApproval,
   downloadOfferDocxBlob,
   fetchEmailOutbox,
+  fetchJobMembers,
   fetchOffers,
+  fetchUsers,
   rejectOfferStep,
   remindOfferApprover,
   sendApprovedOfferEmail,
 } from '@/api/hirejudge'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog'
+import { OFFER_REJECT_PRESETS } from '@/constants/labels'
 import { useWorkbenchStore } from '@/stores/workbench-store'
 import { resolveCandidateName } from '@/utils/formatters'
-import type { EmailOutboxItem, OfferRecordItem } from '@/types/hirejudge'
+import type { EmailOutboxItem, JobProfile, OfferRecordItem } from '@/types/hirejudge'
 import { cn } from '@/lib/utils'
 
 interface OfferAndOutboxViewProps {
+  jobs?: JobProfile[]
   onOfferChanged: () => void
 }
 
@@ -51,8 +63,8 @@ const EMAIL_TYPE_LABEL: Record<EmailOutboxItem['emailType'], string> = {
   approval_remind: '审批催办提醒',
 }
 
-/** 一级全屏 Master-Detail 视图：合并「Offer 定薪审批中心」与「QQ 邮箱发件记录箱」 */
-export function OfferAndOutboxView({ onOfferChanged }: OfferAndOutboxViewProps) {
+/** 一级全屏 Master-Detail 视图：合并「Offer 定薪审批中心」与「发件记录箱」 */
+export function OfferAndOutboxView({ jobs = [], onOfferChanged }: OfferAndOutboxViewProps) {
   const queryClient = useQueryClient()
   const {
     role,
@@ -76,29 +88,75 @@ export function OfferAndOutboxView({ onOfferChanged }: OfferAndOutboxViewProps) 
     }
   }, [canOperateHrOffers, offerCenterTab, setOfferCenterTab])
 
-  // 定薪表单状态
-  const [jobLevel, setJobLevel] = React.useState('P7')
-  const [baseSalaryMonthly, setBaseSalaryMonthly] = React.useState(30000)
-  const [bonusMonths, setBonusMonths] = React.useState(3)
+  // 定薪表单状态（不写死假部门/假审批人，自动带入当前岗位与已授权审批主管）
+  const [jobLevel, setJobLevel] = React.useState('')
+  const [baseSalaryMonthly, setBaseSalaryMonthly] = React.useState(20000)
+  const [bonusMonths, setBonusMonths] = React.useState(2)
   const [probationMonths, setProbationMonths] = React.useState(3)
   const [probationSalaryRatio, setProbationSalaryRatio] = React.useState(100)
   const [expectedOnboardDate, setExpectedOnboardDate] = React.useState(() => {
     const d = new Date(Date.now() + 14 * 24 * 3600 * 1000)
     return d.toISOString().slice(0, 10)
   })
-  const [workLocation, setWorkLocation] = React.useState('上海 · 张江研发中心')
-  const [department, setDepartment] = React.useState('核心业务研发部')
-  const [remarks, setRemarks] = React.useState('含每月餐补 800 元及年度体检福利')
-  const [managerName, setManagerName] = React.useState('王架构总监')
-  const [managerEmail, setManagerEmail] = React.useState('manager_approver@qq.com')
-  const [hrbpName, setHrbpName] = React.useState('李薪酬BP')
-  const [hrbpEmail, setHrbpEmail] = React.useState('hrbp_approver@qq.com')
+  const [workLocation, setWorkLocation] = React.useState(() => {
+    try {
+      return window.localStorage.getItem('hirejudge_last_work_location') || ''
+    } catch {
+      return ''
+    }
+  })
+  const [department, setDepartment] = React.useState('')
+  const [remarks, setRemarks] = React.useState('')
+  const [managerName, setManagerName] = React.useState('')
+  const [managerEmail, setManagerEmail] = React.useState('')
+  const [hrbpName, setHrbpName] = React.useState('')
+  const [hrbpEmail, setHrbpEmail] = React.useState('')
 
   const [isCreating, setIsCreating] = React.useState(false)
   const [busyOfferId, setBusyOfferId] = React.useState<string | null>(null)
   const [selectedOfferId, setSelectedOfferId] = React.useState<string | null>(null)
   const [selectedEmailId, setSelectedEmailId] = React.useState<string | null>(null)
   const [errorMsg, setErrorMsg] = React.useState<string | null>(null)
+  const [rejectTarget, setRejectTarget] = React.useState<OfferRecordItem | null>(null)
+  const [rejectReason, setRejectReason] = React.useState('')
+  const [rejectError, setRejectError] = React.useState<string | null>(null)
+  const [sendConfirmTarget, setSendConfirmTarget] = React.useState<OfferRecordItem | null>(null)
+
+  // 自动从当前岗位与岗位协作成员带入所属部门与审批主管
+  React.useEffect(() => {
+    if (!offerDraftTarget) return
+    const targetJob = jobs.find((j) => j.id === offerDraftTarget.jobId)
+    setDepartment(targetJob?.department?.trim() || '')
+    setErrorMsg(null)
+    let cancelled = false
+    const ctx = { roleMode: role, viewEpoch }
+    void Promise.all([
+      fetchJobMembers(offerDraftTarget.jobId, ctx).catch(() => []),
+      fetchUsers(ctx).catch(() => []),
+    ]).then(([members, users]) => {
+      if (cancelled) return
+      const memberIds = new Set(members.map((m) => m.userId))
+      const boundApprovers = users.filter((u) => u.isActive && u.role === 'approver' && memberIds.has(u.id))
+      const fallbackApprovers = users.filter((u) => u.isActive && u.role === 'approver')
+      const primaryApprover = boundApprovers[0] ?? fallbackApprovers[0]
+      const secondaryHr = users.find((u) => u.isActive && (u.role === 'hr' || u.role === 'admin'))
+      if (primaryApprover) {
+        setManagerName((prev) => prev || primaryApprover.displayName)
+        setManagerEmail((prev) =>
+          prev || (primaryApprover.username.includes('@') ? primaryApprover.username : '')
+        )
+      }
+      if (secondaryHr) {
+        setHrbpName((prev) => prev || secondaryHr.displayName)
+        setHrbpEmail((prev) =>
+          prev || (secondaryHr.username.includes('@') ? secondaryHr.username : '')
+        )
+      }
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [offerDraftTarget, jobs, role, viewEpoch])
 
   const offersQuery = useQuery({
     queryKey: ['offers', viewEpoch, systemRole],
@@ -134,6 +192,19 @@ export function OfferAndOutboxView({ onOfferChanged }: OfferAndOutboxViewProps) 
     e.preventDefault()
     if (!offerDraftTarget) return
     setErrorMsg(null)
+    if (!department.trim() || !workLocation.trim() || !jobLevel.trim()) {
+      setErrorMsg('请先填写职级、录用部门与工作地点')
+      return
+    }
+    if (!managerName.trim() || !managerEmail.trim() || !hrbpName.trim() || !hrbpEmail.trim()) {
+      setErrorMsg('请补全一级与二级审批人姓名及邮箱，确保审批通知准确送达')
+      return
+    }
+    try {
+      window.localStorage.setItem('hirejudge_last_work_location', workLocation.trim())
+    } catch {
+      // 忽略
+    }
     setIsCreating(true)
     try {
       const created = await createOfferApproval(
@@ -141,23 +212,23 @@ export function OfferAndOutboxView({ onOfferChanged }: OfferAndOutboxViewProps) 
         offerDraftTarget.candidateId,
         {
           jobTitle: offerDraftTarget.jobTitle,
-          department,
-          jobLevel,
+          department: department.trim(),
+          jobLevel: jobLevel.trim(),
           baseSalaryMonthly,
           bonusMonths,
           probationMonths,
           probationSalaryRatio,
           expectedOnboardDate,
-          workLocation,
-          remarks,
-          managerApproverName: managerName,
-          managerApproverEmail: managerEmail,
-          hrbpApproverName: hrbpName,
-          hrbpApproverEmail: hrbpEmail,
+          workLocation: workLocation.trim(),
+          remarks: remarks.trim(),
+          managerApproverName: managerName.trim(),
+          managerApproverEmail: managerEmail.trim(),
+          hrbpApproverName: hrbpName.trim(),
+          hrbpApproverEmail: hrbpEmail.trim(),
         },
         { roleMode: role, viewEpoch }
       )
-      showToast(`已自动套用 Word 模板生成 ${created.offerNumber} 并发起二级审批`)
+      showToast(`已生成电子 Offer ${created.offerNumber} 并提交二级审批`)
       openOfferDraftForCandidate(null)
       setSelectedOfferId(created.id)
       await refreshAll()
@@ -189,18 +260,33 @@ export function OfferAndOutboxView({ onOfferChanged }: OfferAndOutboxViewProps) 
     }
   }
 
-  const handleReject = async (offer: OfferRecordItem) => {
-    setBusyOfferId(offer.id)
+  const openRejectDialog = (offer: OfferRecordItem) => {
+    setRejectTarget(offer)
+    setRejectReason('')
+    setRejectError(null)
+  }
+
+  const handleConfirmReject = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!rejectTarget) return
+    const cleaned = rejectReason.trim()
+    if (cleaned.length < 2) {
+      setRejectError('请填写或点选具体的驳回原因，便于 HR 调整后重新发起')
+      return
+    }
+    setBusyOfferId(rejectTarget.id)
     try {
-      const updated = await rejectOfferStep(offer.id, '薪酬带宽需进一步核定，请调整后重新发起', {
+      const updated = await rejectOfferStep(rejectTarget.id, cleaned, {
         roleMode: role,
         viewEpoch,
       })
       showToast(`已驳回 ${updated.offerNumber}，候选人状态已回退至待定薪`)
       setSelectedOfferId(updated.id)
+      setRejectTarget(null)
+      setRejectReason('')
       await refreshAll()
     } catch (err) {
-      showToast(err instanceof Error ? err.message : '驳回操作失败')
+      setRejectError(err instanceof Error ? err.message : '驳回操作失败')
     } finally {
       setBusyOfferId(null)
     }
@@ -240,11 +326,14 @@ export function OfferAndOutboxView({ onOfferChanged }: OfferAndOutboxViewProps) 
     }
   }
 
-  const handleSendOfferEmail = async (offer: OfferRecordItem) => {
-    setBusyOfferId(offer.id)
+  const handleConfirmSendOfferEmail = async () => {
+    if (!sendConfirmTarget) return
+    const target = sendConfirmTarget
+    setBusyOfferId(target.id)
     try {
-      const res = await sendApprovedOfferEmail(offer.id, { roleMode: role, viewEpoch })
+      const res = await sendApprovedOfferEmail(target.id, { roleMode: role, viewEpoch })
       showToast(`${res.offerNumber}：${res.message}`)
+      setSendConfirmTarget(null)
       await refreshAll()
     } catch (err) {
       showToast(err instanceof Error ? err.message : '发送正式 Offer 邮件失败')
@@ -254,7 +343,7 @@ export function OfferAndOutboxView({ onOfferChanged }: OfferAndOutboxViewProps) 
   }
 
   return (
-    <main className="flex min-h-0 flex-1 flex-col overflow-hidden px-5 py-6 sm:px-8">
+    <div className="flex min-h-0 flex-1 flex-col overflow-hidden px-5 py-6 sm:px-8">
       <div className="mx-auto flex min-h-0 w-full max-w-[1320px] flex-1 flex-col gap-5">
         {/* 顶栏标题与 Apple 分段切换 */}
         <div className="flex shrink-0 flex-wrap items-end justify-between gap-4">
@@ -358,7 +447,7 @@ export function OfferAndOutboxView({ onOfferChanged }: OfferAndOutboxViewProps) 
                 <div className="grid gap-3 sm:grid-cols-4">
                   <div>
                     <label htmlFor="offer-level" className="mb-1 block font-medium text-ink-secondary">职级</label>
-                    <input id="offer-level" type="text" value={jobLevel} onChange={(e) => setJobLevel(e.target.value)} className="apple-input min-h-[34px] w-full px-3 text-xs" />
+                    <input id="offer-level" type="text" value={jobLevel} onChange={(e) => setJobLevel(e.target.value)} placeholder="如 P6 / 高级经理" className="apple-input min-h-[34px] w-full px-3 text-xs" />
                   </div>
                   <div>
                     <label htmlFor="offer-salary" className="mb-1 block font-medium text-ink-secondary">基本月薪（元）</label>
@@ -374,11 +463,11 @@ export function OfferAndOutboxView({ onOfferChanged }: OfferAndOutboxViewProps) 
                   </div>
                   <div>
                     <label htmlFor="offer-dept" className="mb-1 block font-medium text-ink-secondary">录用部门</label>
-                    <input id="offer-dept" type="text" value={department} onChange={(e) => setDepartment(e.target.value)} className="apple-input min-h-[34px] w-full px-3 text-xs" />
+                    <input id="offer-dept" type="text" value={department} onChange={(e) => setDepartment(e.target.value)} placeholder="自动带入岗位所属部门" className="apple-input min-h-[34px] w-full px-3 text-xs" />
                   </div>
                   <div>
                     <label htmlFor="offer-loc" className="mb-1 block font-medium text-ink-secondary">工作地点</label>
-                    <input id="offer-loc" type="text" value={workLocation} onChange={(e) => setWorkLocation(e.target.value)} className="apple-input min-h-[34px] w-full px-3 text-xs" />
+                    <input id="offer-loc" type="text" value={workLocation} onChange={(e) => setWorkLocation(e.target.value)} placeholder="如 上海 · 浦东办公区" className="apple-input min-h-[34px] w-full px-3 text-xs" />
                   </div>
                   <div>
                     <label htmlFor="offer-prob-m" className="mb-1 block font-medium text-ink-secondary">试用期（月）</label>
@@ -390,19 +479,19 @@ export function OfferAndOutboxView({ onOfferChanged }: OfferAndOutboxViewProps) 
                   </div>
                   <div>
                     <label htmlFor="offer-m-name" className="mb-1 block font-medium text-ink-secondary">1级审批人（用人主管）</label>
-                    <input id="offer-m-name" type="text" value={managerName} onChange={(e) => setManagerName(e.target.value)} className="apple-input min-h-[34px] w-full px-3 text-xs" />
+                    <input id="offer-m-name" type="text" value={managerName} onChange={(e) => setManagerName(e.target.value)} placeholder="请输入审批主管姓名" className="apple-input min-h-[34px] w-full px-3 text-xs" />
                   </div>
                   <div>
                     <label htmlFor="offer-m-mail" className="mb-1 block font-medium text-ink-secondary">1级审批邮箱</label>
-                    <input id="offer-m-mail" type="email" value={managerEmail} onChange={(e) => setManagerEmail(e.target.value)} className="apple-input min-h-[34px] w-full px-3 text-xs" />
+                    <input id="offer-m-mail" type="email" value={managerEmail} onChange={(e) => setManagerEmail(e.target.value)} placeholder="审批主管邮箱" className="apple-input min-h-[34px] w-full px-3 text-xs" />
                   </div>
                   <div>
                     <label htmlFor="offer-h-name" className="mb-1 block font-medium text-ink-secondary">2级审批人（HRBP）</label>
-                    <input id="offer-h-name" type="text" value={hrbpName} onChange={(e) => setHrbpName(e.target.value)} className="apple-input min-h-[34px] w-full px-3 text-xs" />
+                    <input id="offer-h-name" type="text" value={hrbpName} onChange={(e) => setHrbpName(e.target.value)} placeholder="请输入薪酬/HRBP姓名" className="apple-input min-h-[34px] w-full px-3 text-xs" />
                   </div>
                   <div>
                     <label htmlFor="offer-h-mail" className="mb-1 block font-medium text-ink-secondary">2级审批邮箱</label>
-                    <input id="offer-h-mail" type="email" value={hrbpEmail} onChange={(e) => setHrbpEmail(e.target.value)} className="apple-input min-h-[34px] w-full px-3 text-xs" />
+                    <input id="offer-h-mail" type="email" value={hrbpEmail} onChange={(e) => setHrbpEmail(e.target.value)} placeholder="HRBP 审批邮箱" className="apple-input min-h-[34px] w-full px-3 text-xs" />
                   </div>
                 </div>
 
@@ -534,7 +623,7 @@ export function OfferAndOutboxView({ onOfferChanged }: OfferAndOutboxViewProps) 
                                   size="sm"
                                   className="rounded-full"
                                   loading={busyOfferId === activeOffer.id}
-                                  onClick={() => void handleReject(activeOffer)}
+                                  onClick={() => openRejectDialog(activeOffer)}
                                 >
                                   <XCircle className="h-3.5 w-3.5" aria-hidden="true" />
                                   <span>驳回</span>
@@ -560,11 +649,11 @@ export function OfferAndOutboxView({ onOfferChanged }: OfferAndOutboxViewProps) 
                               size="sm"
                               className="rounded-full"
                               loading={busyOfferId === activeOffer.id}
-                              onClick={() => void handleSendOfferEmail(activeOffer)}
+                              onClick={() => setSendConfirmTarget(activeOffer)}
                             >
                               <Send className="h-3.5 w-3.5" aria-hidden="true" />
                               <span>
-                                {activeOffer.status === 'sent' ? '重新发送 Offer 邮件' : '手动发送 Offer 邮件'}
+                                {activeOffer.status === 'sent' ? '重新发送 Offer 邮件' : '发送正式 Offer 邮件'}
                               </span>
                             </Button>
                           )}
@@ -724,7 +813,142 @@ export function OfferAndOutboxView({ onOfferChanged }: OfferAndOutboxViewProps) 
             </div>
           </div>
         )}
+      {/* 驳回 Offer 必填原因确认弹窗 */}
+      <Dialog
+        open={Boolean(rejectTarget)}
+        onOpenChange={(open) => {
+          if (!open && !busyOfferId) {
+            setRejectTarget(null)
+            setRejectError(null)
+          }
+        }}
+      >
+        <DialogContent className="max-w-[460px]">
+          <DialogHeader>
+            <DialogTitle>驳回录用定薪审批</DialogTitle>
+            <DialogDescription>
+              驳回后候选人将退回至「面试通过」阶段，供 HR 调整方案后重新发起审批。
+            </DialogDescription>
+          </DialogHeader>
+          {rejectTarget && (
+            <form onSubmit={handleConfirmReject} className="space-y-3 text-xs">
+              <div className="rounded-xl border border-[#eceef1] bg-[#fafafa] px-3.5 py-2.5 text-[#3f3f46]">
+                <strong className="text-[#18181b]">{rejectTarget.offerNumber}</strong> ·{' '}
+                {resolveCandidateName(rejectTarget.realName, rejectTarget.candidateCode)}（{rejectTarget.jobTitle}）
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {OFFER_REJECT_PRESETS.map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    onClick={() => {
+                      setRejectReason(preset)
+                      setRejectError(null)
+                    }}
+                    className={cn(
+                      'rounded-full border px-2.5 py-1 text-[11.5px] transition-colors',
+                      rejectReason === preset
+                        ? 'border-[#18181b] bg-[#18181b] text-white'
+                        : 'border-[#e4e5e9] bg-white text-[#52525b] hover:bg-[#f4f4f5]'
+                    )}
+                  >
+                    {preset}
+                  </button>
+                ))}
+              </div>
+              <div>
+                <label htmlFor="offer-reject-reason" className="mb-1 block font-medium text-[#3f3f46]">
+                  驳回原因（必填）
+                </label>
+                <textarea
+                  id="offer-reject-reason"
+                  rows={3}
+                  required
+                  value={rejectReason}
+                  onChange={(e) => {
+                    setRejectReason(e.target.value)
+                    setRejectError(null)
+                  }}
+                  placeholder="请说明驳回依据与建议调整方向…"
+                  className="apple-input w-full rounded-xl p-2.5 text-xs"
+                />
+              </div>
+              {rejectError && (
+                <p role="alert" className="text-[#b91c1c]">
+                  {rejectError}
+                </p>
+              )}
+              <DialogFooter className="gap-2 pt-1">
+                <Button type="button" variant="ghost" disabled={Boolean(busyOfferId)} onClick={() => setRejectTarget(null)}>
+                  取消
+                </Button>
+                <Button type="submit" variant="danger" loading={busyOfferId === rejectTarget.id}>
+                  确认驳回
+                </Button>
+              </DialogFooter>
+            </form>
+          )}
+        </DialogContent>
+      </Dialog>
+
+      {/* 正式发送电子 Offer 二次核对弹窗 */}
+      <Dialog
+        open={Boolean(sendConfirmTarget)}
+        onOpenChange={(open) => {
+          if (!open && !busyOfferId) setSendConfirmTarget(null)
+        }}
+      >
+        <DialogContent className="max-w-[460px]">
+          <DialogHeader>
+            <DialogTitle>确认发送正式录用通知书</DialogTitle>
+            <DialogDescription>
+              邮件一经发出无法撤回，请核对候选人姓名、薪酬总包与附件文件。
+            </DialogDescription>
+          </DialogHeader>
+          {sendConfirmTarget && (
+            <div className="space-y-3 text-xs">
+              <dl className="grid grid-cols-2 gap-2 rounded-xl border border-[#eceef1] bg-[#fafafa] p-3">
+                <div>
+                  <dt className="text-[#71717a]">候选人</dt>
+                  <dd className="mt-0.5 font-semibold text-[#18181b]">
+                    {resolveCandidateName(sendConfirmTarget.realName, sendConfirmTarget.candidateCode)}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-[#71717a]">录用岗位与职级</dt>
+                  <dd className="mt-0.5 font-medium text-[#18181b]">
+                    {sendConfirmTarget.jobTitle}（{sendConfirmTarget.jobLevel}）
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-[#71717a]">预估税前年总包</dt>
+                  <dd className="mt-0.5 font-mono font-semibold text-[#18181b]">
+                    ¥{sendConfirmTarget.annualPackageEstimate.toLocaleString()}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-[#71717a]">附带录用函文件</dt>
+                  <dd className="mt-0.5 font-mono text-[#18181b]">{sendConfirmTarget.offerNumber}.docx</dd>
+                </div>
+              </dl>
+              <DialogFooter className="gap-2 pt-1">
+                <Button type="button" variant="ghost" disabled={Boolean(busyOfferId)} onClick={() => setSendConfirmTarget(null)}>
+                  取消
+                </Button>
+                <Button
+                  type="button"
+                  variant="primary"
+                  loading={busyOfferId === sendConfirmTarget.id}
+                  onClick={() => void handleConfirmSendOfferEmail()}
+                >
+                  确认发送 Offer 邮件
+                </Button>
+              </DialogFooter>
+            </div>
+          )}
+        </DialogContent>
+      </Dialog>
       </div>
-    </main>
+    </div>
   )
 }

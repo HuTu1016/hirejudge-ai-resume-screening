@@ -154,6 +154,17 @@ export function submitScoreOverride(
   )
 }
 
+export function resetScoreOverride(jobId: string, candidateId: string, ctx: AuthContext) {
+  return apiRequest<CandidateDetail>(
+    `/api/v1/jobs/${encodeURIComponent(jobId)}/candidates/${encodeURIComponent(candidateId)}/override`,
+    {
+      method: 'DELETE',
+      adminOnly: true,
+      ...ctx,
+    }
+  )
+}
+
 export function recalculateJobWeights(
   jobId: string,
   body: { weights: DimensionWeights; preserveOverrides: boolean },
@@ -1009,7 +1020,10 @@ export async function streamAgentChat(
       ...(bearer ? { 'X-HireJudge-Token': bearer } : {}),
       ...(isAdmin && bearer ? { 'X-Admin-Scope': 'true' } : {}),
     },
-    body: JSON.stringify(body),
+    body: JSON.stringify({
+      ...body,
+      autoExecuteInternal: isAdmin,
+    }),
   })
   await consumeAgentSseResponse(res, handlers)
 }

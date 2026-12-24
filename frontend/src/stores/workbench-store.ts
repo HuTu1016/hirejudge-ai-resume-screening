@@ -15,14 +15,44 @@ export type WorkspaceView =
   | 'governance'
   | 'users'
 export type OfferCenterTab = 'offers' | 'outbox'
-export type GovernanceTab = 'sandbox' | 'lexicon' | 'audit' | 'eval'
+export type GovernanceTab = 'audit' | 'lexicon' | 'sandbox'
 
 const SESSION_JOB_KEY = 'hirejudge:active_job_id'
 const SESSION_BATCHES_KEY = 'hirejudge:active_batch_ids'
 const SESSION_THREAD_KEY = 'hirejudge:active_thread_id'
 const SESSION_TOKEN_KEY = 'hirejudge:auth_token'
+const SESSION_EPOCH_KEY = 'hirejudge:view_epoch'
 const THEME_STORAGE_KEY = 'hirejudge_theme'
-const WHITELIST_KEYS = new Set([SESSION_JOB_KEY, SESSION_BATCHES_KEY, SESSION_THREAD_KEY, SESSION_TOKEN_KEY])
+const WHITELIST_KEYS = new Set([
+  SESSION_JOB_KEY,
+  SESSION_BATCHES_KEY,
+  SESSION_THREAD_KEY,
+  SESSION_TOKEN_KEY,
+  SESSION_EPOCH_KEY,
+])
+
+function readSessionEpoch(): number {
+  try {
+    const raw = window.sessionStorage.getItem(SESSION_EPOCH_KEY)
+    const parsed = raw ? Number.parseInt(raw, 10) : NaN
+    return Number.isFinite(parsed) && parsed >= 1 ? parsed : 1
+  } catch {
+    return 1
+  }
+}
+
+function writeSessionEpoch(epoch: number) {
+  try {
+    window.sessionStorage.setItem(SESSION_EPOCH_KEY, String(Math.max(1, epoch)))
+  } catch {
+    // 忽略无痕模式限制
+  }
+}
+
+export interface ToastAction {
+  label: string
+  onAction: () => void
+}
 
 function readInitialDarkMode(): boolean {
   try {
@@ -113,10 +143,18 @@ export interface WorkbenchState {
   } | null
   copilotOpen: boolean
   copilotPendingPrompt: string | null
-  batchEmailDraftRequest: { mode: 'invite' | 'reject' | 'pass'; candidateIds: string[]; seq: number } | null
+  batchEmailDraftRequest: {
+    mode: 'invite' | 'reject' | 'pass'
+    candidateIds: string[]
+    defaultNote?: string
+    defaultRejectStage?: 'screening' | 'interview'
+    seq: number
+  } | null
   jdDrawerMobileOpen: boolean
   overrideDirty: boolean
   toastMessage: string | null
+  toastAction: ToastAction | null
+  returnToCandidate: { jobId: string; candidateId: string; name: string } | null
   adminAbortController: AbortController
   activeObjectUrls: string[]
 
@@ -158,14 +196,20 @@ export interface WorkbenchState {
   setCopilotOpen: (open: boolean) => void
   openCopilotWithPrompt: (prompt: string) => void
   consumeCopilotPendingPrompt: () => void
-  requestOpenBatchEmailFromCopilot: (mode: 'invite' | 'reject' | 'pass', candidateIds: string[]) => void
+  requestOpenBatchEmailFromCopilot: (
+    mode: 'invite' | 'reject' | 'pass',
+    candidateIds: string[],
+    options?: { defaultNote?: string; defaultRejectStage?: 'screening' | 'interview' }
+  ) => void
   clearBatchEmailDraftRequest: () => void
   setJdDrawerMobileOpen: (open: boolean) => void
   setOverrideDirty: (dirty: boolean) => void
-  showToast: (msg: string) => void
+  showToast: (msg: string, options?: { action?: ToastAction; durationMs?: number }) => void
+  dismissToast: () => void
+  setReturnToCandidate: (target: { jobId: string; candidateId: string; name: string } | null) => void
   registerObjectUrl: (url: string) => void
   setExecutionModeState: (mode: ExecutionMode, expiresAt: number | null) => void
-  setAuthenticatedSession: (token: string, user: AuthUser) => void
+  setAuthenticatedSession: (token: string, user: AuthUser, options?: { preserveEpoch?: boolean }) => void
   markAuthAnonymous: () => void
   logoutSession: (queryClient: QueryClient) => void
   confirmEnterAdmin: (accessToken: string, username: string) => void
@@ -185,7 +229,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   systemRole: null,
   blindView: false,
   role: 'interviewer_blind',
-  viewEpoch: 1,
+  viewEpoch: readSessionEpoch(),
   hasConfirmedAdminInSession: false,
   adminUsername: null,
   executionMode: 'review',
@@ -193,7 +237,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   darkMode: readInitialDarkMode(),
   activeWorkspaceView: 'agent',
   offerCenterTab: 'offers',
-  governanceTab: 'sandbox',
+  governanceTab: 'audit',
   sidebarCollapsed: false,
   activeJobId: readSessionJobId(),
   activeBatchIds: readSessionBatchIds(),
@@ -219,6 +263,8 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   jdDrawerMobileOpen: false,
   overrideDirty: false,
   toastMessage: null,
+  toastAction: null,
+  returnToCandidate: null,
   adminAbortController: new AbortController(),
   activeObjectUrls: [],
 
@@ -336,7 +382,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   setEvalLabDialogOpen: (open) =>
     set({
       evalLabDialogOpen: false,
-      ...(open ? { activeWorkspaceView: 'governance', governanceTab: 'eval', activeCandidateId: null } : {}),
+      ...(open ? { activeWorkspaceView: 'governance', governanceTab: 'audit', activeCandidateId: null } : {}),
     }),
   setEmailOutboxDialogOpen: (open) =>
     set({
@@ -372,12 +418,13 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       copilotPendingPrompt: prompt,
     }),
   consumeCopilotPendingPrompt: () => set({ copilotPendingPrompt: null }),
-  requestOpenBatchEmailFromCopilot: (mode, candidateIds) =>
+  requestOpenBatchEmailFromCopilot: (mode, candidateIds, options) =>
     set((s) => ({
-      selectedCandidateIds: Array.from(new Set(candidateIds)),
       batchEmailDraftRequest: {
         mode,
         candidateIds: Array.from(new Set(candidateIds)),
+        defaultNote: options?.defaultNote,
+        defaultRejectStage: options?.defaultRejectStage,
         seq: (s.batchEmailDraftRequest?.seq ?? 0) + 1,
       },
     })),
@@ -385,13 +432,22 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   setJdDrawerMobileOpen: (jdDrawerMobileOpen) => set({ jdDrawerMobileOpen }),
   setOverrideDirty: (overrideDirty) => set({ overrideDirty }),
 
-  showToast: (msg) => {
+  showToast: (msg, options) => {
     if (toastTimer) window.clearTimeout(toastTimer)
-    set({ toastMessage: msg })
+    const action = options?.action ?? null
+    const duration = options?.durationMs ?? (action ? 6000 : 3200)
+    set({ toastMessage: msg, toastAction: action })
     toastTimer = window.setTimeout(() => {
-      set({ toastMessage: null })
-    }, 3000)
+      set({ toastMessage: null, toastAction: null })
+    }, duration)
   },
+
+  dismissToast: () => {
+    if (toastTimer) window.clearTimeout(toastTimer)
+    set({ toastMessage: null, toastAction: null })
+  },
+
+  setReturnToCandidate: (returnToCandidate) => set({ returnToCandidate }),
 
   registerObjectUrl: (url) =>
     set((s) => ({ activeObjectUrls: [...s.activeObjectUrls, url] })),
@@ -399,23 +455,34 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   setExecutionModeState: (mode, expiresAt) =>
     set({ executionMode: mode, turboExpiresAt: mode === 'turbo' ? expiresAt : null }),
 
-  setAuthenticatedSession: (token, user) => {
+  setAuthenticatedSession: (token, user, options) => {
     setMemoryAdminToken(token)
     const canManage = user.systemRole === 'admin' || user.systemRole === 'hr'
     const effectiveRole: RoleMode = canManage ? 'hr_admin' : 'interviewer_blind'
-    set((s) => ({
-      authInitialized: true,
-      isAuthenticated: true,
-      currentUser: { ...user, blindView: false },
-      systemRole: user.systemRole,
-      blindView: false,
-      role: effectiveRole,
-      hasConfirmedAdminInSession: canManage,
-      adminUsername: user.username,
-      executionMode: 'review',
-      turboExpiresAt: null,
-      viewEpoch: s.viewEpoch + 1,
-    }))
+    const defaultView: WorkspaceView =
+      user.systemRole === 'approver'
+        ? 'offers'
+        : user.systemRole === 'interviewer'
+          ? 'screening'
+          : 'agent'
+    set((s) => {
+      const nextEpoch = options?.preserveEpoch ? Math.max(1, s.viewEpoch) : s.viewEpoch + 1
+      writeSessionEpoch(nextEpoch)
+      return {
+        authInitialized: true,
+        isAuthenticated: true,
+        currentUser: { ...user, blindView: false },
+        systemRole: user.systemRole,
+        blindView: false,
+        role: effectiveRole,
+        hasConfirmedAdminInSession: canManage,
+        adminUsername: user.username,
+        executionMode: canManage ? 'turbo' : 'review',
+        turboExpiresAt: null,
+        viewEpoch: nextEpoch,
+        activeWorkspaceView: options?.preserveEpoch ? s.activeWorkspaceView : defaultView,
+      }
+    })
   },
 
   markAuthAnonymous: () => {
@@ -448,10 +515,12 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       window.sessionStorage.removeItem(SESSION_THREAD_KEY)
       window.sessionStorage.removeItem(SESSION_JOB_KEY)
       window.sessionStorage.removeItem(SESSION_TOKEN_KEY)
+      window.sessionStorage.removeItem(SESSION_EPOCH_KEY)
     } catch {
       // 忽略
     }
     purgeNonWhitelistStorage()
+    writeSessionEpoch(nextEpoch)
     set({
       authInitialized: true,
       isAuthenticated: false,
@@ -468,10 +537,11 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       activeWorkspaceView: 'agent',
       activeJobId: null,
       offerCenterTab: 'offers',
-      governanceTab: 'sandbox',
+      governanceTab: 'audit',
       selectedCandidateIds: [],
       activeCandidateId: null,
       overrideDirty: false,
+      returnToCandidate: null,
       safetyDialogOpen: false,
       jobCreateDialogOpen: false,
       editingJob: null,

@@ -89,7 +89,7 @@ async def get_db_pool() -> asyncpg.Pool:
     if _pool is None:
         raise HireJudgeError(
             status_code=503,
-            detail="PostgreSQL 数据库未连接，请先启动 Docker Compose (docker compose up -d)",
+            detail="数据服务暂时不可用，请稍后重试；若持续出现请联系系统管理员",
             code="DATABASE_UNAVAILABLE",
         )
     return _pool

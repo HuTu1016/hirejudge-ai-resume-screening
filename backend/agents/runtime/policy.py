@@ -54,6 +54,9 @@ def decide_action_policy(
             return "interrupt"
         return "execute"
 
+    if ctx.taint.injection:
+        return "interrupt"
+
     return "execute"
 
 

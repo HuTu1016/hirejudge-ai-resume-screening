@@ -196,23 +196,25 @@ export function QueueIsland({
         <div className="flex-1 space-y-3 overflow-y-auto overscroll-contain p-4">
           {activeBatchIds.length === 0 ? (
             <div className="rounded-card border border-dashed border-border-control bg-surface/65 p-8 text-center">
-              <p className="text-xs font-semibold text-ink-primary">当前暂无活跃上传批次</p>
+              <p className="text-xs font-semibold text-ink-primary">当前暂无进行中的筛选批次</p>
               <p className="mt-1 text-xs text-ink-muted">
-                在 HR 管理员模式下批量拖拽或上传简历后，此处将实时展示脱敏与打分进度。
+                在聊天框或岗位页上传简历后，这里会实时展示解析、脱敏与打分进度，完成后自动刷新候选人榜单。
               </p>
             </div>
           ) : (
             activeBatchIds.map((batchId, idx) => {
               const query = batchQueries[idx]
               const items = query?.data?.items ?? []
+              const doneCount = items.filter((i) => isTerminalStage(i.stage)).length
               return (
                 <section
                   key={batchId}
                   className="rounded-card border border-border-subtle bg-surface/85 p-3.5"
                 >
                   <div className="mb-2.5 flex items-center justify-between gap-2 border-b border-border-subtle pb-2">
-                    <span className="truncate font-mono text-[11px] font-semibold text-ink-secondary">
-                      批次 {batchId.slice(0, 8)}
+                    <span className="truncate text-xs font-semibold text-ink-primary">
+                      上传批次 #{activeBatchIds.length - idx}
+                      {items.length > 0 ? `（已完成 ${doneCount}/${items.length} 份）` : ''}
                     </span>
                     <div className="flex items-center gap-1">
                       <button

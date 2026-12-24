@@ -22,13 +22,11 @@ import {
   FileText,
   FileUp,
   Globe,
-  Hand,
   Image as ImageIcon,
   Paperclip,
   Plus,
   RotateCcw,
   ShieldAlert,
-  ShieldCheck,
   Square,
   Terminal,
   UserCheck,
@@ -49,9 +47,16 @@ import {
   undoAgentAction,
   uploadAgentFile,
 } from '@/api/hirejudge'
-import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { useWorkbenchStore } from '@/stores/workbench-store'
+import {
+  ACTION_RISK_META,
+  formatPreviewKey,
+  formatPreviewValue,
+  getApprovalFieldMeta,
+  TRACE_STAGE_LABELS,
+} from '@/constants/labels'
+import { classifyDroppedFiles } from '@/utils/file-precheck'
 import {
   formatAgentTraceBadge,
   formatCandidateLabel,
@@ -564,13 +569,13 @@ function CopilotMarkdown({
 }
 
 const TRACE_STAGE_META: Record<AgentTraceStage, { badge: string; tone: string }> = {
-  thinking: { badge: 'Thinking', tone: 'is-thinking' },
-  planning: { badge: 'Planning', tone: 'is-planning' },
-  orchestration: { badge: 'Orchestration', tone: 'is-orchestration' },
-  sub_agent: { badge: 'Sub-Agent', tone: 'is-sub-agent' },
-  tool_call: { badge: 'Tool Call', tone: 'is-tool-call' },
-  reflection: { badge: 'Reflection', tone: 'is-reflection' },
-  synthesis: { badge: 'Synthesis', tone: 'is-synthesis' },
+  thinking: { badge: TRACE_STAGE_LABELS.thinking, tone: 'is-thinking' },
+  planning: { badge: TRACE_STAGE_LABELS.planning, tone: 'is-planning' },
+  orchestration: { badge: TRACE_STAGE_LABELS.orchestration, tone: 'is-orchestration' },
+  sub_agent: { badge: TRACE_STAGE_LABELS.sub_agent, tone: 'is-sub-agent' },
+  tool_call: { badge: TRACE_STAGE_LABELS.tool_call, tone: 'is-tool-call' },
+  reflection: { badge: TRACE_STAGE_LABELS.reflection, tone: 'is-reflection' },
+  synthesis: { badge: TRACE_STAGE_LABELS.synthesis, tone: 'is-synthesis' },
 }
 
 function inferTraceStage(entry: {
@@ -765,18 +770,7 @@ interface CopilotProps {
   onUpload: (files: File[], jobId: string | null) => void
   onOfferAction: () => void
   onDataMutated?: () => void
-  executionMode?: 'review' | 'turbo'
-  turboRemainingMin?: number | null
-  switchingMode?: boolean
-  onSelectExecutionMode?: (mode: 'review' | 'turbo') => void
-  onRequestAdminLogin?: () => void
   onSelectJob?: (jobId: string) => void
-}
-
-const RISK_BADGE_MAP: Record<string, { text: string; cls: string }> = {
-  write_internal: { text: '内部可补偿写操作', cls: 'bg-[#eff6ff] text-[#1d4ed8] border-[#bfdbfe]' },
-  write_external: { text: '对外发送操作', cls: 'bg-[#fffbeb] text-[#b45309] border-[#fde68a]' },
-  privileged: { text: '特权合规敏感操作', cls: 'bg-[#fef2f2] text-[#b91c1c] border-[#fecaca]' },
 }
 
 function ApprovalCardView({
@@ -789,16 +783,21 @@ function ApprovalCardView({
   onDecide: (decision: 'approve' | 'reject' | 'edit', editedArgs?: Record<string, unknown>) => void
 }) {
   const [editing, setEditing] = React.useState(false)
-  const [draftArgs, setDraftArgs] = React.useState<Record<string, string>>(() => {
-    const init: Record<string, string> = {}
+  const [draftArgs, setDraftArgs] = React.useState<Record<string, string | boolean>>(() => {
+    const init: Record<string, string | boolean> = {}
     for (const field of item.editableFields || []) {
+      const meta = getApprovalFieldMeta(field)
       const v = item.args?.[field]
-      init[field] = v === undefined || v === null ? '' : String(v)
+      if (meta.kind === 'boolean' || typeof v === 'boolean') {
+        init[field] = Boolean(v)
+      } else {
+        init[field] = v === undefined || v === null ? '' : String(v)
+      }
     }
     return init
   })
 
-  const riskMeta = RISK_BADGE_MAP[item.risk] ?? {
+  const riskMeta = ACTION_RISK_META[item.risk] ?? {
     text: item.risk,
     cls: 'bg-[#f4f4f5] text-[#3f3f46] border-[#e4e4e7]',
   }
@@ -806,14 +805,15 @@ function ApprovalCardView({
   const commitEdit = () => {
     const parsed: Record<string, unknown> = {}
     for (const [k, rawVal] of Object.entries(draftArgs)) {
+      const meta = getApprovalFieldMeta(k)
       const orig = item.args?.[k]
-      if (typeof orig === 'number') {
+      if (meta.kind === 'boolean' || typeof orig === 'boolean') {
+        parsed[k] = typeof rawVal === 'boolean' ? rawVal : rawVal === 'true' || rawVal === '是'
+      } else if (meta.kind === 'number' || typeof orig === 'number') {
         const n = Number(rawVal)
         parsed[k] = Number.isFinite(n) ? n : orig
-      } else if (typeof orig === 'boolean') {
-        parsed[k] = rawVal === 'true'
       } else {
-        parsed[k] = rawVal
+        parsed[k] = String(rawVal)
       }
     }
     onDecide('edit', parsed)
@@ -842,26 +842,76 @@ function ApprovalCardView({
         <dl className="grid grid-cols-1 gap-2 rounded-lg border border-[#ebebee] bg-[#f8f9fa] p-2.5 sm:grid-cols-2">
           {Object.entries(item.preview || {}).map(([k, v]) => (
             <div key={k} className="min-w-0">
-              <dt className="text-[11px] text-[#5c616b]">{k}</dt>
-              <dd className="truncate font-medium text-[#18181b]">{String(v ?? '-')}</dd>
+              <dt className="text-[11px] text-[#5c616b]">{formatPreviewKey(k)}</dt>
+              <dd className="truncate font-medium text-[#18181b]">{formatPreviewValue(v)}</dd>
             </div>
           ))}
         </dl>
 
         {editing && item.editableFields.length > 0 && !item.resolved && (
-          <div className="mt-2.5 grid gap-2 rounded-lg border border-[#e4e4e7] p-2.5">
-            {item.editableFields.map((field) => (
-              <label key={field} className="grid gap-1 text-[12px] text-[#3f3f46]">
-                <span>修改 {field}</span>
-                <input
-                  type="text"
-                  aria-invalid="false"
-                  value={draftArgs[field] ?? ''}
-                  onChange={(e) => setDraftArgs((prev) => ({ ...prev, [field]: e.target.value }))}
-                  className="rounded-md border border-[#d4d4d8] bg-white px-2.5 py-1.5 text-[12.5px] text-[#18181b]"
-                />
-              </label>
-            ))}
+          <div className="mt-2.5 grid gap-2.5 rounded-lg border border-[#e4e4e7] p-3">
+            {item.editableFields.map((field) => {
+              const meta = getApprovalFieldMeta(field)
+              const val = draftArgs[field]
+              const fieldId = `approval-${item.actionId}-${field}`
+              if (meta.kind === 'boolean') {
+                return (
+                  <label key={field} htmlFor={fieldId} className="flex cursor-pointer items-center gap-2 text-[12.5px] text-[#18181b]">
+                    <input
+                      id={fieldId}
+                      type="checkbox"
+                      checked={Boolean(val)}
+                      onChange={(e) => setDraftArgs((prev) => ({ ...prev, [field]: e.target.checked }))}
+                      className="h-4 w-4 accent-[#18181b]"
+                    />
+                    <span>{meta.label}</span>
+                  </label>
+                )
+              }
+              return (
+                <div key={field} className="grid gap-1 text-[12px] text-[#3f3f46]">
+                  <label htmlFor={fieldId} className="font-medium">
+                    {meta.label}
+                  </label>
+                  {meta.kind === 'select' && meta.options ? (
+                    <select
+                      id={fieldId}
+                      value={String(val ?? '')}
+                      onChange={(e) => setDraftArgs((prev) => ({ ...prev, [field]: e.target.value }))}
+                      className="rounded-md border border-[#d4d4d8] bg-white px-2.5 py-1.5 text-[12.5px] text-[#18181b]"
+                    >
+                      {meta.options.map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                  ) : meta.kind === 'textarea' ? (
+                    <textarea
+                      id={fieldId}
+                      rows={2}
+                      value={String(val ?? '')}
+                      placeholder={meta.placeholder}
+                      onChange={(e) => setDraftArgs((prev) => ({ ...prev, [field]: e.target.value }))}
+                      className="rounded-md border border-[#d4d4d8] bg-white px-2.5 py-1.5 text-[12.5px] text-[#18181b]"
+                    />
+                  ) : (
+                    <input
+                      id={fieldId}
+                      type={meta.kind === 'number' ? 'number' : meta.kind === 'date' ? 'date' : 'text'}
+                      min={meta.min}
+                      max={meta.max}
+                      step={meta.step}
+                      placeholder={meta.placeholder}
+                      aria-invalid="false"
+                      value={String(val ?? '')}
+                      onChange={(e) => setDraftArgs((prev) => ({ ...prev, [field]: e.target.value }))}
+                      className="rounded-md border border-[#d4d4d8] bg-white px-2.5 py-1.5 text-[12.5px] text-[#18181b]"
+                    />
+                  )}
+                </div>
+              )
+            })}
           </div>
         )}
 
@@ -934,24 +984,35 @@ const starters = [
     label: '对比前三候选人',
     desc: '横向对比核心能力、简历原文证据与待核实事项',
     text: '对比当前岗位评分前三位候选人的核心能力、简历证据和待核实事项。',
+    roles: ['admin', 'hr', 'interviewer'] as const,
   },
   {
     icon: BookOpen,
     label: '查询制度与定薪标准',
     desc: '查阅试用期社保、P6-P7 定薪范围与内推奖金规范',
     text: '查一下公司试用期薪资社保制度，以及 P6 到 P7 的定薪范围和内推奖金标准。',
+    roles: ['admin', 'hr', 'approver'] as const,
   },
   {
     icon: Globe,
     label: '调研市场薪资行情',
-    desc: '联网检索 2026 年同类核心岗位的薪酬带与能力要求',
+    desc: '联网检索同类核心岗位的薪酬带与能力要求',
     text: '联网搜一下 2026 年上海 AI 大模型应用开发工程师的市场薪资范围与核心技能要求。',
+    roles: ['admin', 'hr', 'approver'] as const,
   },
   {
     icon: FileSpreadsheet,
     label: '诊断岗位招聘漏斗',
     desc: '定位转化瓶颈并推演放宽硬门槛后的可捞回人数',
     text: '分析当前岗位的招聘漏斗卡在哪一步，如果放宽硬门槛预计能捞回多少人？',
+    roles: ['admin', 'hr', 'approver'] as const,
+  },
+  {
+    icon: UserCheck,
+    label: '准备面试追问清单',
+    desc: '基于候选人履历亮点与差距生成针对性面试题',
+    text: '结合当前岗位评分最高候选人的简历原文与岗位差距，整理 5 道重点面试追问题及考察要点。',
+    roles: ['interviewer'] as const,
   },
 ]
 
@@ -1018,21 +1079,6 @@ function extractInlineSlash(text: string, caret: number): { start: number; end: 
 
 const MAX_PROMPT_LENGTH = 6000
 const IMAGE_FILE_EXTS = new Set(['png', 'jpg', 'jpeg', 'webp', 'bmp', 'gif'])
-const ALLOWED_UPLOAD_EXTS = new Set([
-  'pdf',
-  'docx',
-  'txt',
-  'xlsx',
-  'csv',
-  'md',
-  'json',
-  'png',
-  'jpg',
-  'jpeg',
-  'webp',
-  'bmp',
-  'gif',
-])
 
 function getFileExt(fileName: string): string {
   const parts = fileName.toLowerCase().split('.')
@@ -1093,16 +1139,12 @@ export function CopilotPanel({
   pinThreadRequest,
   renameThreadRequest,
   onThreads,
-  onUpload: _onUpload,
+  onUpload,
   onDataMutated,
-  executionMode = 'review',
-  turboRemainingMin = null,
-  switchingMode = false,
-  onSelectExecutionMode,
-  onRequestAdminLogin,
   onSelectJob,
 }: CopilotProps) {
   const storeRole = useWorkbenchStore((s) => s.role)
+  const storeSystemRole = useWorkbenchStore((s) => s.systemRole)
   const storeViewEpoch = useWorkbenchStore((s) => s.viewEpoch)
   const storeActiveJobId = useWorkbenchStore((s) => s.activeJobId)
   const storeActiveCandidateId = useWorkbenchStore((s) => s.activeCandidateId)
@@ -1123,14 +1165,18 @@ export function CopilotPanel({
   const [input, setInput] = React.useState('')
   const [jobScope, setJobScope] = React.useState<string | null>(null)
   const [pendingFiles, setPendingFiles] = React.useState<PendingAttachment[]>([])
+  const [pendingResumes, setPendingResumes] = React.useState<File[]>([])
+  const [resumeTargetJobId, setResumeTargetJobId] = React.useState<string | null>(null)
   const [previewImage, setPreviewImage] = React.useState<{ url: string; name: string } | null>(null)
   const [uploadingAttachment, setUploadingAttachment] = React.useState(false)
+  const pendingThreadDeleteTimers = React.useRef<Map<string, number>>(new Map())
   const [streamingIds, setStreamingIds] = React.useState<string[]>([])
   const [dragging, setDragging] = React.useState(false)
   const [nowMs, setNowMs] = React.useState(() => Date.now())
   const [copiedKey, setCopiedKey] = React.useState<string | null>(null)
-  const [permMenuOpen, setPermMenuOpen] = React.useState(false)
   const [inlineMentionRange, setInlineMentionRange] = React.useState<{ start: number; end: number } | null>(null)
+  const draftsByThreadRef = React.useRef<Map<string, { text: string; files: PendingAttachment[] }>>(new Map())
+  const activeKeyRef = React.useRef<string>('__new__')
   const [scopeQuery, setScopeQuery] = React.useState('')
   const [scopeHighlightIdx, setScopeHighlightIdx] = React.useState(0)
   const [mentionCandidates, setMentionCandidates] = React.useState<CandidateSummary[]>([])
@@ -1350,22 +1396,33 @@ export function CopilotPanel({
     el.style.height = `${Math.min(220, Math.max(74, el.scrollHeight))}px`
   }, [input, active])
 
-  // 新建会话仅切换当前视图，不中断后台并行运行中的其他会话流（StrictMode 安全）
+  // 新建会话仅切换当前视图，保留旧会话未发送草稿，不中断后台并行运行中的其他会话流
   React.useEffect(() => {
     if (newChat === prevNewChatRef.current) return
     prevNewChatRef.current = newChat
+    const prevKey = activeKeyRef.current
+    draftsByThreadRef.current.set(prevKey, { text: input, files: pendingFiles })
+    activeKeyRef.current = '__new__'
+    const restored = draftsByThreadRef.current.get('__new__')
     setActive(null)
     saveActiveThreadPointer(null)
-    setInput('')
+    setInput(restored?.text ?? '')
+    setPendingFiles(restored?.files ?? [])
     setJobScope(null)
-    setPendingFiles([])
     if (newChat) inputRef.current?.focus()
   }, [newChat])
 
   React.useEffect(() => {
     if (!requestedThread) return
+    const nextKey = requestedThread.id
+    if (activeKeyRef.current !== nextKey) {
+      draftsByThreadRef.current.set(activeKeyRef.current, { text: input, files: pendingFiles })
+      activeKeyRef.current = nextKey
+      const restored = draftsByThreadRef.current.get(nextKey)
+      setInput(restored?.text ?? '')
+      setPendingFiles(restored?.files ?? [])
+    }
     setActive(requestedThread.id)
-    setInput('')
     setJobScope(null)
     const found = threads.find((t) => t.id === requestedThread.id)
     const targetBackendId = found?.backendThreadId ?? requestedThread.id
@@ -1377,26 +1434,72 @@ export function CopilotPanel({
     }
   }, [requestedThread, threads, loadPersistedThreadDetail])
 
-  // 响应侧栏删除历史会话请求
+  // 响应侧栏删除历史会话请求（6 秒可撤销软删，避免误删对话记录）
   React.useEffect(() => {
     if (!deleteThreadRequest || deleteThreadRequest.seq === lastDeleteSeq.current) return
     lastDeleteSeq.current = deleteThreadRequest.seq
     const targetId = deleteThreadRequest.id
     const target = threads.find((t) => t.id === targetId)
+    if (!target) return
+    const targetIdx = threads.findIndex((t) => t.id === targetId)
+    const wasActive = active === targetId
+
     streamsRef.current.get(targetId)?.abort()
     streamsRef.current.delete(targetId)
     removeStreamingId(targetId)
     setThreads((prev) => prev.filter((t) => t.id !== targetId))
-    if (active === targetId) {
+    if (wasActive) {
       setActive(null)
       saveActiveThreadPointer(null)
     }
-    if (target?.backendThreadId) {
-      void deleteAgentThread(target.backendThreadId, { roleMode: storeRole, viewEpoch: storeViewEpoch })
-        .then(() => showToast('已删除历史会话'))
-        .catch((err) => showToast(err instanceof Error ? err.message : '删除历史会话失败'))
-    }
+
+    const existingTimer = pendingThreadDeleteTimers.current.get(targetId)
+    if (existingTimer) window.clearTimeout(existingTimer)
+
+    const timer = window.setTimeout(() => {
+      pendingThreadDeleteTimers.current.delete(targetId)
+      if (target.backendThreadId) {
+        void deleteAgentThread(target.backendThreadId, { roleMode: storeRole, viewEpoch: storeViewEpoch }).catch(
+          (err) => showToast(err instanceof Error ? err.message : '删除历史会话失败')
+        )
+      }
+    }, 6000)
+    pendingThreadDeleteTimers.current.set(targetId, timer)
+
+    showToast(`已删除对话「${target.title}」`, {
+      durationMs: 6000,
+      action: {
+        label: '撤销',
+        onAction: () => {
+          const t = pendingThreadDeleteTimers.current.get(targetId)
+          if (t) {
+            window.clearTimeout(t)
+            pendingThreadDeleteTimers.current.delete(targetId)
+          }
+          setThreads((prev) => {
+            if (prev.some((x) => x.id === target.id)) return prev
+            const next = [...prev]
+            const insertAt = Math.min(Math.max(0, targetIdx), next.length)
+            next.splice(insertAt, 0, target)
+            return next
+          })
+          if (wasActive) {
+            setActive(target.id)
+            if (target.backendThreadId) saveActiveThreadPointer(target.backendThreadId)
+          }
+          showToast(`已恢复对话「${target.title}」`)
+        },
+      },
+    })
   }, [deleteThreadRequest, threads, active, removeStreamingId, storeRole, storeViewEpoch, showToast])
+
+  React.useEffect(() => {
+    const timers = pendingThreadDeleteTimers.current
+    return () => {
+      for (const timer of timers.values()) window.clearTimeout(timer)
+      timers.clear()
+    }
+  }, [])
 
   // 响应侧栏置顶 / 取消置顶历史会话请求
   React.useEffect(() => {
@@ -1818,6 +1921,9 @@ export function CopilotPanel({
       status: '正在分析意图与调度工具…',
     }
 
+    draftsByThreadRef.current.delete(activeKeyRef.current)
+    draftsByThreadRef.current.delete(id)
+    activeKeyRef.current = id
     setActive(id)
     setInput('')
     setInlineMentionRange(null)
@@ -2513,22 +2619,56 @@ export function CopilotPanel({
   }
 
   const handleComposerDropFiles = (files: File[]) => {
-    const validFiles: File[] = []
-    const unsupported: string[] = []
-    for (const f of files) {
-      const ext = getFileExt(f.name)
-      if (isImageFile(f) || ALLOWED_UPLOAD_EXTS.has(ext)) {
-        validFiles.push(f)
+    if (!files.length) return
+    const classified = classifyDroppedFiles(files, hr && jobs.length > 0)
+
+    if (classified.legacyDocFiles.length > 0) {
+      showToast(`暂不支持旧版 .doc 格式（${classified.legacyDocFiles[0]}），请另存为 .docx 或 PDF`)
+    } else if (
+      classified.unsupportedFiles.length > 0 &&
+      classified.resumeCandidates.length === 0 &&
+      classified.chatAttachments.length === 0
+    ) {
+      showToast(`暂不支持该文件类型：${classified.unsupportedFiles[0]}`)
+    }
+
+    if (classified.resumeCandidates.length > 0) {
+      setPendingResumes((prev) => {
+        const merged = [...prev, ...classified.resumeCandidates].slice(0, 50)
+        return merged
+      })
+      setResumeTargetJobId((prev) => prev ?? jobId ?? jobs[0]?.id ?? null)
+      if (classified.truncatedResumes > 0) {
+        showToast(`单批最多筛选 50 份简历，超出部分（${classified.truncatedResumes} 份）未加入`)
       } else {
-        unsupported.push(f.name)
+        showToast(`已识别 ${classified.resumeCandidates.length} 份简历，确认目标岗位后点击「开始筛选」即可入队`)
       }
     }
-    if (validFiles.length > 0) {
-      void handleSelectAttachments(validFiles)
+
+    if (classified.chatAttachments.length > 0) {
+      if (classified.truncatedChatAttachments > 0) {
+        showToast(`单次对话最多挂载 10 个办公附件，超出部分（${classified.truncatedChatAttachments} 个）未加入`)
+      }
+      void handleSelectAttachments(classified.chatAttachments)
     }
-    if (unsupported.length > 0 && validFiles.length === 0) {
-      showToast(`暂不支持该文件类型：${unsupported[0]}`)
+  }
+
+  const handleSubmitPendingResumes = () => {
+    if (!pendingResumes.length) return
+    const target = resumeTargetJobId ?? jobId ?? jobs[0]?.id ?? null
+    const batch = [...pendingResumes]
+    setPendingResumes([])
+    onUpload(batch, target)
+  }
+
+  const handleSwitchResumesToChatDocs = () => {
+    if (!pendingResumes.length) return
+    const docs = [...pendingResumes]
+    setPendingResumes([])
+    if (docs.length > 10) {
+      showToast(`对话模式单次最多分析 10 个文件，已挂载前 10 个`)
     }
+    void handleSelectAttachments(docs.slice(0, 10))
   }
 
   const handleTextareaPaste = (event: React.ClipboardEvent<HTMLTextAreaElement>) => {
@@ -2789,6 +2929,10 @@ export function CopilotPanel({
         className={cn('composer', dragging && 'is-drop-target')}
         onSubmit={(event) => {
           event.preventDefault()
+          if (!input.trim() && pendingFiles.length === 0 && pendingResumes.length > 0) {
+            handleSubmitPendingResumes()
+            return
+          }
           void send(input)
         }}
         onDragEnter={(event) => {
@@ -2893,6 +3037,56 @@ export function CopilotPanel({
           <div className="composer-drop-overlay" role="status">
             <FileUp size={15} aria-hidden />
             <span>松开即可上传附件（简历、办公文档、表格与图片由系统自动识别）</span>
+          </div>
+        )}
+
+        {pendingResumes.length > 0 && (
+          <div
+            role="status"
+            className="mx-3 mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#d4d4d8] bg-[#fafafa] px-3 py-2 text-[12px]"
+          >
+            <div className="flex min-w-0 flex-wrap items-center gap-2 text-[#18181b]">
+              <FileUp size={14} className="shrink-0 text-[#18181b]" aria-hidden />
+              <span className="font-medium">
+                已识别 <strong>{pendingResumes.length}</strong> 份简历，将自动脱敏并进入筛选队列：
+              </span>
+              <select
+                aria-label="选择简历筛选目标岗位"
+                value={resumeTargetJobId ?? jobId ?? jobs[0]?.id ?? ''}
+                onChange={(e) => setResumeTargetJobId(e.target.value)}
+                className="max-w-[200px] truncate rounded-lg border border-[#d4d4d8] bg-white px-2 py-1 text-[12px] font-medium text-[#18181b]"
+              >
+                {jobs.map((j) => (
+                  <option key={j.id} value={j.id}>
+                    {j.title}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="flex shrink-0 items-center gap-1.5">
+              <button
+                type="button"
+                onClick={handleSwitchResumesToChatDocs}
+                className="rounded-lg border border-[#e4e5e9] bg-white px-2.5 py-1 text-[11.5px] text-[#52525b] transition-colors hover:bg-[#f4f4f5] hover:text-[#18181b]"
+              >
+                仅在对话中阅读
+              </button>
+              <button
+                type="button"
+                onClick={() => setPendingResumes([])}
+                aria-label="取消待筛选简历"
+                className="rounded-lg px-2 py-1 text-[11.5px] text-[#71717a] hover:bg-[#f4f4f5] hover:text-[#18181b]"
+              >
+                清除
+              </button>
+              <button
+                type="button"
+                onClick={handleSubmitPendingResumes}
+                className="rounded-lg bg-[#18181b] px-3 py-1 text-[11.5px] font-medium text-white transition-colors hover:bg-[#27272a]"
+              >
+                立即开始筛选
+              </button>
+            </div>
           </div>
         )}
 
@@ -3181,144 +3375,23 @@ export function CopilotPanel({
           onChange={(e) => {
             const files = Array.from(e.target.files ?? [])
             e.target.value = ''
-            void handleSelectAttachments(files)
+            handleComposerDropFiles(files)
           }}
         />
 
         <div className="composer-tools">
           <div className="composer-tools-left">
-            {/* 统一单一上传入口（简历、文档、表格与图片统一上传，由后端自动识别处理） */}
+            {/* 统一单一上传入口（简历自动识别入筛选队列，表格/图片/制度文档自动进对话分析） */}
             <button
               type="button"
               className="composer-icon-btn composer-plus-btn"
               disabled={activeIsStreaming || uploadingAttachment}
               onClick={() => attachRef.current?.click()}
-              data-codex-tip={uploadingAttachment ? '附件上传中…' : '上传附件（支持简历、文档、表格与图片）'}
-              aria-label="上传附件"
+              data-codex-tip={uploadingAttachment ? '附件上传中…' : '上传文件（简历自动筛选，文档/表格/图片对话分析）'}
+              aria-label="上传文件或简历"
             >
               <Plus size={16} className="composer-plus-icon" aria-hidden />
             </button>
-
-            {/* Codex 同款轻量级权限切换气泡 */}
-            <Popover open={permMenuOpen} onOpenChange={setPermMenuOpen}>
-              <PopoverTrigger asChild>
-                <button
-                  type="button"
-                  disabled={switchingMode}
-                  data-codex-tip={permMenuOpen ? undefined : '更改权限'}
-                  aria-label="更改智能体执行权限"
-                  className={cn(
-                    'composer-mode-btn',
-                    permMenuOpen && 'is-open',
-                    hr && executionMode === 'turbo' && 'is-turbo'
-                  )}
-                >
-                  {!hr ? (
-                    <>
-                      <ShieldCheck size={13} aria-hidden />
-                      <span>只读协作</span>
-                    </>
-                  ) : executionMode === 'turbo' ? (
-                    <>
-                      <Zap size={13} aria-hidden />
-                      <span>{turboRemainingMin ? `自动执行 · ${turboRemainingMin}分钟` : '自动执行'}</span>
-                    </>
-                  ) : (
-                    <>
-                      <ShieldCheck size={13} aria-hidden />
-                      <span>帮我批准</span>
-                    </>
-                  )}
-                </button>
-              </PopoverTrigger>
-              <PopoverContent
-                side="top"
-                align="start"
-                sideOffset={8}
-                className="hj-floating-menu w-[336px] rounded-2xl border border-[#e4e5e9] bg-white p-2 shadow-[0_12px_36px_-8px_rgba(15,23,42,0.14),0_2px_6px_rgba(15,23,42,0.05)]"
-              >
-                <div className="px-2.5 pb-1.5 pt-1 text-[12px] font-medium text-[#71717a]">
-                  应如何批准智能体操作？
-                </div>
-                {hr ? (
-                  <div className="space-y-0.5">
-                    <button
-                      type="button"
-                      disabled={switchingMode}
-                      onClick={() => {
-                        setPermMenuOpen(false)
-                        if (executionMode !== 'review') onSelectExecutionMode?.('review')
-                      }}
-                      className="flex w-full items-start gap-2.5 rounded-xl px-2.5 py-2 text-left transition-colors hover:bg-[#f4f4f5]"
-                    >
-                      <Hand size={16} className="mt-0.5 shrink-0 text-[#3f3f46]" aria-hidden />
-                      <div className="min-w-0 flex-1">
-                        <div className="text-[13px] font-medium text-[#18181b]">帮我批准</div>
-                        <div className="text-[11.5px] leading-snug text-[#71717a]">
-                          写操作与外发邮件前先弹出卡片请您确认
-                        </div>
-                      </div>
-                      {executionMode === 'review' && (
-                        <Check size={15} className="mt-0.5 shrink-0 text-[#18181b]" aria-hidden />
-                      )}
-                    </button>
-                    <button
-                      type="button"
-                      disabled={switchingMode}
-                      onClick={() => {
-                        setPermMenuOpen(false)
-                        if (executionMode !== 'turbo') onSelectExecutionMode?.('turbo')
-                      }}
-                      className="flex w-full items-start gap-2.5 rounded-xl px-2.5 py-2 text-left transition-colors hover:bg-[#fffbeb]"
-                    >
-                      <Zap size={16} className="mt-0.5 shrink-0 text-[#b45309]" aria-hidden />
-                      <div className="min-w-0 flex-1">
-                        <div className="text-[13px] font-medium text-[#92400e]">
-                          自动执行（30 分钟有效）
-                        </div>
-                        <div className="text-[11.5px] leading-snug text-[#a16207]">
-                          常规写操作自动落地并支持 10 分钟撤销，特权与合规红线仍需批准
-                        </div>
-                      </div>
-                      {executionMode === 'turbo' && (
-                        <Check size={15} className="mt-0.5 shrink-0 text-[#92400e]" aria-hidden />
-                      )}
-                    </button>
-                  </div>
-                ) : (
-                  <div className="space-y-0.5">
-                    <div className="flex items-start gap-2.5 rounded-xl bg-[#f8f9fa] px-2.5 py-2">
-                      <ShieldCheck size={16} className="mt-0.5 shrink-0 text-[#15803d]" aria-hidden />
-                      <div className="min-w-0 flex-1">
-                        <div className="text-[13px] font-medium text-[#18181b]">只读协作模式</div>
-                        <div className="text-[11.5px] leading-snug text-[#71717a]">
-                          支持安全查询、对比分析与制度问答；写操作仅限 HR 或管理员执行
-                        </div>
-                      </div>
-                      <Check size={15} className="mt-0.5 shrink-0 text-[#18181b]" aria-hidden />
-                    </div>
-                    {onRequestAdminLogin && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setPermMenuOpen(false)
-                          onRequestAdminLogin()
-                        }}
-                        className="flex w-full items-start gap-2.5 rounded-xl px-2.5 py-2 text-left transition-colors hover:bg-[#f4f4f5]"
-                      >
-                        <ShieldAlert size={16} className="mt-0.5 shrink-0 text-[#92400e]" aria-hidden />
-                        <div className="min-w-0 flex-1">
-                          <div className="text-[13px] font-medium text-[#92400e]">切换 HR 管理员</div>
-                          <div className="text-[11.5px] leading-snug text-[#a16207]">
-                            认证后可启用「帮我批准 / 自动执行」并解锁写操作权限
-                          </div>
-                        </div>
-                      </button>
-                    )}
-                  </div>
-                )}
-              </PopoverContent>
-            </Popover>
           </div>
 
           <div className="composer-tools-right">
@@ -3346,8 +3419,15 @@ export function CopilotPanel({
               <button
                 className="send"
                 type="submit"
-                aria-label="发送提问"
-                disabled={activeIsStreaming || (!input.trim() && pendingFiles.length === 0)}
+                aria-label={
+                  !input.trim() && pendingFiles.length === 0 && pendingResumes.length > 0
+                    ? '开始筛选已选简历'
+                    : '发送提问'
+                }
+                disabled={
+                  activeIsStreaming ||
+                  (!input.trim() && pendingFiles.length === 0 && pendingResumes.length === 0)
+                }
               >
                 <ArrowUp className="icon" aria-hidden />
               </button>
@@ -3424,26 +3504,23 @@ export function CopilotPanel({
                         />
                       )}
 
-                      {/* 方案 A：事件驱动 7 阶段思考链路（英文阶段微标 + 中文动作摘要，严格按需展示） */}
+                      {/* 思考与执行步骤（默认收起，保持回答正文清爽；需要核对过程时按需展开） */}
                       {(() => {
                         const organizedTrace = organizeTraceTimeline(turn.trace)
                         const hasLiveThinking = Boolean(!isTurnDone && turn.streamingThinking?.trim())
                         const visibleSteps = organizedTrace.length + (hasLiveThinking ? 1 : 0)
                         if (visibleSteps === 0 && !durText && !turn.thinking) return null
                         return (
-                          <details
-                            className="trace-disclosure"
-                            open={!isTurnDone || undefined}
-                          >
+                          <details className="trace-disclosure">
                             <summary className="trace-summary">
                               {!isTurnDone && <span className="thinking-dot animate-pulse" aria-hidden />}
                               <span>
                                 {durText
-                                  ? `用时 ${durText}`
+                                  ? `已完成分析 · 用时 ${durText}`
                                   : !isTurnDone
-                                    ? '正在思考与调度'
-                                    : '思考与执行链路'}
-                                {visibleSteps > 0 ? ` · ${visibleSteps} 步` : turn.thinking ? ' · 深度思考' : ''}
+                                    ? '正在分析与核查数据'
+                                    : '查看分析过程'}
+                                {visibleSteps > 0 ? ` · ${visibleSteps} 步` : ''}
                               </span>
                               <ChevronRight size={13} className="trace-chevron" aria-hidden />
                             </summary>
@@ -3541,8 +3618,8 @@ export function CopilotPanel({
                                 <div className="trace-thinking-box">
                                   <div className="trace-thinking-head">
                                     <Brain size={12.5} className="text-[#71717a]" aria-hidden />
-                                    <span className="trace-stage-pill is-thinking">Thinking</span>
-                                    <span>模型实时推理中…</span>
+                                    <span className="trace-stage-pill is-thinking">理解分析</span>
+                                    <span>正在整理思路…</span>
                                   </div>
                                   <div className="trace-thinking-body">{turn.streamingThinking}</div>
                                 </div>
@@ -3720,7 +3797,10 @@ export function CopilotPanel({
             </h1>
 
             <div className="home-starters-stack" aria-label="快捷任务建议">
-              {starters.map(({ icon: Icon, label, desc, text }) => (
+              {starters
+                .filter((s) => !storeSystemRole || (s.roles as readonly string[]).includes(storeSystemRole))
+                .slice(0, 4)
+                .map(({ icon: Icon, label, desc, text }) => (
                 <button
                   className="home-starter-row"
                   type="button"

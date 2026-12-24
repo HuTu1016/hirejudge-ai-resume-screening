@@ -454,6 +454,144 @@
   pointer-events: none;
 }
 
+/* 统一主侧栏折叠态（56px 紧凑图标模式）及底栏 */
+.hj .sidebar.primary-sidebar {
+  inline-size: 240px;
+  transition: inline-size 0.16s ease;
+}
+
+.hj .sidebar.primary-sidebar.is-rail-mini {
+  inline-size: 56px;
+}
+
+.hj .sidebar.primary-sidebar.is-rail-mini .sidebar-head {
+  justify-content: center;
+  padding-inline: 6px;
+}
+
+.hj .sidebar.primary-sidebar.is-rail-mini .brand-trigger {
+  display: none;
+}
+
+.hj .sidebar.primary-sidebar.is-rail-mini .nav-button {
+  justify-content: center;
+  padding-inline: 0;
+}
+
+.hj .sidebar-foot {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 10px 12px;
+  border-block-start: 1px solid var(--line);
+  background: var(--rail);
+}
+
+.hj .sidebar-queue-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  inline-size: 100%;
+  min-block-size: 32px;
+  padding: 5px 10px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--paper);
+  color: var(--ink-soft);
+  font-size: 12px;
+  font-weight: 500;
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+
+.hj .sidebar-queue-pill:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.hj .sidebar-queue-pill.is-running {
+  border-color: #bfdbfe;
+  background: #eff6ff;
+  color: #1d4ed8;
+}
+
+.hj .sidebar-user-btn {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  inline-size: 100%;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  transition: background 0.14s ease;
+}
+
+.hj .sidebar-user-btn:hover {
+  background: var(--hover);
+}
+
+.hj .sidebar.primary-sidebar.is-rail-mini .sidebar-queue-pill,
+.hj .sidebar.primary-sidebar.is-rail-mini .sidebar-user-btn {
+  justify-content: center;
+  padding-inline: 0;
+}
+
+/* 顶栏快捷返回候选人核验胶囊 */
+.hj .return-candidate-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-block-size: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--paper);
+  color: var(--ink-soft);
+  font-size: 12px;
+  font-weight: 500;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+.hj .return-candidate-pill:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+/* 候选人主表格整行可点与状态微标 */
+.hj .cw-table tbody tr.cw-row-clickable {
+  cursor: pointer;
+}
+
+.hj .cw-table tbody tr.cw-row-clickable:hover td {
+  background: #f8f9fa;
+}
+
+.hj .cw-status-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.hj .cw-status-pill.is-calibrated {
+  background: #eff6ff;
+  color: #1d4ed8;
+}
+
+.hj .cw-status-pill.is-warning {
+  background: #fef9e7;
+  color: #a16207;
+}
+
+.hj .cw-status-pill.is-danger {
+  background: #fef2f2;
+  color: #b91c1c;
+}
+
 .hj .sidebar-head {
   flex: none;
   block-size: var(--top-height);

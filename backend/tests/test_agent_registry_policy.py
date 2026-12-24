@@ -80,9 +80,10 @@ def test_capability_isolation_rejects_untrusted_reader_with_writer():
         ("hr_admin", True, "review", Risk.WRITE_INTERNAL, False, False, "interrupt"),
         ("hr_admin", True, "review", Risk.WRITE_EXTERNAL, False, False, "interrupt"),
         ("hr_admin", True, "review", Risk.PRIVILEGED, False, False, "interrupt"),
-        # HR 管理员在 Turbo 模式下：内部写自动放行；对外写在未污染时放行；一旦读过网页或命中注入强制回落审批
+        # HR 管理员在风险自动分流/Turbo 模式下：内部可逆写默认自动放行（遇注入污染降级审批）；对外写与特权操作永远挂起人工确认
         ("hr_admin", True, "turbo", Risk.WRITE_INTERNAL, False, False, "execute"),
-        ("hr_admin", True, "turbo", Risk.WRITE_EXTERNAL, False, False, "execute"),
+        ("hr_admin", True, "turbo", Risk.WRITE_INTERNAL, False, True, "interrupt"),
+        ("hr_admin", True, "turbo", Risk.WRITE_EXTERNAL, False, False, "interrupt"),
         ("hr_admin", True, "turbo", Risk.WRITE_EXTERNAL, True, False, "interrupt"),
         ("hr_admin", True, "turbo", Risk.WRITE_EXTERNAL, False, True, "interrupt"),
         # 特权操作（解敏/改分/解敏导出）即使在无污染 Turbo 下也永远挂起确认

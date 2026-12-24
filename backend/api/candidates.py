@@ -408,6 +408,99 @@ async def submit_score_override(
     return await get_candidate_detail(job_id, candidate_id, ctx)
 
 
+@router.delete(
+    "/{candidate_id}/override",
+    summary="撤回人工校准，恢复 AI 原始评估分与档位",
+    description=(
+        "**权限要求**：仅限 **HR 管理员视角**。\n\n"
+        "清空 `override_score` 与校准理由，按原始 `ai_score`、硬门槛与安全状态确定性恢复推荐档位，并记录 `score_override_reset` 审计日志。"
+    ),
+    response_model=CandidateDetail,
+    responses=build_error_responses(401, 403, 404, 503),
+)
+async def reset_score_override(
+    job_id: str = ApiPath(..., description="所属招聘岗位 UUID"),
+    candidate_id: str = ApiPath(..., description="候选人 UUID"),
+    ctx: RequestContext = Depends(require_hr_admin),
+) -> CandidateDetail:
+    """撤回人工校准覆盖，恢复系统原始评估得分与推荐档位。"""
+    jid = _parse_uuid(job_id, "jobId")
+    cid = _parse_uuid(candidate_id, "candidateId")
+    pool = await get_db_pool()
+
+    async with pool.acquire() as conn:
+        async with conn.transaction():
+            row = await conn.fetchrow(
+                """
+                SELECT s.id, s.ai_score, s.override_score, s.knockout_failed,
+                       s.has_prompt_injection, s.jury_status, s.version, r.candidate_code
+                FROM screenings s
+                JOIN resumes r ON r.id = s.resume_id
+                WHERE s.job_id = $1 AND s.resume_id = $2
+                """,
+                jid,
+                cid,
+            )
+            if not row:
+                raise HireJudgeError(404, "候选人评估记录不存在", "CANDIDATE_NOT_FOUND")
+
+            ai_score = float(row["ai_score"] or 0.0)
+            if row["knockout_failed"] or ai_score < 60:
+                restored_tier = "不予推荐"
+            elif row["has_prompt_injection"] or ai_score < 80:
+                restored_tier = "建议复核"
+            else:
+                restored_tier = "强烈推荐"
+
+            if row["has_prompt_injection"]:
+                restored_badge = "prompt_injection"
+            elif row["knockout_failed"]:
+                restored_badge = "knockout_failed"
+            elif row["jury_status"] == "diverged":
+                restored_badge = "model_divergence"
+            else:
+                restored_badge = None
+
+            await conn.execute(
+                """
+                UPDATE screenings
+                SET override_score = NULL,
+                    override_reason = NULL,
+                    override_high_risk_ack = FALSE,
+                    override_stale = FALSE,
+                    tier = $2,
+                    status_badge = $3,
+                    version = version + 1
+                WHERE id = $1
+                """,
+                row["id"],
+                restored_tier,
+                restored_badge,
+            )
+
+            await conn.execute(
+                """
+                INSERT INTO pii_audit_logs (job_id, candidate_code, action, role_mode, view_epoch, reason, details)
+                VALUES ($1, $2, 'score_override_reset', $3, $4, $5, $6::jsonb)
+                """,
+                jid,
+                row["candidate_code"],
+                ctx.role_mode,
+                ctx.view_epoch,
+                "人工撤回校准，恢复 AI 原始评估分",
+                json.dumps(
+                    {
+                        "previousOverrideScore": float(row["override_score"]) if row["override_score"] is not None else None,
+                        "restoredAiScore": ai_score,
+                        "restoredTier": restored_tier,
+                    },
+                    ensure_ascii=False,
+                ),
+            )
+
+    return await get_candidate_detail(job_id, candidate_id, ctx)
+
+
 @router.post(
     "/{candidate_id}/interview-questions",
     summary="AI 深度生成/刷新 5 道多维度 P0 级面试题",

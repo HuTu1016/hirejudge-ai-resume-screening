@@ -43,6 +43,7 @@ export function UserManagementView() {
   const [saving, setSaving] = React.useState(false)
   const [busyId, setBusyId] = React.useState<string | null>(null)
   const [errorMsg, setErrorMsg] = React.useState<string | null>(null)
+  const [pendingDeleteUser, setPendingDeleteUser] = React.useState<UserItem | null>(null)
 
   const openCreate = () => {
     setEditing(null)
@@ -139,13 +140,15 @@ export function UserManagementView() {
     }
   }
 
-  const handleDelete = async (u: UserItem) => {
-    if (busyId) return
-    setBusyId(u.id)
+  const handleConfirmDelete = async () => {
+    if (!pendingDeleteUser || busyId) return
+    const target = pendingDeleteUser
+    setBusyId(target.id)
     try {
-      await deleteUser(u.id, ctx)
+      await deleteUser(target.id, ctx)
       await queryClient.invalidateQueries({ queryKey: ['users'] })
-      showToast(`已删除账号「${u.displayName}」`)
+      setPendingDeleteUser(null)
+      showToast(`已删除账号「${target.displayName}」`)
     } catch (err) {
       showToast(err instanceof Error ? err.message : '删除失败')
     } finally {
@@ -277,7 +280,7 @@ export function UserManagementView() {
                                 className="cw-job-icon-btn is-danger"
                                 title="删除账号"
                                 aria-label={`删除 ${u.displayName}`}
-                                onClick={() => void handleDelete(u)}
+                                onClick={() => setPendingDeleteUser(u)}
                               >
                                 <Trash2 size={13} aria-hidden />
                               </button>
@@ -408,6 +411,46 @@ export function UserManagementView() {
               </Button>
             </DialogFooter>
           </form>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog
+        open={Boolean(pendingDeleteUser)}
+        onOpenChange={(open) => {
+          if (!open && !busyId) setPendingDeleteUser(null)
+        }}
+      >
+        <DialogContent className="max-w-[420px]">
+          <DialogHeader>
+            <DialogTitle>确认删除企业账号</DialogTitle>
+            <DialogDescription>
+              此操作不可撤销。若该同事仅暂时离岗，建议点击「停用账号」以保留历史协作关联。
+            </DialogDescription>
+          </DialogHeader>
+          {pendingDeleteUser && (
+            <div className="rounded-xl border border-[#eceef1] bg-[#fafafa] px-3.5 py-2.5 text-xs text-[#3f3f46]">
+              <div>
+                账号：<strong className="text-[#18181b]">{pendingDeleteUser.displayName}</strong>（
+                <span className="font-mono">{pendingDeleteUser.username}</span>）
+              </div>
+              <div className="mt-1 text-[#71717a]">
+                删除后将立即撤销其登录态并解除已分配岗位的协作授权；系统审计日志不受影响。
+              </div>
+            </div>
+          )}
+          <DialogFooter className="gap-2 pt-1">
+            <Button type="button" variant="ghost" disabled={Boolean(busyId)} onClick={() => setPendingDeleteUser(null)}>
+              取消
+            </Button>
+            <Button
+              type="button"
+              variant="danger"
+              loading={Boolean(pendingDeleteUser && busyId === pendingDeleteUser.id)}
+              onClick={() => void handleConfirmDelete()}
+            >
+              确认永久删除
+            </Button>
+          </DialogFooter>
         </DialogContent>
       </Dialog>
     </div>

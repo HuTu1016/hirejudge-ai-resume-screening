@@ -65,9 +65,9 @@ interface KnowledgeAndMemoryViewProps {
 }
 
 /**
- * 一级全屏视图：企业制度向量知识库（512d ONNX BGE）、智能体长期工作偏好记忆（R9 防偏见）与办公附件/导出记录。
+ * 一级全屏视图：企业制度库、助手办公习惯与历史附件。
  */
-export function KnowledgeAndMemoryView({ onRequestAdminLogin }: KnowledgeAndMemoryViewProps) {
+export function KnowledgeAndMemoryView({ onRequestAdminLogin: _onRequestAdminLogin }: KnowledgeAndMemoryViewProps) {
   const queryClient = useQueryClient()
   const { role, viewEpoch, showToast, openCopilotWithPrompt, registerObjectUrl } = useWorkbenchStore()
   const hr = role === 'hr_admin'
@@ -75,7 +75,13 @@ export function KnowledgeAndMemoryView({ onRequestAdminLogin }: KnowledgeAndMemo
   const [tab, setTab] = React.useState<'kb' | 'memories' | 'files'>('kb')
   const [expandedDocId, setExpandedDocId] = React.useState<string | null>(null)
 
-  // KB 新增表单
+  React.useEffect(() => {
+    if (!hr && tab !== 'kb') {
+      setTab('kb')
+    }
+  }, [hr, tab])
+
+  // 制度文档新增表单
   const [kbFormOpen, setKbFormOpen] = React.useState(false)
   const [kbTitle, setKbTitle] = React.useState('')
   const [kbCategory, setKbCategory] = React.useState('hr_policy')
@@ -84,12 +90,23 @@ export function KnowledgeAndMemoryView({ onRequestAdminLogin }: KnowledgeAndMemo
   const [kbError, setKbError] = React.useState<string | null>(null)
   const mdImportRef = React.useRef<HTMLInputElement>(null)
 
-  // 偏好记忆表单
-  const [memScope, setMemScope] = React.useState('global')
-  const [memKey, setMemKey] = React.useState('')
+  // 办公习惯表单（只需输入自然语言，系统自动生成内部键名）
   const [memValue, setMemValue] = React.useState('')
   const [memBusy, setMemBusy] = React.useState(false)
   const [memError, setMemError] = React.useState<string | null>(null)
+
+  // 延迟可撤销删除状态（6 秒窗口内点击「撤销」直接取消真实删除请求）
+  const [hiddenDocIds, setHiddenDocIds] = React.useState<string[]>([])
+  const [hiddenMemIds, setHiddenMemIds] = React.useState<string[]>([])
+  const pendingDeleteTimers = React.useRef<Map<string, number>>(new Map())
+
+  React.useEffect(() => {
+    const timers = pendingDeleteTimers.current
+    return () => {
+      for (const timer of timers.values()) window.clearTimeout(timer)
+      timers.clear()
+    }
+  }, [])
 
   // 文件上传
   const [uploadingFile, setUploadingFile] = React.useState(false)
@@ -115,7 +132,7 @@ export function KnowledgeAndMemoryView({ onRequestAdminLogin }: KnowledgeAndMemo
   async function handleCreateKb(e: React.FormEvent) {
     e.preventDefault()
     setKbError(null)
-    if (!hr) return onRequestAdminLogin()
+    if (!hr) return
     if (kbTitle.trim().length < 2 || kbContent.trim().length < 10) {
       setKbError('请填写至少 2 字的标题与 10 字以上的制度正文。')
       return
@@ -130,23 +147,44 @@ export function KnowledgeAndMemoryView({ onRequestAdminLogin }: KnowledgeAndMemo
       setKbContent('')
       setKbFormOpen(false)
       await queryClient.invalidateQueries({ queryKey: ['kbDocuments'] })
-      showToast('企业制度文档已切片建立 512 维向量索引并入库')
+      showToast('制度文档已保存，智能助手问答时将自动引用')
     } catch (err) {
-      setKbError(err instanceof Error ? err.message : '文档入库失败')
+      setKbError(err instanceof Error ? err.message : '文档保存失败')
     } finally {
       setKbBusy(false)
     }
   }
 
-  async function handleDeleteKb(id: string, title: string) {
-    if (!hr) return onRequestAdminLogin()
-    try {
-      await deleteKbDocument(id, { roleMode: role, viewEpoch })
-      await queryClient.invalidateQueries({ queryKey: ['kbDocuments'] })
-      showToast(`已删除知识库文档「${title}」`)
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : '删除文档失败')
-    }
+  function handleDeleteKb(id: string, title: string) {
+    if (!hr) return
+    if (pendingDeleteTimers.current.has(`kb:${id}`)) return
+    setHiddenDocIds((prev) => (prev.includes(id) ? prev : [...prev, id]))
+    const timer = window.setTimeout(async () => {
+      pendingDeleteTimers.current.delete(`kb:${id}`)
+      try {
+        await deleteKbDocument(id, { roleMode: role, viewEpoch })
+        await queryClient.invalidateQueries({ queryKey: ['kbDocuments'] })
+      } catch (err) {
+        setHiddenDocIds((prev) => prev.filter((item) => item !== id))
+        showToast(err instanceof Error ? err.message : '删除文档失败')
+      }
+    }, 6000)
+    pendingDeleteTimers.current.set(`kb:${id}`, timer)
+    showToast(`已移除制度文档「${title}」`, {
+      durationMs: 6000,
+      action: {
+        label: '撤销',
+        onAction: () => {
+          const t = pendingDeleteTimers.current.get(`kb:${id}`)
+          if (t) {
+            window.clearTimeout(t)
+            pendingDeleteTimers.current.delete(`kb:${id}`)
+          }
+          setHiddenDocIds((prev) => prev.filter((item) => item !== id))
+          showToast(`已恢复制度文档「${title}」`)
+        },
+      },
+    })
   }
 
   function handleImportLocalText(file: File | undefined) {
@@ -166,21 +204,22 @@ export function KnowledgeAndMemoryView({ onRequestAdminLogin }: KnowledgeAndMemo
   async function handleSaveMemory(e: React.FormEvent) {
     e.preventDefault()
     setMemError(null)
-    if (!hr) return onRequestAdminLogin()
-    if (!memKey.trim() || !memValue.trim()) {
-      setMemError('请填写偏好键名与具体偏好内容。')
+    if (!hr) return
+    const cleaned = memValue.trim()
+    if (cleaned.length < 4) {
+      setMemError('请填写一句完整的办公习惯说明（至少 4 个字）。')
       return
     }
+    const autoKey = `habit_${Date.now().toString(36)}`
     setMemBusy(true)
     try {
       await upsertAgentMemory(
-        { scope: memScope.trim() || 'global', memKey: memKey.trim(), memValue: memValue.trim() },
+        { scope: 'global', memKey: autoKey, memValue: cleaned },
         { roleMode: role, viewEpoch }
       )
-      setMemKey('')
       setMemValue('')
       await queryClient.invalidateQueries({ queryKey: ['agentMemories'] })
-      showToast('已保存智能体长期工作偏好')
+      showToast('已记住该条办公习惯偏好')
     } catch (err) {
       setMemError(err instanceof Error ? err.message : '保存偏好失败')
     } finally {
@@ -188,15 +227,36 @@ export function KnowledgeAndMemoryView({ onRequestAdminLogin }: KnowledgeAndMemo
     }
   }
 
-  async function handleDeleteMemory(id: string) {
-    if (!hr) return onRequestAdminLogin()
-    try {
-      await deleteAgentMemory(id, { roleMode: role, viewEpoch })
-      await queryClient.invalidateQueries({ queryKey: ['agentMemories'] })
-      showToast('已移除该条偏好记忆')
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : '删除偏好失败')
-    }
+  function handleDeleteMemory(id: string) {
+    if (!hr) return
+    if (pendingDeleteTimers.current.has(`mem:${id}`)) return
+    setHiddenMemIds((prev) => (prev.includes(id) ? prev : [...prev, id]))
+    const timer = window.setTimeout(async () => {
+      pendingDeleteTimers.current.delete(`mem:${id}`)
+      try {
+        await deleteAgentMemory(id, { roleMode: role, viewEpoch })
+        await queryClient.invalidateQueries({ queryKey: ['agentMemories'] })
+      } catch (err) {
+        setHiddenMemIds((prev) => prev.filter((item) => item !== id))
+        showToast(err instanceof Error ? err.message : '删除偏好失败')
+      }
+    }, 6000)
+    pendingDeleteTimers.current.set(`mem:${id}`, timer)
+    showToast('已移除该条办公习惯偏好', {
+      durationMs: 6000,
+      action: {
+        label: '撤销',
+        onAction: () => {
+          const t = pendingDeleteTimers.current.get(`mem:${id}`)
+          if (t) {
+            window.clearTimeout(t)
+            pendingDeleteTimers.current.delete(`mem:${id}`)
+          }
+          setHiddenMemIds((prev) => prev.filter((item) => item !== id))
+          showToast('已恢复该条办公习惯偏好')
+        },
+      },
+    })
   }
 
   async function handleUploadOfficeFile(files: File[]) {
@@ -230,59 +290,62 @@ export function KnowledgeAndMemoryView({ onRequestAdminLogin }: KnowledgeAndMemo
     }
   }
 
-  const docs = kbQuery.data ?? []
-  const memories = memoriesQuery.data ?? []
+  const docs = (kbQuery.data ?? []).filter((d) => !hiddenDocIds.includes(d.id))
+  const memories = (memoriesQuery.data ?? []).filter((m) => !hiddenMemIds.includes(m.id))
   const files = filesQuery.data ?? []
 
   return (
     <div className="page">
       <header className="page-head">
         <div>
-          <p className="kicker">智能体知识底座</p>
-          <h1>企业知识库、偏好记忆与文件中心</h1>
+          <h1>企业制度库</h1>
           <p>
-            管理本地 ONNX 512 维向量制度库、合规工作偏好记忆（严禁参与简历评分）以及 DataAgent 办公附件与导出文件。
+            {hr
+              ? '管理公司招聘与人事规章文档、助手办公习惯以及对话上传或导出的办公文件。'
+              : '查阅公司招聘规范、试用期与薪酬福利制度，智能助手问答时也会自动引用。'}
           </p>
         </div>
-        <div className="actions">
-          <div className="segments" role="tablist" aria-label="知识底座子模块">
-            <button
-              type="button"
-              role="tab"
-              aria-pressed={tab === 'kb'}
-              aria-selected={tab === 'kb'}
-              onClick={() => setTab('kb')}
-            >
-              企业制度库 ({docs.length})
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-pressed={tab === 'memories'}
-              aria-selected={tab === 'memories'}
-              onClick={() => setTab('memories')}
-            >
-              偏好记忆
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-pressed={tab === 'files'}
-              aria-selected={tab === 'files'}
-              onClick={() => setTab('files')}
-            >
-              办公附件与导出
-            </button>
+        {hr && (
+          <div className="actions">
+            <div className="segments" role="tablist" aria-label="企业制度库切换">
+              <button
+                type="button"
+                role="tab"
+                aria-pressed={tab === 'kb'}
+                aria-selected={tab === 'kb'}
+                onClick={() => setTab('kb')}
+              >
+                制度文档 ({docs.length})
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-pressed={tab === 'memories'}
+                aria-selected={tab === 'memories'}
+                onClick={() => setTab('memories')}
+              >
+                助手办公习惯
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-pressed={tab === 'files'}
+                aria-selected={tab === 'files'}
+                onClick={() => setTab('files')}
+              >
+                办公附件与导出
+              </button>
+            </div>
           </div>
-        </div>
+        )}
       </header>
 
-      {/* Tab 1: 企业制度向量知识库 */}
+      {/* Tab 1: 企业制度文档 */}
       {tab === 'kb' && (
         <div className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-xs text-[#5c616b]">
-              ResearchAgent 问答企业规章、试用期、职级薪资带与内推奖时，将自动按语义检索下方切片。
+              在智能助手中询问试用期、职级薪资或内推政策时，系统会自动检索并引用以下制度。
             </span>
             <div className="actions">
               <button
@@ -293,7 +356,7 @@ export function KnowledgeAndMemoryView({ onRequestAdminLogin }: KnowledgeAndMemo
                 <RefreshCw size={14} aria-hidden />
                 <span>刷新</span>
               </button>
-              {hr ? (
+              {hr && (
                 <button
                   type="button"
                   className="button primary"
@@ -301,10 +364,6 @@ export function KnowledgeAndMemoryView({ onRequestAdminLogin }: KnowledgeAndMemo
                 >
                   <Plus size={14} aria-hidden />
                   <span>{kbFormOpen ? '收起录入表单' : '新增制度文档'}</span>
-                </button>
-              ) : (
-                <button type="button" className="button" onClick={onRequestAdminLogin}>
-                  登录 HR 管理知识库
                 </button>
               )}
             </div>
@@ -314,7 +373,7 @@ export function KnowledgeAndMemoryView({ onRequestAdminLogin }: KnowledgeAndMemo
             <form onSubmit={handleCreateKb} className="panel space-y-3 p-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h2 className="text-[14px] font-semibold text-[#18181b]">
-                  新增企业制度文档（自动切片 + 512 维向量索引）
+                  新增企业制度文档
                 </h2>
                 <div>
                   <button
@@ -388,7 +447,7 @@ export function KnowledgeAndMemoryView({ onRequestAdminLogin }: KnowledgeAndMemo
                   取消
                 </button>
                 <button type="submit" className="button primary" disabled={kbBusy}>
-                  {kbBusy ? '正在切片向量化…' : '保存并建立向量索引'}
+                  {kbBusy ? '正在保存…' : '保存制度文档'}
                 </button>
               </div>
             </form>
@@ -422,7 +481,6 @@ export function KnowledgeAndMemoryView({ onRequestAdminLogin }: KnowledgeAndMemo
                               {doc.title}
                             </strong>
                             <span className="tier">{categoryLabel(doc.category)}</span>
-                            <span className="tier good">{doc.chunkCount} 切片</span>
                           </div>
                           {doc.contentPreview && !isOpen && (
                             <p className="line-clamp-2 text-[12.5px] leading-relaxed text-[#5c616b]">
@@ -492,79 +550,50 @@ export function KnowledgeAndMemoryView({ onRequestAdminLogin }: KnowledgeAndMemo
         </div>
       )}
 
-      {/* Tab 2: 智能体长期工作偏好记忆 */}
-      {tab === 'memories' && (
+      {/* Tab 2: 助手办公习惯 */}
+      {tab === 'memories' && hr && (
         <div className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#ebebee] bg-[#fafafa] px-4 py-3 text-xs text-[#3f3f46]">
             <div className="flex items-center gap-2">
               <ShieldCheck size={15} className="shrink-0 text-[#15803d]" aria-hidden />
               <span>
-                <strong>公平性保护防线已启用</strong>：长期记忆仅可保存周报模板、邮件落款、排期时段等办公协作偏好；任何性别、年龄、婚育、地域、院校歧视或明文个人隐私均会被服务端自动拦截，且永不参与候选人评分。
+                <strong>公平评估隔离</strong>：此处仅记录周报格式、邮件落款、排期偏好等办公习惯，永不参与候选人简历评分，也不允许写入任何歧视性条件。
               </span>
             </div>
-            {!hr && (
-              <button type="button" className="button shrink-0" onClick={onRequestAdminLogin}>
-                登录 HR 编辑偏好
-              </button>
-            )}
           </div>
 
-          {hr && (
-            <form onSubmit={handleSaveMemory} className="panel space-y-3 p-4">
-              <h2 className="text-[14px] font-semibold text-[#18181b]">新增 / 更新工作偏好</h2>
-              {memError && (
-                <div role="alert" className="flex items-center gap-2 rounded-lg border border-[#fecaca] bg-[#fef2f2] px-3 py-2 text-xs text-[#b91c1c]">
-                  <AlertTriangle size={14} aria-hidden />
-                  <span>{memError}</span>
-                </div>
-              )}
-              <div className="grid gap-3 sm:grid-cols-3">
-                <label className="grid gap-1 text-xs font-medium text-[#3f3f46]">
-                  <span>作用范围</span>
-                  <input
-                    type="text"
-                    value={memScope}
-                    onChange={(e) => setMemScope(e.target.value)}
-                    placeholder="global"
-                    className="rounded-lg border border-[#dcdde2] bg-white px-3 py-2 text-[13px] font-normal"
-                  />
-                </label>
-                <label className="grid gap-1 text-xs font-medium text-[#3f3f46] sm:col-span-2">
-                  <span>偏好键名（如 weekly_report_style / email_signature）</span>
-                  <input
-                    type="text"
-                    value={memKey}
-                    onChange={(e) => setMemKey(e.target.value)}
-                    placeholder="例如：weekly_report_style"
-                    className="rounded-lg border border-[#dcdde2] bg-white px-3 py-2 text-[13px] font-normal"
-                  />
-                </label>
+          <form onSubmit={handleSaveMemory} className="panel space-y-3 p-4">
+            <h2 className="text-[14px] font-semibold text-[#18181b]">新增办公习惯</h2>
+            {memError && (
+              <div role="alert" className="flex items-center gap-2 rounded-lg border border-[#fecaca] bg-[#fef2f2] px-3 py-2 text-xs text-[#b91c1c]">
+                <AlertTriangle size={14} aria-hidden />
+                <span>{memError}</span>
               </div>
-              <label className="grid gap-1 text-xs font-medium text-[#3f3f46]">
-                <span>偏好说明</span>
-                <textarea
-                  rows={2}
-                  value={memValue}
-                  onChange={(e) => setMemValue(e.target.value)}
-                  placeholder="例如：招聘周报优先用表格列出各岗位漏斗转化率，并在文末给出 3 条下周行动项。"
-                  className="rounded-lg border border-[#dcdde2] bg-white p-3 text-[13px] font-normal"
-                />
-              </label>
-              <div className="flex justify-end">
-                <button type="submit" className="button primary" disabled={memBusy}>
-                  {memBusy ? '正在校验保存…' : '保存偏好'}
-                </button>
-              </div>
-            </form>
-          )}
+            )}
+            <label className="grid gap-1 text-xs font-medium text-[#3f3f46]">
+              <span>希望智能助手长期记住的习惯</span>
+              <textarea
+                rows={2}
+                value={memValue}
+                onChange={(e) => setMemValue(e.target.value)}
+                placeholder="直接用自然语言描述，例如：招聘周报优先用表格列出各岗位漏斗转化率，并在文末给出 3 条下周行动建议。"
+                className="rounded-lg border border-[#dcdde2] bg-white p-3 text-[13px] font-normal"
+              />
+            </label>
+            <div className="flex justify-end">
+              <button type="submit" className="button primary" disabled={memBusy}>
+                {memBusy ? '正在保存…' : '记住这条习惯'}
+              </button>
+            </div>
+          </form>
 
-          <section className="panel" aria-label="偏好记忆列表">
+          <section className="panel" aria-label="已记住的办公习惯">
             {memoriesQuery.isLoading ? (
               <p className="empty" role="status">
-                正在加载长期偏好记忆…
+                正在加载办公习惯…
               </p>
             ) : memories.length === 0 ? (
-              <p className="empty">暂无长期工作偏好记录，HR 可在上方添加或在对话中让智能体记住常用办公偏好。</p>
+              <p className="empty">暂无已保存的办公习惯，您可以在上方写一条或在对话中告诉智能助手。</p>
             ) : (
               <ul className="stack">
                 {memories.map((m) => (
@@ -572,25 +601,20 @@ export function KnowledgeAndMemoryView({ onRequestAdminLogin }: KnowledgeAndMemo
                     <div className="min-w-0 flex-1 space-y-1">
                       <div className="flex flex-wrap items-center gap-2">
                         <Brain size={14} className="shrink-0 text-[#5c616b]" aria-hidden />
-                        <code className="rounded bg-[#f3f4f6] px-1.5 py-0.5 font-mono text-xs text-[#18181b]">
-                          {m.scope}.{m.memKey}
-                        </code>
-                        <span className="text-[11.5px] text-[#71717a]">
-                          更新于 {formatIso(m.updatedAt)} · {m.updatedBy}
-                        </span>
+                        <p className="text-[13.5px] font-medium text-[#18181b]">{m.memValue}</p>
                       </div>
-                      <p className="text-[13px] text-[#3f3f46]">{m.memValue}</p>
+                      <span className="block text-[11.5px] text-[#71717a]">
+                        更新于 {formatIso(m.updatedAt)} · {m.updatedBy}
+                      </span>
                     </div>
-                    {hr && (
-                      <button
-                        type="button"
-                        className="button text-[#b91c1c]"
-                        aria-label={`删除偏好 ${m.memKey}`}
-                        onClick={() => void handleDeleteMemory(m.id)}
-                      >
-                        <Trash2 size={13} aria-hidden />
-                      </button>
-                    )}
+                    <button
+                      type="button"
+                      className="button text-[#b91c1c]"
+                      aria-label="删除该条办公习惯"
+                      onClick={() => handleDeleteMemory(m.id)}
+                    >
+                      <Trash2 size={13} aria-hidden />
+                    </button>
                   </li>
                 ))}
               </ul>
@@ -600,11 +624,11 @@ export function KnowledgeAndMemoryView({ onRequestAdminLogin }: KnowledgeAndMemo
       )}
 
       {/* Tab 3: 办公附件与导出文件 */}
-      {tab === 'files' && (
+      {tab === 'files' && hr && (
         <div className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-xs text-[#5c616b]">
-              展示当前视角上传给 DataAgent 的 Excel / CSV / Word / PDF 文件以及智能体导出的统计报表。
+              展示对话中上传的表格与办公文档，以及智能助手为您导出的统计报表。
             </span>
             <div className="actions">
               <button type="button" className="button" onClick={() => void filesQuery.refetch()}>
@@ -652,11 +676,10 @@ export function KnowledgeAndMemoryView({ onRequestAdminLogin }: KnowledgeAndMemo
                         <strong className="truncate text-[13.5px] font-semibold text-[#18181b]">
                           {f.fileName}
                         </strong>
-                        <span className="tier">.{f.fileExt}</span>
                         <span className="text-xs text-[#71717a]">{formatBytes(f.sizeBytes)}</span>
                       </div>
                       <p className="text-[11.5px] text-[#71717a]">
-                        句柄：{f.fileId.slice(0, 8)}… · 角色：{f.roleMode === 'hr_admin' ? 'HR 管理员' : '业务协作者'} · {formatIso(f.createdAt)}
+                        上传于 {formatIso(f.createdAt)}
                       </p>
                     </div>
                     <div className="actions">

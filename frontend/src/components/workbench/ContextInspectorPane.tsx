@@ -9,25 +9,17 @@ import {
   Users,
   X,
 } from 'lucide-react'
+import { DIMENSION_LABELS, PIPELINE_STAGE_LABELS } from '@/constants/labels'
 import { useWorkbenchStore } from '@/stores/workbench-store'
 import { formatCandidateLabel, resolveCandidateName } from '@/utils/formatters'
 import type {
   CandidateSummary,
   FunnelStats,
   JobProfile,
-  PipelineStage,
   RecommendationTier,
 } from '@/types/hirejudge'
 
-const STAGE_LABEL: Record<PipelineStage, string> = {
-  screened: '初筛待处理',
-  interview_invited: '已约面',
-  interview_passed: '面试通过',
-  interview_rejected: '已淘汰',
-  offer_approval: 'Offer 审批中',
-  offer_ready: 'Offer 待发',
-  offer_sent: 'Offer 已发',
-}
+const STAGE_LABEL = PIPELINE_STAGE_LABELS
 
 const TIER_CLASS: Record<RecommendationTier, string> = {
   强烈推荐: 'good',
@@ -95,10 +87,10 @@ export function ContextInspectorPane({
 
   const weights = activeJob?.weights ?? { skill: 40, project: 30, experience: 20, education: 10 }
   const weightItems = [
-    { key: 'skill', label: '技能匹配', value: weights.skill },
-    { key: 'project', label: '项目深度', value: weights.project },
-    { key: 'experience', label: '履历经验', value: weights.experience },
-    { key: 'education', label: '教育背景', value: weights.education },
+    { key: 'skill', label: DIMENSION_LABELS.skill, value: weights.skill },
+    { key: 'project', label: DIMENSION_LABELS.project, value: weights.project },
+    { key: 'experience', label: DIMENSION_LABELS.experience, value: weights.experience },
+    { key: 'education', label: DIMENSION_LABELS.education, value: weights.education },
   ]
 
   return (

@@ -85,7 +85,7 @@ class Settings(BaseSettings):
     agent_token_budget: int = 24000
     agent_parallel_limit: int = 3
     turbo_ttl_minutes: int = 30
-    turbo_allow_external: bool = True
+    turbo_allow_external: bool = False
     undo_window_minutes: int = 10
     web_search_provider: str = "auto"
     tavily_api_key: str = ""

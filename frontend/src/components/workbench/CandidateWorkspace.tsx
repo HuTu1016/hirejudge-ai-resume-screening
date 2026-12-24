@@ -1,13 +1,15 @@
 import * as React from 'react'
 import { useQueries } from '@tanstack/react-query'
-import { Archive, Pencil, Plus, RotateCcw, Search, Trash2, X } from 'lucide-react'
+import { Archive, ChevronDown, MoreHorizontal, Pencil, Plus, RotateCcw, Search, Trash2, X } from 'lucide-react'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import {
   downloadExportExcel,
   fetchCandidateDetail,
   forceRescreenQuarantined,
   triggerMultiModelArbitration,
 } from '@/api/hirejudge'
+import { DIMENSION_LABELS, PIPELINE_STAGE_LABELS } from '@/constants/labels'
 import { useWorkbenchStore } from '@/stores/workbench-store'
 import type {
   CandidateSummary,
@@ -18,25 +20,22 @@ import type {
   RecommendationTier,
 } from '@/types/hirejudge'
 import type { BatchEmailMode } from './BatchEmailDialog'
-import { formatCandidateLabel, formatDisplayText, resolveCandidateName } from '@/utils/formatters'
+import {
+  formatCandidateLabel,
+  formatDisplayText,
+  resolveCandidateName,
+  STATUS_BADGE_META,
+} from '@/utils/formatters'
 
-const stages: Record<PipelineStage, string> = {
-  screened: '初筛待处理',
-  interview_invited: '已约面',
-  interview_passed: '面试通过',
-  interview_rejected: '已淘汰',
-  offer_approval: 'Offer 审批中',
-  offer_ready: 'Offer 待发',
-  offer_sent: 'Offer 已发',
-}
+const stages: Record<PipelineStage, string> = PIPELINE_STAGE_LABELS
 const tiers: Record<RecommendationTier, string> = { 强烈推荐: 'good', 建议复核: 'review', 不予推荐: 'low' }
 const columns: { label: string; stages: PipelineStage[] }[] = [
-  { label: '初筛', stages: ['screened'] },
-  { label: '面试', stages: ['interview_invited'] },
+  { label: '待初筛决策', stages: ['screened'] },
+  { label: '已约面', stages: ['interview_invited'] },
   { label: '面试通过', stages: ['interview_passed'] },
-  { label: 'Offer', stages: ['offer_approval', 'offer_ready', 'offer_sent'] },
+  { label: 'Offer 流程', stages: ['offer_approval', 'offer_ready', 'offer_sent'] },
 ]
-const dimensions = { skill: '技能', project: '项目', experience: '经历', education: '学历' } as const
+const dimensions = DIMENSION_LABELS
 const score = (candidate: CandidateSummary) => candidate.overrideScore ?? candidate.aiScore
 const stageOf = (candidate: CandidateSummary) => candidate.pipelineStage ?? 'screened'
 
@@ -128,6 +127,8 @@ export function CandidateWorkspace({
   const [compare, setCompare] = React.useState(false)
   const [busy, setBusy] = React.useState(false)
   const [piiExport, setPiiExport] = React.useState(false)
+  const [moreActionsOpen, setMoreActionsOpen] = React.useState(false)
+  const selectAllRef = React.useRef<HTMLInputElement>(null)
   const hr = store.role === 'hr_admin'
   const canManageJobs = store.systemRole === 'admin' || store.systemRole === 'hr'
   const canViewOffers = store.systemRole === 'admin' || store.systemRole === 'hr' || store.systemRole === 'approver'
@@ -156,7 +157,7 @@ export function CandidateWorkspace({
     })),
   })
 
-  /** 调用筛选队列动作，并在离开授权视角后丢弃回执。 */
+  /** 调用筛选队列动作（后台异步运行，不打断当前页面停留）。 */
   async function queueAction(candidateIds: string[], docId?: string) {
     if (!job || !hr || busy) return
     setBusy(true)
@@ -166,7 +167,18 @@ export function CandidateWorkspace({
         : await triggerMultiModelArbitration(job.id, candidateIds, context)
       if (useWorkbenchStore.getState().viewEpoch !== context.viewEpoch) return
       store.addBatchId(result.batchId)
-      store.setActiveWorkspaceView('queue')
+      store.showToast(
+        docId
+          ? '已提交后台重新筛选，完成后自动刷新列表'
+          : `已为 ${candidateIds.length} 位候选人发起后台多模型交叉复核`,
+        {
+          durationMs: 5000,
+          action: {
+            label: '查看进度',
+            onAction: () => store.toggleIsland(true),
+          },
+        }
+      )
     } catch (failure) {
       if (useWorkbenchStore.getState().viewEpoch === context.viewEpoch) {
         store.showToast(failure instanceof Error ? failure.message : '筛选任务提交失败。')
@@ -271,6 +283,27 @@ export function CandidateWorkspace({
         ['建议复核', 0],
         ['隔离待处理', 0],
       ]
+
+  const rejectedCount = people.filter((person) => stageOf(person) === 'interview_rejected').length
+  const filteredIds = filtered.map((p) => p.id)
+  const selectedInFiltered = filteredIds.filter((id) => store.selectedCandidateIds.includes(id))
+  const allFilteredSelected = filteredIds.length > 0 && selectedInFiltered.length === filteredIds.length
+  const someFilteredSelected = selectedInFiltered.length > 0 && !allFilteredSelected
+
+  React.useEffect(() => {
+    if (selectAllRef.current) {
+      selectAllRef.current.indeterminate = someFilteredSelected
+    }
+  }, [someFilteredSelected])
+
+  const handleToggleSelectAllFiltered = (checked: boolean) => {
+    if (checked) {
+      store.setSelectedCandidateIds([...store.selectedCandidateIds, ...filteredIds])
+    } else {
+      const drop = new Set(filteredIds)
+      store.setSelectedCandidateIds(store.selectedCandidateIds.filter((id) => !drop.has(id)))
+    }
+  }
 
   const nextLabel: Record<string, string> = {
     screened: '准备约面',
@@ -408,19 +441,32 @@ export function CandidateWorkspace({
       <div className="page">
         <header className="cw-head">
           <div className="cw-head-meta">
-            <p className="kicker">{job?.title ?? '工作区'}</p>
-            <h1 className="cw-title">招聘进度</h1>
-            <p className="cw-caps-line">查看候选人阶段和当前可以推进的下一步。</p>
+            <h1 className="cw-title">招聘看板{job ? ` · ${job.title}` : ''}</h1>
+            <p className="cw-caps-line">
+              按阶段推进候选人面试与录用流程
+              {rejectedCount > 0 ? ` · 另有 ${rejectedCount} 位未录用候选人已自动归入企业人才库` : ''}
+            </p>
           </div>
-          {job && canViewOffers && (
+          {job && (
             <div className="cw-head-actions">
-              <button
-                type="button"
-                className="button"
-                onClick={() => store.setOfferCenterDialogOpen(true)}
-              >
-                Offer 审批
-              </button>
+              {rejectedCount > 0 && canManageJobs && (
+                <button
+                  type="button"
+                  className="button"
+                  onClick={() => store.setActiveWorkspaceView('talent_pool')}
+                >
+                  查看人才库 ({rejectedCount})
+                </button>
+              )}
+              {canViewOffers && (
+                <button
+                  type="button"
+                  className="button"
+                  onClick={() => store.setOfferCenterDialogOpen(true)}
+                >
+                  Offer 审批
+                </button>
+              )}
             </div>
           )}
         </header>
@@ -758,14 +804,15 @@ export function CandidateWorkspace({
                       )
                     ) : (
                       <>
-                        {canManageJobs && (
+                        {canManageJobs ? (
                           <button type="button" className="button" onClick={() => onEditJob(job)}>
-                            编辑岗位
+                            编辑岗位与规则
+                          </button>
+                        ) : (
+                          <button type="button" className="button" onClick={onRules}>
+                            查看岗位标准
                           </button>
                         )}
-                        <button type="button" className="button" onClick={onRules}>
-                          岗位规则
-                        </button>
                         {canManageJobs && (
                           <button type="button" className="button primary" onClick={onUpload}>
                             上传简历
@@ -844,7 +891,16 @@ export function CandidateWorkspace({
                       </colgroup>
                       <thead>
                         <tr>
-                          <th scope="col">选择</th>
+                          <th scope="col">
+                            <input
+                              ref={selectAllRef}
+                              type="checkbox"
+                              aria-label="全选当前筛选结果中的候选人"
+                              disabled={filtered.length === 0}
+                              checked={allFilteredSelected}
+                              onChange={(event) => handleToggleSelectAllFiltered(event.target.checked)}
+                            />
+                          </th>
                           <th scope="col">候选人</th>
                           <th scope="col" aria-sort={descending ? 'descending' : 'ascending'}>
                             <button
@@ -859,7 +915,7 @@ export function CandidateWorkspace({
                           <th scope="col">招聘阶段</th>
                           <th scope="col">匹配技能</th>
                           <th scope="col" className="cw-th-right">
-                            原文
+                            核验
                           </th>
                         </tr>
                       </thead>
@@ -874,9 +930,14 @@ export function CandidateWorkspace({
                           filtered.map((person) => {
                             const skillsText = person.matchedSkills.join(' / ') || '—'
                             const displayName = resolveCandidateName(person.realName, person.maskedName)
+                            const badgeMeta = person.statusBadge ? STATUS_BADGE_META[person.statusBadge] : null
                             return (
-                              <tr key={person.id}>
-                                <td>
+                              <tr
+                                key={person.id}
+                                className="cw-row-clickable"
+                                onClick={() => store.openDrawer(person.id)}
+                              >
+                                <td onClick={(event) => event.stopPropagation()}>
                                   <input
                                     type="checkbox"
                                     aria-label={`选择 ${displayName}`}
@@ -896,7 +957,17 @@ export function CandidateWorkspace({
                                 </td>
                                 <td className="number">{score(person)}</td>
                                 <td>
-                                  <span className={`tier ${tiers[person.tier]}`}>{person.tier}</span>
+                                  <div className="flex flex-col items-start gap-1">
+                                    <span className={`tier ${tiers[person.tier]}`}>{person.tier}</span>
+                                    {badgeMeta && (
+                                      <span
+                                        className={`cw-status-pill is-${badgeMeta.variant}`}
+                                        title={badgeMeta.label}
+                                      >
+                                        {badgeMeta.label}
+                                      </span>
+                                    )}
+                                  </div>
                                 </td>
                                 <td className="cw-cell-ellipsis" title={stages[stageOf(person)]}>
                                   {stages[stageOf(person)]}
@@ -909,7 +980,10 @@ export function CandidateWorkspace({
                                     type="button"
                                     className="cw-evidence-link"
                                     aria-label={`查看 ${displayName} 的原文依据`}
-                                    onClick={() => store.openDrawer(person.id)}
+                                    onClick={(event) => {
+                                      event.stopPropagation()
+                                      store.openDrawer(person.id)
+                                    }}
                                   >
                                     查看依据 ↗
                                   </button>
@@ -930,75 +1004,108 @@ export function CandidateWorkspace({
 
                   <div className="table-foot">
                     <span role="status">
-                      显示 {filtered.length} 位候选人{chosen.length ? ` · 已选 ${chosen.length} 位` : ''}
+                      共 {filtered.length} 位候选人{chosen.length ? ` · 已选 ${chosen.length} 位` : '（点击任意行即可核验简历依据）'}
                     </span>
-                    <div className="actions">
-                      {chosen.length > 0 && (
-                        <>
-                          <button type="button" className="cw-evidence-link" onClick={store.clearSelection}>
-                            清除已选
-                          </button>
+                    {chosen.length > 0 && (
+                      <div className="actions">
+                        <button type="button" className="cw-evidence-link" onClick={store.clearSelection}>
+                          取消选择
+                        </button>
+                        {hr && (
+                          <>
+                            <button type="button" className="button" onClick={() => onEmail('invite', chosen)}>
+                              约面
+                            </button>
+                            <button type="button" className="button" onClick={() => onEmail('reject', chosen)}>
+                              婉拒
+                            </button>
+                            <button type="button" className="button" onClick={() => onEmail('pass', chosen)}>
+                              通知通过
+                            </button>
+                          </>
+                        )}
+                        {chosen.length >= 2 && chosen.length <= 5 && (
                           <button
                             type="button"
                             className="button"
-                            disabled={busy}
-                            onClick={() => void exportSelected(false)}
+                            onClick={() => setCompare(true)}
                           >
-                            导出脱敏表格
+                            并排比较
                           </button>
-                          {hr && (
-                            <>
-                              <button
-                                type="button"
-                                className="button"
-                                onClick={() => setPiiExport(true)}
-                                disabled={busy}
-                              >
-                                导出实名表格
-                              </button>
-                              <button
-                                type="button"
-                                className="button"
-                                disabled={busy}
-                                onClick={() => void queueAction(chosen.map(({ id }) => id))}
-                              >
-                                三模型复评
-                              </button>
-                              <button type="button" className="button" onClick={() => onEmail('invite', chosen)}>
-                                约面
-                              </button>
-                              <button type="button" className="button" onClick={() => onEmail('reject', chosen)}>
-                                婉拒
-                              </button>
-                              <button type="button" className="button" onClick={() => onEmail('pass', chosen)}>
-                                通知通过
-                              </button>
-                            </>
-                          )}
-                        </>
-                      )}
-                      <button
-                        type="button"
-                        className="button"
-                        disabled={chosen.length < 2 || chosen.length > 5}
-                        title="选择 2 至 5 位候选人"
-                        onClick={() => setCompare(true)}
-                      >
-                        并排比较
-                      </button>
-                      <button
-                        type="button"
-                        className="button primary"
-                        disabled={!chosen.length || chosen.length > 5}
-                        onClick={() =>
-                          store.openCopilotWithPrompt(
-                            '比较我勾选的候选人，列出各自的优势、简历原文和待核实项。'
-                          )
-                        }
-                      >
-                        交给智能体分析
-                      </button>
-                    </div>
+                        )}
+                        {chosen.length <= 5 && (
+                          <button
+                            type="button"
+                            className="button primary"
+                            onClick={() =>
+                              store.openCopilotWithPrompt(
+                                '比较我勾选的候选人，列出各自的优势、简历原文和待核实项。'
+                              )
+                            }
+                          >
+                            交给智能助手分析
+                          </button>
+                        )}
+                        <Popover open={moreActionsOpen} onOpenChange={setMoreActionsOpen}>
+                          <PopoverTrigger asChild>
+                            <button
+                              type="button"
+                              className="button"
+                              aria-label="更多批量操作"
+                              disabled={busy}
+                            >
+                              <MoreHorizontal size={14} aria-hidden />
+                              <span>更多</span>
+                              <ChevronDown size={12} aria-hidden />
+                            </button>
+                          </PopoverTrigger>
+                          <PopoverContent
+                            side="top"
+                            align="end"
+                            sideOffset={6}
+                            className="w-[180px] rounded-xl border border-[#e4e5e9] bg-white p-1 shadow-xl"
+                          >
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => {
+                                setMoreActionsOpen(false)
+                                void exportSelected(false)
+                              }}
+                              className="flex w-full items-center rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-[#18181b] hover:bg-[#f4f4f5]"
+                            >
+                              导出脱敏表格
+                            </button>
+                            {hr && (
+                              <>
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={() => {
+                                    setMoreActionsOpen(false)
+                                    setPiiExport(true)
+                                  }}
+                                  className="flex w-full items-center rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-[#18181b] hover:bg-[#f4f4f5]"
+                                >
+                                  导出实名表格
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={() => {
+                                    setMoreActionsOpen(false)
+                                    void queueAction(chosen.map(({ id }) => id))
+                                  }}
+                                  className="flex w-full items-center rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-[#18181b] hover:bg-[#f4f4f5]"
+                                >
+                                  多模型交叉复核
+                                </button>
+                              </>
+                            )}
+                          </PopoverContent>
+                        </Popover>
+                      </div>
+                    )}
                   </div>
                 </section>
               )}

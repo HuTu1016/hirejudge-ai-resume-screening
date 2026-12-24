@@ -92,7 +92,7 @@ export async function apiRequest<T>(url: string, options: RequestOptions): Promi
     if (err instanceof DOMException && err.name === 'AbortError') {
       throw new ApiError(0, '请求已中止', 'ABORTED')
     }
-    throw new ApiError(0, '无法连接至后端服务（/api/v1），请检查 FastAPI 是否已启动', 'NETWORK_ERROR')
+    throw new ApiError(0, '服务暂时无法连接，请稍后重试；若持续出现请联系系统管理员', 'NETWORK_ERROR')
   } finally {
     window.clearTimeout(timer)
     signal?.removeEventListener('abort', onExternalAbort)
