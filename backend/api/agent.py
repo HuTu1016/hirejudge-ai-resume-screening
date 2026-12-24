@@ -14,7 +14,7 @@ import time
 from typing import Any, Literal
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, Depends, File, Header, Path as ApiPath, Query, Request, UploadFile
+from fastapi import APIRouter, Depends, File, Header, Path as ApiPath, Query, Request, Response, UploadFile
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import Field
 
@@ -35,6 +35,7 @@ from agents.thread_meta import (
     save_pinned_thread_ids,
     save_thread_title,
 )
+from agents.tools.lark_tools import get_lark_qr_png_bytes
 from agents.tools.research_tools import _ensure_default_kb_seeded, ingest_kb_document_to_db
 from core.config import get_settings
 from core.exceptions import HireJudgeError
@@ -1151,3 +1152,22 @@ async def delete_kb_document_endpoint(
     if res == "DELETE 0":
         raise HireJudgeError(404, "知识库文档不存在", "KB_DOC_NOT_FOUND")
     return {"deleted": True, "documentId": str(did)}
+
+
+@router.get(
+    "/lark-qr/{qr_id}.png",
+    summary="获取对话内飞书扫码授权二维码图片（短时效 10 分钟）",
+    description="返回 lark_cli 扫码建应用或个人 OAuth 登录生成的临时二维码 PNG 图片，10 分钟后自动过期清理。",
+    responses=build_error_responses(404),
+)
+async def get_lark_qr_image_endpoint(
+    qr_id: str = ApiPath(..., description="二维码短时效 UUID"),
+) -> Response:
+    png_bytes = get_lark_qr_png_bytes(qr_id)
+    if png_bytes is None:
+        raise HireJudgeError(404, "二维码已过期或不存在，请重新发起扫码授权", "LARK_QR_NOT_FOUND")
+    return Response(
+        content=png_bytes,
+        media_type="image/png",
+        headers={"Cache-Control": "no-store, max-age=0"},
+    )

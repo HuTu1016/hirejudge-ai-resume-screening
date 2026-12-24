@@ -146,3 +146,26 @@ async def test_lark_cli_live_auth_status_when_installed(monkeypatch):
     assert res.data.get("exitCode") == 0
     assert isinstance(res.data.get("json"), dict)
     assert "identities" in res.data["json"]
+
+
+def test_lark_qr_png_generation_and_safe_lookup():
+    """验证真实调用 lark-cli auth qrcode 生成 PNG 二维码并可按 UUID 读取，同时拦截路径穿越。"""
+    from agents.tools.lark_tools import (
+        _build_lark_subprocess_env,
+        _generate_qr_png_sync,
+        get_lark_qr_png_bytes,
+    )
+
+    assert get_lark_qr_png_bytes("../secret") is None
+    assert get_lark_qr_png_bytes("nonexistent-id") is None
+
+    exec_prefix = resolve_lark_cli_command()
+    if exec_prefix is None:
+        pytest.skip("lark-cli not installed on host")
+
+    meta = _generate_qr_png_sync(exec_prefix, _build_lark_subprocess_env(), "https://open.feishu.cn/device?user_code=TEST")
+    assert meta.get("qrId")
+    assert meta.get("qrImageUrl", "").startswith("/api/v1/agent/lark-qr/")
+    assert meta.get("markdownQr", "").startswith("![")
+    png = get_lark_qr_png_bytes(meta["qrId"])
+    assert png is not None and png.startswith(b"\x89PNG")

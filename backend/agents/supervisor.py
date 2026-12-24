@@ -52,9 +52,13 @@ from agents.runtime.registry import (
 from agents.runtime.undo import execute_undo_action
 from agents.specialists import SPECIALISTS
 from agents.tools.lark_tools import (
+    complete_lark_user_login,
+    get_lark_init_status,
     is_lark_cli_readonly,
     normalize_lark_argv,
     run_lark_cli_subprocess,
+    start_lark_init_new,
+    start_lark_user_login,
     validate_lark_cli_args,
 )
 from core.config import get_settings
@@ -461,6 +465,16 @@ async def tool_undo_action(args: UndoActionArgs, ctx: RunContext) -> ToolResult:
 
 
 class LarkCliArgs(BaseModel):
+    auth_action: Literal["", "init_new", "init_status", "login_start", "login_complete"] = Field(
+        default="",
+        description=(
+            "可选的飞书会话内扫码授权动作："
+            "init_new(无应用凭证或报错20002时扫码创建并绑定新飞书应用)、"
+            "init_status(查询扫码建应用状态)、"
+            "login_start(发起个人飞书账号扫码登录并生成二维码)、"
+            "login_complete(用户回复已扫码后完成登录)。普通业务操作留空即可。"
+        ),
+    )
     args: list[str] = Field(
         default_factory=list,
         description="传给 lark-cli 的参数数组（不含 lark-cli 本身），如 ['auth', 'status']、['calendar', '+agenda']、['im', '+chat-search', '--query', '招聘']、['im', '+messages-send', '--chat-id', 'oc_xxx', '--text', '通知内容']",
@@ -468,6 +482,18 @@ class LarkCliArgs(BaseModel):
     command: str = Field(
         default="",
         description="可选：当未传 args 数组时，传入完整子命令字符串（如 \"calendar +agenda\"），工具会自动安全拆词",
+    )
+    domains: str = Field(
+        default="all",
+        description="仅 auth_action='login_start' 时生效：申请的飞书权限域，默认 all（或如 docs,drive,im,calendar,task）",
+    )
+    device_code: str = Field(
+        default="",
+        description="仅 auth_action='login_complete' 时可选传入（不传则自动读取本会话最近一次 login_start 的 device_code）",
+    )
+    session_id: str = Field(
+        default="",
+        description="仅 auth_action='init_status' 时可选传入",
     )
     intent_summary: str = Field(
         default="",
@@ -479,8 +505,8 @@ class LarkCliArgs(BaseModel):
 @register_tool(
     name="lark_cli",
     description=(
-        "通过本机已认证的飞书命令行工具（lark-cli）连接并操作飞书：支持查询认证状态（auth status）、"
-        "日程与会议室（calendar）、群聊与消息（im）、云文档（docs）、云盘（drive）、多维表格（base）、"
+        "通过飞书命令行工具（lark-cli）连接并操作飞书：支持会话内扫码建应用与扫码登录个人账号（auth_action: init_new/init_status/login_start/login_complete），"
+        "以及查询认证状态（auth status）、日程与会议室（calendar）、群聊与消息（im）、云文档（docs）、云盘（drive）、多维表格（base）、"
         "电子表格（sheets）、任务待办（task）、通讯录（contact）、邮箱（mail）、审批（approval）、知识库（wiki）与视频会议（vc）。"
         "只读查询直接返回结果；发送消息、创建日程、编辑文档等写操作自动经权限闸门执行或弹出审批卡片。仅限 HR 管理员视角。"
     ),
@@ -490,6 +516,74 @@ class LarkCliArgs(BaseModel):
     domain="supervisor",
 )
 async def tool_lark_cli(args: LarkCliArgs, ctx: RunContext) -> ToolResult:
+    # 0. 受控的对话内扫码授权流程（生成二维码/授权链接，无需用户手动复制 App Secret）
+    if args.auth_action:
+        if args.auth_action == "init_new":
+            res = await start_lark_init_new()
+            await write_agent_audit_log(
+                action="lark_cli_auth_init_new",
+                role_mode=ctx.role_mode,
+                view_epoch=ctx.view_epoch,
+                reason="发起飞书对话内扫码创建并绑定应用",
+                details={"ok": bool(res.get("ok")), "sessionId": res.get("sessionId")},
+                job_id=ctx.active_job_id,
+            )
+            if not res.get("ok"):
+                return ToolResult(ok=False, summary=f"发起扫码建应用失败：{res.get('error')}", data=res, error=str(res.get("error")))
+            return ToolResult(
+                ok=True,
+                summary="已生成飞书扫码创建应用二维码与链接，请在回复中原样展示 markdownQr 和 verificationUrl 引导用户扫码。",
+                data=res,
+            )
+
+        if args.auth_action == "init_status":
+            res = await get_lark_init_status(args.session_id)
+            return ToolResult(ok=True, summary="已查询飞书应用扫码初始化状态", data=res)
+
+        if args.auth_action == "login_start":
+            res = await start_lark_user_login(ctx.thread_id, domains=args.domains)
+            await write_agent_audit_log(
+                action="lark_cli_auth_login_start",
+                role_mode=ctx.role_mode,
+                view_epoch=ctx.view_epoch,
+                reason=f"发起飞书个人账号扫码登录（domains={args.domains}）",
+                details={"ok": bool(res.get("ok")), "needsInitNew": bool(res.get("needsInitNew"))},
+                job_id=ctx.active_job_id,
+            )
+            if not res.get("ok"):
+                return ToolResult(
+                    ok=False,
+                    summary=f"发起扫码登录失败：{res.get('error')}",
+                    data=res,
+                    error=str(res.get("error")),
+                    hint=str(res.get("hint") or ""),
+                )
+            return ToolResult(
+                ok=True,
+                summary="已生成飞书个人账号扫码登录二维码与链接，请在回复中原样展示 markdownQr 和 verificationUrl 引导用户扫码。",
+                data=res,
+            )
+
+        if args.auth_action == "login_complete":
+            res = await complete_lark_user_login(ctx.thread_id, device_code=args.device_code)
+            await write_agent_audit_log(
+                action="lark_cli_auth_login_complete",
+                role_mode=ctx.role_mode,
+                view_epoch=ctx.view_epoch,
+                reason="完成飞书个人账号扫码登录确认",
+                details={"ok": bool(res.get("ok"))},
+                job_id=ctx.active_job_id,
+            )
+            if not res.get("ok"):
+                return ToolResult(
+                    ok=False,
+                    summary=f"完成扫码登录失败：{res.get('error')}",
+                    data=res,
+                    error=str(res.get("error")),
+                    hint=str(res.get("hint") or ""),
+                )
+            return ToolResult(ok=True, summary="飞书个人账号扫码登录已完成！", data=res)
+
     argv = normalize_lark_argv(args=args.args, command=args.command)
     ok_args, err_msg = validate_lark_cli_args(argv)
     if not ok_args:
@@ -679,7 +773,12 @@ def _build_supervisor_system_prompt(ctx: RunContext) -> str:
         "   - 按条件混合找人、单条能力核查、人才库跨岗复捞、一历多岗推荐或复核建议 -> delegate 给 `matching`；\n"
         "   - 多候选人横向对比表、给指定候选人定制一面/二面专业深度面试题、整理面评或全公司招聘进度周报 -> 直接 delegate 给 `summary`（`summary` 自带查询候选人详情能力）；\n"
         "   - 准备或发送约面/婉拒/通过邮件、腾讯会议解析、Offer 定薪审批巡检/催办/发信（仅限 HR）-> delegate 给 `outreach`；\n"
-        "   - 连接操作飞书（如查询飞书登录状态、查日程/约日程、搜群发消息、读/写飞书文档、搜云盘、操作多维表格/任务/通讯录/邮件/审批/会议纪要，仅限 HR 管理员）-> 直接调用 `lark_cli` 工具（例如 `args=['auth', 'status']`、`args=['calendar', '+agenda']`、`args=['task', '+get-my-tasks']`、`args=['im', '+chat-search', '--query', '关键词']`、`args=['drive', '+search', '--query', '关键词']`；不确定某个子命令参数时，先调 `args=['<模块>', '--help']` 或 `args=['<模块>', '<子命令>', '--help']` 确认后再调用，切勿凭空猜测参数；写操作会自动进入权限审批闸门）。\n"
+        "   - 连接操作飞书（如查询飞书登录状态、会话内扫码授权、查日程/约日程、搜群发消息、读/写飞书文档、搜云盘、操作多维表格/任务/通讯录/邮件/审批/会议纪要，仅限 HR 管理员）-> 直接调用 `lark_cli` 工具（例如 `args=['auth', 'status']`、`args=['calendar', '+agenda']`、`args=['task', '+get-my-tasks']`、`args=['im', '+chat-search', '--query', '关键词']`、`args=['drive', '+search', '--query', '关键词']`；不确定某个子命令参数时，先调 `args=['<模块>', '--help']` 确认后再调用；写操作会自动进入权限审批闸门）。\n"
+        "     【飞书会话扫码授权流程】当用户要求扫码授权飞书、或调用飞书报错未初始化/`20002 (invalid_client)`/未登录个人账号时：\n"
+        "     1) 若应用尚未配置或报 `20002 (invalid_client)`，调用 `lark_cli(auth_action='init_new')` 生成扫码建应用二维码；\n"
+        "     2) 若应用有效但个人账号未登录，调用 `lark_cli(auth_action='login_start')` 生成个人扫码登录二维码；\n"
+        "     3) 工具返回 `markdownQr`（如 `![飞书扫码授权二维码](/api/v1/agent/lark-qr/xxx.png)`）和 `verificationUrl` 时，务必将 `markdownQr` 单独占一行原样输出给用户（前端会自动渲染二维码图片），并附上可点击的授权链接；\n"
+        "     4) 用户回复“已扫码/已授权”后，调用 `lark_cli(auth_action='login_complete')`（若是建应用则调 `auth_action='init_status'` 后再引导 `login_start`）完成绑定并继续执行原任务。\n"
         "2. 凡涉及多步骤分析、候选人对比、简历深挖、文档/网页生成或跨领域协同的任务，请先调用 `plan_tasks` 列出 3~6 条简短清晰的中文步骤（不要带序号前缀，当前执行项标为 `in_progress`，其余标为 `pending`），在推进关键阶段时更新已完成项为 `done`；简单日常问候或单句概念解释无需调用 `plan_tasks`。必要时用 `delegate_parallel` 并发调度。\n"
         "3. 子智能体返回的 `pendingProposals` 只是建议草案，尚未落库！若用户确实要求执行该写操作（如建岗、调权重、发邮件、发 Offer、录面评、入知识库），你必须紧接着调用 `submit_action` 提交权限闸门！\n"
         "4. 面向用户的表达必须清晰直观、通俗正式：\n"

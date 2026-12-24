@@ -480,6 +480,27 @@ function CopilotMarkdown({
       continue
     }
 
+    const imgMatch = /^!\[([^\]]*)\]\(([^)\s]+)\)$/.exec(trimmed)
+    if (imgMatch && /^\/api\/v1\/agent\/lark-qr\/[a-f0-9-]+\.png$/i.test(imgMatch[2])) {
+      blocks.push(
+        <div
+          key={`qr-${i}`}
+          className="my-3 inline-flex flex-col items-center rounded-xl border border-[#e5e7eb] bg-white p-3.5 shadow-sm"
+        >
+          <img
+            src={imgMatch[2]}
+            alt={imgMatch[1] || '飞书扫码授权二维码'}
+            className="h-56 w-56 rounded-lg object-contain"
+          />
+          {imgMatch[1] ? (
+            <span className="mt-2 text-[12px] text-[#71717a]">{imgMatch[1]}</span>
+          ) : null}
+        </div>
+      )
+      i += 1
+      continue
+    }
+
     const hMatch = /^(#{1,4})\s+(.+)$/.exec(trimmed)
     if (hMatch) {
       blocks.push(
