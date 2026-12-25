@@ -2,8 +2,8 @@ export type RoleMode = 'interviewer_blind' | 'hr_admin'
 
 export type SystemRole = 'admin' | 'hr' | 'interviewer' | 'approver' | 'member'
 
-export type WorkbenchId = 'general' | 'hiring'
-export type WorkspaceScopeId = 'global' | 'general' | 'hiring'
+export type WorkbenchId = 'general' | 'hiring' | 'grj'
+export type WorkspaceScopeId = 'global' | 'general' | 'hiring' | 'grj'
 
 export interface WorkbenchCatalogItem {
   id: WorkbenchId
@@ -15,6 +15,7 @@ export interface WorkbenchCatalogItem {
   badge: string
   isDefault: boolean
   removable: boolean
+  publicEntry?: boolean
   accessible: boolean
   pinned: boolean
 }
@@ -695,6 +696,44 @@ export interface AgentThreadExecutedItem {
   result: Record<string, unknown>
 }
 
+export type ArtifactKind = 'slides' | 'dashboard' | 'sop' | 'assessment' | 'general'
+
+export interface ArtifactVersionEntry {
+  version: number
+  label: string
+  source: 'initial' | 'inline_edit' | 'ai_patch' | 'self_heal' | 'switch' | string
+  title?: string
+  kind?: ArtifactKind
+  html: string
+  createdAt?: string
+}
+
+export interface ArtifactBlockVersionState {
+  activeVersion: number
+  versions: ArtifactVersionEntry[]
+}
+
+export interface ArtifactValidationSummary {
+  ok: boolean
+  kind: ArtifactKind
+  kindLabel: string
+  title: string
+  strippedExternalCount: number
+  warnings: string[]
+  issues: string[]
+  slideCount: number
+}
+
+export interface ArtifactMutationResponse {
+  runId: string
+  blockIndex: number
+  html: string
+  summary: string
+  activeVersion: number
+  versions: ArtifactVersionEntry[]
+  validation?: ArtifactValidationSummary
+}
+
 export interface AgentThreadTurn {
   runId: string
   question: string
@@ -705,6 +744,7 @@ export interface AgentThreadTurn {
   trace: AgentThreadTraceItem[]
   approvals: AgentThreadApprovalItem[]
   executed: AgentThreadExecutedItem[]
+  artifactVersions?: Record<string, ArtifactBlockVersionState>
   durationMs?: number | null
   createdAt: string
   updatedAt: string

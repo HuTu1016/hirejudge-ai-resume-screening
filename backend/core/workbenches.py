@@ -11,17 +11,28 @@ from typing import Literal
 from core.exceptions import HireJudgeError
 from core.security import RequestContext, SystemRole
 
-WorkbenchId = Literal["general", "hiring"]
-WorkspaceScopeId = Literal["global", "general", "hiring"]
+WorkbenchId = Literal["general", "hiring", "grj"]
+WorkspaceScopeId = Literal["global", "general", "hiring", "grj"]
 
-VALID_WORKBENCH_IDS: frozenset[str] = frozenset({"general", "hiring"})
-VALID_WORKSPACE_SCOPES: frozenset[str] = frozenset({"global", "general", "hiring"})
+VALID_WORKBENCH_IDS: frozenset[str] = frozenset({"general", "hiring", "grj"})
+VALID_WORKSPACE_SCOPES: frozenset[str] = frozenset({"global", "general", "hiring", "grj"})
 
 # 普通通用工作台允许执行的通用写操作（绝不含岗位/候选人/邮件/Offer 等招聘域动作）
 GENERAL_ALLOWED_ACTIONS: frozenset[str] = frozenset(
     {
         "ingest_kb_doc",
         "memory_write",
+        "lark_cli_exec",
+    }
+)
+
+# 高瑞杰的工作台专属允许执行的个人写操作（严格隔离招聘域，零污染通用办公台）
+PERSONAL_ALLOWED_ACTIONS: frozenset[str] = frozenset(
+    {
+        "personal_todo_create",
+        "personal_todo_complete",
+        "personal_habit_save",
+        "personal_rule_toggle",
         "lark_cli_exec",
     }
 )
@@ -41,6 +52,7 @@ class WorkbenchSpec:
     allowed_agent_domains: frozenset[str]
     allowed_actions: frozenset[str] | None  # None 表示不额外限制（按角色与闸门裁决全量动作）
     badge: str = ""
+    public_entry: bool = False  # True 表示全员在切换器与目录均可见入口，非授权账号点击弹出专属验证切号
 
 
 @dataclass(frozen=True)
@@ -66,6 +78,7 @@ WORKBENCH_CATALOG: dict[WorkbenchId, WorkbenchSpec] = {
         allowed_agent_domains=frozenset({"data", "research"}),
         allowed_actions=GENERAL_ALLOWED_ACTIONS,
         badge="默认",
+        public_entry=False,
     ),
     "hiring": WorkbenchSpec(
         id="hiring",
@@ -82,10 +95,26 @@ WORKBENCH_CATALOG: dict[WorkbenchId, WorkbenchSpec] = {
         ),
         allowed_actions=None,
         badge="招聘",
+        public_entry=False,
+    ),
+    "grj": WorkbenchSpec(
+        id="grj",
+        name="高瑞杰的工作台",
+        short_name="高瑞杰的工作台",
+        subtitle="个人成长与行动空间",
+        description="AI 举一反三学习工坊（Markdown/PDF）、极简心流待办与短长期目标规划、个性化 .md 与 Dot 习惯规则定制中心。",
+        icon="compass",
+        is_default=False,
+        removable=True,
+        allowed_roles=frozenset({"admin"}),
+        allowed_agent_domains=frozenset({"personal", "data", "research"}),
+        allowed_actions=PERSONAL_ALLOWED_ACTIONS,
+        badge="专属",
+        public_entry=True,
     ),
 }
 
-WORKBENCH_ORDER: tuple[WorkbenchId, ...] = ("general", "hiring")
+WORKBENCH_ORDER: tuple[WorkbenchId, ...] = ("general", "hiring", "grj")
 
 UPCOMING_WORKBENCHES: tuple[UpcomingWorkbenchPreview, ...] = (
     UpcomingWorkbenchPreview(
@@ -163,8 +192,10 @@ def default_workbench_for_role(system_role: SystemRole | None) -> WorkbenchId:
 
 
 def default_pinned_for_role(system_role: SystemRole | None) -> list[WorkbenchId]:
-    """首次登录默认钉选列表：拥有招聘权限的角色开箱挂载招聘工作台，普通成员仅挂默认台。"""
-    if system_role in ("admin", "hr", "interviewer", "approver"):
+    """首次登录默认钉选列表：管理员默认挂载通用/招聘/高瑞杰工作台；招聘角色挂载通用+招聘；普通成员仅挂默认台。"""
+    if system_role == "admin":
+        return ["general", "hiring", "grj"]
+    if system_role in ("hr", "interviewer", "approver"):
         return ["general", "hiring"]
     return ["general"]
 

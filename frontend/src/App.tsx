@@ -3,8 +3,10 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   Archive,
   ArrowLeft,
+  Bell,
   BookOpen,
   Check,
+  CheckSquare,
   ChevronDown,
   Clock,
   Columns2,
@@ -24,7 +26,9 @@ import {
   Plus,
   Search,
   Shield,
+  SlidersHorizontal,
   SquarePen,
+  Sun,
   Trash2,
   UserCog,
   X,
@@ -44,7 +48,9 @@ import { getMemoryAdminToken } from '@/api/auth-token'
 import { DIMENSION_LABELS, SYSTEM_ROLE_LABELS } from '@/constants/labels'
 import { useWorkbenchStore, type WorkspaceView } from '@/stores/workbench-store'
 import { useWorkbenchHotkeys } from '@/hooks/use-workbench-hotkeys'
+import { usePersonalReminders } from '@/hooks/use-personal-reminders'
 import type { JobProfile, RecommendationTier, WorkbenchId } from '@/types/hirejudge'
+import type { PersonalActiveRulesSummary } from '@/types/personal'
 import {
   WORKBENCH_REGISTRY,
   canRoleAccessWorkbench,
@@ -52,6 +58,12 @@ import {
 } from '@/workbenches/registry'
 import { WorkbenchSwitcher } from '@/components/workbench/WorkbenchSwitcher'
 import { WorkbenchCatalogDialog } from '@/components/workbench/WorkbenchCatalogDialog'
+import { ExclusiveWorkbenchAuthDialog } from '@/components/personal/ExclusiveWorkbenchAuthDialog'
+import { ActiveRulesPill } from '@/components/personal/ActiveRulesPill'
+import { PersonalTodayView } from '@/components/personal/PersonalTodayView'
+import { PersonalStudyView } from '@/components/personal/PersonalStudyView'
+import { PersonalTodoView } from '@/components/personal/PersonalTodoView'
+import { PersonalRulesView } from '@/components/personal/PersonalRulesView'
 import { CandidateWorkspace } from '@/components/workbench/CandidateWorkspace'
 import { QueueIsland } from '@/components/workbench/QueueIsland'
 import { VerifyDrawer } from '@/components/workbench/VerifyDrawer'
@@ -226,6 +238,7 @@ function WorkbenchShell() {
     resumeToast,
     dismissToast,
     setReturnToCandidate,
+    openPersonalStudyTarget,
     addBatchId,
     clearBatchEmailDraftRequest,
     setActiveWorkspaceView,
@@ -239,6 +252,8 @@ function WorkbenchShell() {
   const isSysAdmin = systemRole === 'admin'
   const canAccessHiring = canRoleAccessWorkbench(systemRole, 'hiring')
   const isHiringWorkbench = activeWorkbench === 'hiring' && canAccessHiring
+  const isPersonalWorkbench =
+    activeWorkbench === 'grj' && canRoleAccessWorkbench(systemRole, 'grj')
   const canManageJobs = systemRole === 'admin' || systemRole === 'hr'
   const canViewOffers = systemRole === 'admin' || systemRole === 'hr' || systemRole === 'approver'
   const canViewTalentPool = systemRole === 'admin' || systemRole === 'hr'
@@ -254,6 +269,8 @@ function WorkbenchShell() {
   const [sidebarKeyword, setSidebarKeyword] = React.useState('')
   const [inspectorOpen, setInspectorOpen] = React.useState(false)
   const [authOpen, setAuthOpen] = React.useState(false)
+  const [exclusiveAuthTarget, setExclusiveAuthTarget] = React.useState<WorkbenchId | null>(null)
+  const [livePersonalRules, setLivePersonalRules] = React.useState<PersonalActiveRulesSummary | null>(null)
   const [catalogOpen, setCatalogOpen] = React.useState(false)
   const [workbenchBusy, setWorkbenchBusy] = React.useState(false)
   const [rulesViewOpen, setRulesViewOpen] = React.useState(false)
@@ -318,6 +335,16 @@ function WorkbenchShell() {
     queryFn: ({ signal }) => fetchWorkbenches({ signal, roleMode: role, viewEpoch }),
   })
 
+  const personalReminders = usePersonalReminders(isPersonalWorkbench)
+
+  // 若非专属账号直接打开 /w/grj，就地弹出专属身份验证切号弹窗
+  React.useEffect(() => {
+    const urlWb = parseWorkbenchFromPath(window.location.pathname)
+    if (urlWb && WORKBENCH_REGISTRY[urlWb].publicEntry && !canRoleAccessWorkbench(systemRole, urlWb)) {
+      setExclusiveAuthTarget(urlWb)
+    }
+  }, [systemRole])
+
   React.useEffect(() => {
     const data = workbenchesQuery.data
     if (!data) return
@@ -336,7 +363,14 @@ function WorkbenchShell() {
   React.useEffect(() => {
     const onPopState = () => {
       const target = parseWorkbenchFromPath(window.location.pathname)
-      if (target && target !== useWorkbenchStore.getState().activeWorkbench) {
+      if (!target) return
+      if (!canRoleAccessWorkbench(useWorkbenchStore.getState().systemRole, target)) {
+        if (WORKBENCH_REGISTRY[target].publicEntry) {
+          setExclusiveAuthTarget(target)
+        }
+        return
+      }
+      if (target !== useWorkbenchStore.getState().activeWorkbench) {
         setActiveWorkbench(target, { syncUrl: false })
       }
     }
@@ -572,7 +606,11 @@ function WorkbenchShell() {
       return
     }
     if (!canRoleAccessWorkbench(systemRole, targetId)) {
-      showToast(`当前账号暂未开通「${WORKBENCH_REGISTRY[targetId].name}」访问权限`)
+      if (WORKBENCH_REGISTRY[targetId].publicEntry) {
+        setExclusiveAuthTarget(targetId)
+      } else {
+        showToast(`当前账号暂未开通「${WORKBENCH_REGISTRY[targetId].name}」访问权限`)
+      }
       return
     }
     const nextPinned: WorkbenchId[] = pinnedWorkbenches.includes(targetId)
@@ -788,25 +826,33 @@ function WorkbenchShell() {
     await dispatchUploadBatch(upload.jobId, upload.check.validFiles)
   }
 
-  // 按当前工作台动态渲染单一清晰主导航（默认台=通用办公+平台管理；招聘台=纯粹招聘流程）
+  // 按当前工作台动态渲染单一清晰主导航（默认台=通用办公+平台管理；招聘台=纯粹招聘流程；高瑞杰工作台=5项成长与行动空间）
   const primaryNav =
-    activeWorkbench === 'general'
+    activeWorkbench === 'grj'
       ? [
-          { view: 'agent' as const, title: '智能助手', icon: MessageSquare, visible: true },
-          { view: 'knowledge' as const, title: '知识库与习惯', icon: BookOpen, visible: canViewKnowledge },
-        ].filter((item) => item.visible)
-      : [
-          { view: 'agent' as const, title: '智能助手', icon: MessageSquare, visible: true },
-          { view: 'screening' as const, title: '岗位与候选人', icon: FileText, visible: true },
-          { view: 'pipeline' as const, title: '招聘看板', icon: Columns2, visible: true },
-          { view: 'talent_pool' as const, title: '人才库', icon: Archive, visible: canViewTalentPool },
-          {
-            view: 'offers' as const,
-            title: systemRole === 'approver' ? 'Offer 审批' : 'Offer 与发件',
-            icon: Inbox,
-            visible: canViewOffers,
-          },
-        ].filter((item) => item.visible)
+          { view: 'personal_today' as const, title: '今日聚焦', icon: Sun, visible: true },
+          { view: 'agent' as const, title: 'AI 搭档', icon: MessageSquare, visible: true },
+          { view: 'personal_study' as const, title: '学习工坊', icon: BookOpen, visible: true },
+          { view: 'personal_todo' as const, title: '待办与目标', icon: CheckSquare, visible: true },
+          { view: 'personal_rules' as const, title: '我的规则', icon: SlidersHorizontal, visible: true },
+        ]
+      : activeWorkbench === 'general'
+        ? [
+            { view: 'agent' as const, title: '智能助手', icon: MessageSquare, visible: true },
+            { view: 'knowledge' as const, title: '知识库与习惯', icon: BookOpen, visible: canViewKnowledge },
+          ].filter((item) => item.visible)
+        : [
+            { view: 'agent' as const, title: '智能助手', icon: MessageSquare, visible: true },
+            { view: 'screening' as const, title: '岗位与候选人', icon: FileText, visible: true },
+            { view: 'pipeline' as const, title: '招聘看板', icon: Columns2, visible: true },
+            { view: 'talent_pool' as const, title: '人才库', icon: Archive, visible: canViewTalentPool },
+            {
+              view: 'offers' as const,
+              title: systemRole === 'approver' ? 'Offer 审批' : 'Offer 与发件',
+              icon: Inbox,
+              visible: canViewOffers,
+            },
+          ].filter((item) => item.visible)
 
   const secondaryNav =
     activeWorkbench === 'general'
@@ -873,8 +919,18 @@ function WorkbenchShell() {
           <WorkbenchSwitcher
             activeWorkbench={activeWorkbench}
             pinnedWorkbenches={pinnedWorkbenches}
+            catalog={
+              workbenchesQuery.data?.catalog ??
+              (['general', 'hiring', 'grj'] as WorkbenchId[]).map((id) => ({
+                ...WORKBENCH_REGISTRY[id],
+                icon: id === 'general' ? 'sparkles' : id === 'grj' ? 'compass' : 'briefcase',
+                accessible: canRoleAccessWorkbench(systemRole, id),
+                pinned: pinnedWorkbenches.includes(id),
+              }))
+            }
             collapsed={sidebarCollapsed}
             onSelectWorkbench={(id) => handleSwitchWorkbench(id)}
+            onRequestExclusiveAccess={(id) => setExclusiveAuthTarget(id)}
             onUnpinWorkbench={handleUnpinWorkbench}
             onOpenCatalog={() => setCatalogOpen(true)}
           />
@@ -1527,6 +1583,13 @@ function WorkbenchShell() {
           </div>
 
           <div className="top-right">
+            {isPersonalWorkbench && activeWorkspaceView === 'agent' && (
+              <ActiveRulesPill
+                scene="chat"
+                liveOverride={livePersonalRules}
+                onManageRules={() => navigate('personal_rules')}
+              />
+            )}
             {isHiringWorkbench && activeWorkspaceView === 'agent' && (
               <button
                 type="button"
@@ -1541,6 +1604,56 @@ function WorkbenchShell() {
             )}
           </div>
         </header>
+
+        {/* 高瑞杰的工作台 · 站内到期温和提醒横幅（仅在存在未确认的特定时间提醒时出现） */}
+        {isPersonalWorkbench && personalReminders.dueReminders.length > 0 && (
+          <div
+            role="region"
+            aria-label="到期提醒"
+            className="border-b border-[#fde68a] bg-[#fffbeb] px-4 py-2"
+          >
+            <div className="mx-auto flex max-w-[1140px] flex-wrap items-center justify-between gap-2 text-[12px]">
+              <div className="flex min-w-0 items-center gap-2 text-[#92400e]">
+                <Bell size={14} className="shrink-0" aria-hidden />
+                <span className="truncate font-medium">
+                  特定时间提醒到期：{personalReminders.dueReminders[0].title}
+                  {personalReminders.dueReminders.length > 1
+                    ? `（另有 ${personalReminders.dueReminders.length - 1} 项到期）`
+                    : ''}
+                </span>
+              </div>
+              <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() =>
+                    void personalReminders.handleAckReminder(personalReminders.dueReminders[0].id, 'done')
+                  }
+                  className="rounded-full bg-[#18181b] px-2.5 py-1 text-[11px] font-medium text-white hover:bg-[#27272a]"
+                >
+                  已完成
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    void personalReminders.handleAckReminder(personalReminders.dueReminders[0].id, 'snooze_15m')
+                  }
+                  className="rounded-full border border-[#fcd34d] bg-white px-2.5 py-1 text-[11px] font-medium text-[#92400e] hover:bg-[#fef3c7]"
+                >
+                  推迟 15 分钟
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    void personalReminders.handleAckReminder(personalReminders.dueReminders[0].id, 'ack')
+                  }
+                  className="rounded-full px-2 py-1 text-[11px] text-[#78350f] hover:bg-white/60"
+                >
+                  知道了
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
 
         <div className="workspace-split">
           <main id="hj-main" tabIndex={-1}>
@@ -1564,12 +1677,61 @@ function WorkbenchShell() {
               onSwitchWorkbench={(id, prompt) =>
                 handleSwitchWorkbench(id, { targetView: 'agent', handoffPrompt: prompt })
               }
-              onDataMutated={refreshFeedAndDetail}
+              onDataMutated={() => {
+                refreshFeedAndDetail()
+                if (isPersonalWorkbench) {
+                  void queryClient.invalidateQueries({ queryKey: ['personalOverview'] })
+                  void queryClient.invalidateQueries({ queryKey: ['personalTodos'] })
+                  void queryClient.invalidateQueries({ queryKey: ['personalRulesList'] })
+                  void queryClient.invalidateQueries({ queryKey: ['personalActiveRules'] })
+                }
+              }}
               onSelectJob={(id) => setActiveJobId(id)}
+              onPersonalActiveRules={(summary) => setLivePersonalRules(summary)}
             />
 
             {activeWorkspaceView !== 'agent' && activeWorkspaceView !== 'queue' && (
-              <div className={activeWorkspaceView === 'screening' ? 'page-scroll is-jobs-split' : 'page-scroll'}>
+              <div
+                className={
+                  activeWorkspaceView === 'screening' || activeWorkspaceView === 'personal_study'
+                    ? 'page-scroll is-jobs-split'
+                    : 'page-scroll'
+                }
+              >
+                {isPersonalWorkbench && activeWorkspaceView === 'personal_today' && (
+                  <PersonalTodayView
+                    overview={personalReminders.overview}
+                    loading={personalReminders.loading}
+                    desktopPermission={personalReminders.permission}
+                    onRequestDesktopPermission={() => void personalReminders.requestDesktopPermission()}
+                    onNavigateView={(v) => navigate(v)}
+                    onAskAgent={(prompt) => {
+                      openCopilotWithPrompt(prompt)
+                      navigate('agent')
+                    }}
+                    onOpenStudyDoc={(docId, nodeId) => openPersonalStudyTarget(docId, nodeId)}
+                  />
+                )}
+
+                {isPersonalWorkbench && activeWorkspaceView === 'personal_study' && (
+                  <PersonalStudyView
+                    onManageRules={() => navigate('personal_rules')}
+                    onNavigateTodo={() => navigate('personal_todo')}
+                  />
+                )}
+
+                {isPersonalWorkbench && activeWorkspaceView === 'personal_todo' && (
+                  <PersonalTodoView
+                    desktopPermission={personalReminders.permission}
+                    onRequestDesktopPermission={() => void personalReminders.requestDesktopPermission()}
+                    onManageRules={() => navigate('personal_rules')}
+                    onOpenStudyDoc={(docId, nodeId) => openPersonalStudyTarget(docId, nodeId)}
+                  />
+                )}
+
+                {isPersonalWorkbench && activeWorkspaceView === 'personal_rules' && (
+                  <PersonalRulesView />
+                )}
                 {(activeWorkspaceView === 'screening' || activeWorkspaceView === 'pipeline') && (
                   <CandidateWorkspace
                     key={activeWorkspaceView + '-' + viewEpoch}
@@ -1934,9 +2096,9 @@ function WorkbenchShell() {
         onOpenChange={setCatalogOpen}
         catalog={
           workbenchesQuery.data?.catalog ??
-          (['general', 'hiring'] as WorkbenchId[]).map((id) => ({
+          (['general', 'hiring', 'grj'] as WorkbenchId[]).map((id) => ({
             ...WORKBENCH_REGISTRY[id],
-            icon: id === 'general' ? 'sparkles' : 'briefcase',
+            icon: id === 'general' ? 'sparkles' : id === 'grj' ? 'compass' : 'briefcase',
             accessible: canRoleAccessWorkbench(systemRole, id),
             pinned: pinnedWorkbenches.includes(id),
           }))
@@ -1948,6 +2110,23 @@ function WorkbenchShell() {
         onOpenWorkbench={(id) => handleSwitchWorkbench(id)}
         onPinAndOpen={(id) => handleSwitchWorkbench(id)}
         onUnpinWorkbench={handleUnpinWorkbench}
+        onRequestExclusiveAccess={(id) => setExclusiveAuthTarget(id)}
+      />
+
+      {/* 专属工作台（高瑞杰的工作台）非授权账号就地身份验证与切号弹窗 */}
+      <ExclusiveWorkbenchAuthDialog
+        open={Boolean(exclusiveAuthTarget)}
+        targetWorkbench={exclusiveAuthTarget}
+        onOpenChange={(open) => {
+          if (!open) setExclusiveAuthTarget(null)
+        }}
+        onAuthenticatedEnter={(wbId) => {
+          setActiveWorkbench(wbId)
+          setRecent(null)
+          setThreadRequest(null)
+          setInspectorOpen(false)
+          setNavOpen(false)
+        }}
       />
 
       {/* 面试官/审批主管只读查看岗位标准弹窗（替代冗余 JdWeightSidebar） */}

@@ -25,6 +25,7 @@ TAG_TALENT_POOL = "09-企业人才库与跨岗向量复捞"
 TAG_OFFERS = "10-录用定薪审批与电子Offer"
 TAG_COPILOT = "11-AI招聘智能体问答副驾驶"
 TAG_AGENT = "12-通用多智能体总控与知识库"
+TAG_PERSONAL = "13-高瑞杰个人工作台（学习·待办·规则）"
 
 API_TAGS_METADATA: list[dict[str, str]] = [
     {
@@ -74,6 +75,10 @@ API_TAGS_METADATA: list[dict[str, str]] = [
     {
         "name": TAG_AGENT,
         "description": "OmniSupervisor 通用多智能体系统与企业知识库接口：支持跨招聘与通用办公领域的 7 子智能体动态调度、原生 Tool Calling 多轮自纠、Request Review / Turbo 执行模式闸门、PostgreSQL 检查点挂起恢复、补偿式撤销账本、通用附件分析及企业制度向量知识库管理。",
+    },
+    {
+        "name": TAG_PERSONAL,
+        "description": "高瑞杰的工作台专属接口（仅 admin 专属授权访问）：涵盖个人 .md 宪章与 Dot 规则包/技能/习惯引擎、极简心流待办与短长期目标规划、Markdown/PDF 举一反三学习工坊与 SM-2 间隔复习。",
     },
 ]
 

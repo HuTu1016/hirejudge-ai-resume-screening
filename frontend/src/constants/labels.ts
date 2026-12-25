@@ -41,6 +41,7 @@ export const WORKSPACE_SCOPE_LABELS: Record<WorkspaceScopeId, string> = {
   global: '全平台共享',
   general: '智能工作',
   hiring: '智筛招聘',
+  grj: '高瑞杰的工作台',
 }
 
 /** 动作风险分级的人类可读文案 */
@@ -134,6 +135,7 @@ export const APPROVAL_FIELD_META: Record<string, ApprovalFieldMeta> = {
     ],
   },
   value: { label: '办公习惯说明', kind: 'textarea' },
+  contentMd: { label: '个人习惯内容', kind: 'textarea' },
   args: { label: '飞书命令参数', kind: 'text' },
 }
 

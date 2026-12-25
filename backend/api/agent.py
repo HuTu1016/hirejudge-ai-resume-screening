@@ -19,6 +19,15 @@ from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import Field
 
 from agents.action_executor import ACTION_CATALOG
+from agents.artifact_kit import (
+    extract_artifact_versions_from_steps,
+    extract_html_blocks_from_markdown,
+    patch_artifact_with_llm,
+    replace_html_block_in_markdown,
+    sanitize_and_validate_artifact_html,
+    switch_artifact_version_in_steps,
+    upsert_artifact_version_in_steps,
+)
 from agents.runtime.guards import validate_memory_bias_free
 from agents.runtime.policy import (
     get_execution_mode_for_jti,
@@ -87,12 +96,14 @@ async def _enforce_agent_rate_limit(client_key: str) -> None:
 
 class AgentChatRequest(CamelModel):
     thread_id: str | None = Field(default=None, max_length=64, description="多轮会话与检查点线程 ID")
-    workspace_id: str = Field(default="hiring", max_length=32, description="所属工作台标识：general（智能工作）或 hiring（智筛招聘）")
+    workspace_id: str = Field(default="hiring", max_length=32, description="所属工作台标识：general / hiring / grj")
     message: str = Field(..., min_length=1, max_length=6000, description="用户任务或提问内容")
     job_id: str | None = Field(default=None, description="当前选中的岗位 UUID（可选）")
     candidate_id: str | None = Field(default=None, description="当前打开核验抽屉的候选人 UUID（可选）")
     selected_candidate_ids: list[str] = Field(default_factory=list, description="当前批量勾选的候选人 UUID 列表")
     file_ids: list[str] = Field(default_factory=list, description="关联的通用办公附件 fileId 列表")
+    manual_rule_slugs: list[str] = Field(default_factory=list, description="仅 grj 工作台：本轮通过 @ 显式召唤的手动规则 slug 列表")
+    command_slug: str | None = Field(default=None, max_length=80, description="仅 grj 工作台：本轮通过 / 触发的个人快捷技能 slug")
     auto_execute_internal: bool = Field(
         default=False,
         description="是否对内部可逆写操作自动执行并附 10 分钟撤销（对外发信与特权操作仍强制人工审批）",
@@ -217,9 +228,39 @@ class AgentThreadTurnItem(CamelModel):
     trace: list[AgentThreadTraceItem] = Field(default_factory=list)
     approvals: list[AgentThreadApprovalItem] = Field(default_factory=list)
     executed: list[AgentThreadExecutedItem] = Field(default_factory=list)
+    artifact_versions: dict[str, Any] = Field(default_factory=dict)
     duration_ms: float | None = None
     created_at: str
     updated_at: str
+
+
+class ArtifactSaveOrSwitchRequest(CamelModel):
+    block_index: int = Field(default=0, ge=0, le=20, description="当前轮次回复中 HTML 作品代码块索引（从 0 开始）")
+    action: Literal["save", "switch"] = Field(default="save", description="save 保存新版本 / switch 切换历史版本")
+    html: str | None = Field(default=None, max_length=400000, description="action=save 时的新 HTML 内容")
+    label: str = Field(default="直接修改文字", max_length=60, description="版本备注标签")
+    source: Literal["inline_edit", "ai_patch", "self_heal", "switch"] = Field(default="inline_edit")
+    target_version: int | None = Field(default=None, ge=1, le=999, description="action=switch 时要切换的历史版本号")
+
+
+class ArtifactPatchRequest(CamelModel):
+    block_index: int = Field(default=0, ge=0, le=20, description="当前轮次回复中 HTML 作品代码块索引（从 0 开始）")
+    mode: Literal["edit", "heal"] = Field(default="edit", description="edit 点选局部 AI 微调 / heal 沙盒运行错误自愈")
+    instruction: str = Field(..., min_length=1, max_length=1200, description="用户的局部微调说明或沙盒错误描述")
+    current_html: str | None = Field(default=None, max_length=400000, description="当前画布正在展示的 HTML（可选，不传则从库读取）")
+    selected_selector: str | None = Field(default=None, max_length=400, description="点选目标区块的 DOM 路径标识")
+    selected_snippet: str | None = Field(default=None, max_length=4000, description="点选目标区块的 HTML 片段")
+    error_message: str | None = Field(default=None, max_length=1000, description="mode=heal 时的沙盒运行异常堆栈摘要")
+
+
+class ArtifactMutationResponse(CamelModel):
+    run_id: str
+    block_index: int
+    html: str
+    summary: str
+    active_version: int
+    versions: list[dict[str, Any]] = Field(default_factory=list)
+    validation: dict[str, Any] = Field(default_factory=dict)
 
 
 class AgentThreadDetailResponse(CamelModel):
@@ -313,6 +354,8 @@ async def agent_chat_stream(
         selected_candidate_ids=body.selected_candidate_ids,
         file_ids=body.file_ids,
         auto_execute_internal=body.auto_execute_internal,
+        manual_rule_slugs=body.manual_rule_slugs,
+        command_slug=body.command_slug,
     )
     return StreamingResponse(
         gen,
@@ -786,6 +829,7 @@ async def get_agent_thread_detail_endpoint(
         trace_items: list[AgentThreadTraceItem] = []
         turn_brief = ""
         turn_thinking = ""
+        artifact_versions_map = extract_artifact_versions_from_steps(raw_steps)
         if isinstance(raw_steps, list):
             for st in raw_steps:
                 if not isinstance(st, dict):
@@ -793,6 +837,8 @@ async def get_agent_thread_detail_endpoint(
                 if st.get("kind") == "meta":
                     turn_brief = str(st.get("brief") or turn_brief)
                     turn_thinking = str(st.get("thinking") or turn_thinking)
+                    continue
+                if st.get("kind") == "artifact_versions":
                     continue
                 raw_kind = str(st.get("kind") or "tool")
                 norm_kind: Literal["stage", "agent", "tool"] = (
@@ -875,6 +921,7 @@ async def get_agent_thread_detail_endpoint(
                 trace=trace_items,
                 approvals=pending_by_run.get(rid, []),
                 executed=ledger_by_run.get(rid, []),
+                artifact_versions=artifact_versions_map,
                 duration_ms=dur_ms,
                 created_at=r["created_at"].isoformat(),
                 updated_at=r["updated_at"].isoformat(),
@@ -1234,4 +1281,188 @@ async def get_lark_qr_image_endpoint(
         content=png_bytes,
         media_type="image/png",
         headers={"Cache-Control": "no-store, max-age=0"},
+    )
+
+
+async def _load_owned_agent_run(conn: Any, run_id_raw: str, ctx: RequestContext) -> tuple[UUID, dict[str, Any], str]:
+    """校验并返回当前登录用户归属的 agent_runs 记录（跨用户或不存在统一 404 防枚举）。"""
+    try:
+        rid = UUID(run_id_raw.strip())
+    except ValueError as exc:
+        raise HireJudgeError(422, "非法的会话运行编号", "INVALID_RUN_ID") from exc
+
+    role_mode = "hr_admin" if ctx.is_admin else "interviewer_blind"
+    uid = ctx.operator_uuid
+    include_legacy = ctx.is_sys_admin
+    row = await conn.fetchrow(
+        """
+        SELECT id, thread_id, final_answer, steps
+        FROM agent_runs
+        WHERE id = $1 AND role_mode = $2
+          AND (user_id = $3 OR ($4::boolean AND user_id IS NULL))
+        """,
+        rid,
+        role_mode,
+        uid,
+        include_legacy,
+    )
+    if not row:
+        raise HireJudgeError(404, "对应会话作品不存在或无权访问", "AGENT_RUN_NOT_FOUND")
+    return rid, dict(row), role_mode
+
+
+@router.patch(
+    "/runs/{run_id}/artifact",
+    summary="保存交互办公作品双击改字结果或切换历史版本（零新建表持久化）",
+    description="将双击修改后的 HTML 或历史版本切换持久化至当前会话轮次，刷新页面或切换历史对话绝不丢失。",
+    response_model=ArtifactMutationResponse,
+    responses=build_error_responses(404, 422),
+)
+async def mutate_run_artifact_endpoint(
+    run_id: str = ApiPath(..., description="会话运行记录 UUID (runId)"),
+    body: ArtifactSaveOrSwitchRequest = ...,
+    ctx: RequestContext = Depends(get_request_context),
+) -> ArtifactMutationResponse:
+    pool = await get_db_pool()
+    async with pool.acquire() as conn:
+        rid, row, role_mode = await _load_owned_agent_run(conn, run_id, ctx)
+        final_answer = str(row.get("final_answer") or "")
+        raw_steps = _parse_jsonb(row.get("steps"), [])
+        blocks = extract_html_blocks_from_markdown(final_answer)
+        cur_blk = next((b for b in blocks if b.index == body.block_index), None)
+        if cur_blk is None:
+            raise HireJudgeError(404, "未在当前回复中找到对应的交互作品", "ARTIFACT_BLOCK_NOT_FOUND")
+
+        if body.action == "switch":
+            if body.target_version is None:
+                raise HireJudgeError(422, "请指定要切换的历史版本号", "MISSING_TARGET_VERSION")
+            try:
+                next_steps, block_state, target_html = switch_artifact_version_in_steps(
+                    raw_steps,
+                    block_index=body.block_index,
+                    target_version=body.target_version,
+                )
+            except ValueError as exc:
+                raise HireJudgeError(404, str(exc), "ARTIFACT_VERSION_NOT_FOUND") from exc
+            rep = sanitize_and_validate_artifact_html(target_html)
+            next_answer = replace_html_block_in_markdown(final_answer, body.block_index, rep.sanitized_html)
+            summary = f"已切换至第 {body.target_version} 版"
+        else:
+            if not (body.html or "").strip():
+                raise HireJudgeError(422, "修改后的作品内容不能为空", "EMPTY_ARTIFACT_HTML")
+            rep = sanitize_and_validate_artifact_html(body.html or "")
+            next_steps, block_state = upsert_artifact_version_in_steps(
+                raw_steps,
+                block_index=body.block_index,
+                new_html=rep.sanitized_html,
+                initial_html=cur_blk.code,
+                label=body.label or "直接修改文字",
+                source=body.source,
+            )
+            next_answer = replace_html_block_in_markdown(final_answer, body.block_index, rep.sanitized_html)
+            summary = f"已保存为第 {block_state['activeVersion']} 版（{body.label or '直接修改文字'}）"
+
+        await conn.execute(
+            """
+            UPDATE agent_runs
+            SET final_answer = $2, steps = $3::jsonb
+            WHERE id = $1
+            """,
+            rid,
+            next_answer,
+            json.dumps(next_steps, ensure_ascii=False),
+        )
+
+    await clear_thread_history_cache(role_mode, ctx.view_epoch, str(row["thread_id"]))
+    return ArtifactMutationResponse(
+        run_id=str(rid),
+        block_index=body.block_index,
+        html=rep.sanitized_html,
+        summary=summary,
+        active_version=int(block_state["activeVersion"]),
+        versions=list(block_state["versions"]),
+        validation=rep.to_dict(),
+    )
+
+
+@router.post(
+    "/runs/{run_id}/artifact-patch",
+    summary="点选局部区块 AI 微调或沙盒运行异常自动自愈",
+    description="针对用户点选的局部模块执行外科手术式局部补丁（保留其余页面完好），或自动静默修复沙盒 JS 运行时报错，并自动落盘新版本快照。",
+    response_model=ArtifactMutationResponse,
+    responses=build_error_responses(404, 422, 503),
+)
+async def patch_run_artifact_endpoint(
+    run_id: str = ApiPath(..., description="会话运行记录 UUID (runId)"),
+    body: ArtifactPatchRequest = ...,
+    ctx: RequestContext = Depends(get_request_context),
+) -> ArtifactMutationResponse:
+    pool = await get_db_pool()
+    async with pool.acquire() as conn:
+        rid, row, role_mode = await _load_owned_agent_run(conn, run_id, ctx)
+        final_answer = str(row.get("final_answer") or "")
+        raw_steps = _parse_jsonb(row.get("steps"), [])
+        blocks = extract_html_blocks_from_markdown(final_answer)
+        cur_blk = next((b for b in blocks if b.index == body.block_index), None)
+        if cur_blk is None:
+            raise HireJudgeError(404, "未在当前回复中找到对应的交互作品", "ARTIFACT_BLOCK_NOT_FOUND")
+        base_html = (body.current_html or "").strip() or cur_blk.code
+
+    # 外部大模型局部精修调用严格置于数据库连接释放后，禁止长事务占用连接池
+    patch_res = await patch_artifact_with_llm(
+        current_html=base_html,
+        instruction=body.instruction,
+        mode=body.mode,
+        selected_selector=body.selected_selector,
+        selected_snippet=body.selected_snippet,
+        error_message=body.error_message,
+    )
+    if not patch_res.get("ok"):
+        raise HireJudgeError(
+            503,
+            str(patch_res.get("error") or "智能局部微调暂时不可用，请稍后重试"),
+            "ARTIFACT_PATCH_FAILED",
+        )
+
+    patched_html = str(patch_res["html"])
+    summary = str(patch_res.get("summary") or ("已完成交互组件自动校准" if body.mode == "heal" else "已完成局部微调"))
+    ver_label = (
+        "自动校准修复"
+        if body.mode == "heal"
+        else f"局部微调：{body.instruction.strip()[:22]}"
+    )
+
+    async with pool.acquire() as conn:
+        rid2, fresh_row, _ = await _load_owned_agent_run(conn, run_id, ctx)
+        fresh_answer = str(fresh_row.get("final_answer") or "")
+        fresh_steps = _parse_jsonb(fresh_row.get("steps"), [])
+        next_steps, block_state = upsert_artifact_version_in_steps(
+            fresh_steps,
+            block_index=body.block_index,
+            new_html=patched_html,
+            initial_html=cur_blk.code,
+            label=ver_label,
+            source="self_heal" if body.mode == "heal" else "ai_patch",
+        )
+        next_answer = replace_html_block_in_markdown(fresh_answer, body.block_index, patched_html)
+        await conn.execute(
+            """
+            UPDATE agent_runs
+            SET final_answer = $2, steps = $3::jsonb
+            WHERE id = $1
+            """,
+            rid2,
+            next_answer,
+            json.dumps(next_steps, ensure_ascii=False),
+        )
+
+    await clear_thread_history_cache(role_mode, ctx.view_epoch, str(row["thread_id"]))
+    return ArtifactMutationResponse(
+        run_id=str(rid),
+        block_index=body.block_index,
+        html=patched_html,
+        summary=summary,
+        active_version=int(block_state["activeVersion"]),
+        versions=list(block_state["versions"]),
+        validation=dict(patch_res.get("validation") or {}),
     )

@@ -20,6 +20,7 @@ interface WorkbenchCatalogDialogProps {
   onOpenWorkbench: (id: WorkbenchId) => void
   onPinAndOpen: (id: WorkbenchId) => void
   onUnpinWorkbench: (id: WorkbenchId) => void
+  onRequestExclusiveAccess?: (id: WorkbenchId) => void
 }
 
 function UpcomingIcon({ icon }: { icon: string }) {
@@ -44,6 +45,7 @@ export function WorkbenchCatalogDialog({
   onOpenWorkbench,
   onPinAndOpen,
   onUnpinWorkbench,
+  onRequestExclusiveAccess,
 }: WorkbenchCatalogDialogProps) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -104,10 +106,24 @@ export function WorkbenchCatalogDialog({
 
                     <div className="flex shrink-0 items-center gap-1.5 self-center">
                       {!item.accessible ? (
-                        <span className="inline-flex items-center gap-1 rounded-full border border-[#e4e5e9] bg-[#fafafa] px-2.5 py-1 text-[11.5px] text-[#71717a]">
-                          <Lock size={12} aria-hidden />
-                          <span>需管理员开通</span>
-                        </span>
+                        item.publicEntry && onRequestExclusiveAccess ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onOpenChange(false)
+                              onRequestExclusiveAccess(item.id)
+                            }}
+                            className="inline-flex items-center gap-1.5 rounded-full border border-[#a7f3d0] bg-[#ecfdf5] px-3 py-1.5 text-[12px] font-medium text-[#047857] transition-colors hover:bg-[#d1fae5]"
+                          >
+                            <Lock size={12} aria-hidden />
+                            <span>验证进入</span>
+                          </button>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 rounded-full border border-[#e4e5e9] bg-[#fafafa] px-2.5 py-1 text-[11.5px] text-[#71717a]">
+                            <Lock size={12} aria-hidden />
+                            <span>需管理员开通</span>
+                          </span>
+                        )
                       ) : item.isDefault ? (
                         <button
                           type="button"

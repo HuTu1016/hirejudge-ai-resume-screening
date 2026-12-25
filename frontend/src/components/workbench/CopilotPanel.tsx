@@ -47,7 +47,14 @@ import {
   undoAgentAction,
   uploadAgentFile,
 } from '@/api/hirejudge'
+import {
+  createPersonalRule,
+  fetchPersonalRules,
+  fetchStudyDocuments,
+} from '@/api/personal'
+import type { PersonalActiveRulesSummary, PersonalRuleItem, StudyDocumentSummary } from '@/types/personal'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
+import { InteractiveArtifactCard } from '@/components/workbench/InteractiveArtifactCard'
 import { useWorkbenchStore } from '@/stores/workbench-store'
 import {
   ACTION_RISK_META,
@@ -73,6 +80,7 @@ import type {
   AgentStepEvent,
   AgentTraceStage,
   AgentUploadedFile,
+  ArtifactBlockVersionState,
   CandidateSummary,
   CopilotCitationItem,
   JobProfile,
@@ -386,18 +394,115 @@ function CodeArtifactBlock({
   )
 }
 
+/** 精准替换 Markdown 中第 blockIndex 个 HTML/SVG 围栏代码块，保持与后端索引严格一致。 */
+function replaceMarkdownHtmlBlock(markdown: string, blockIndex: number, nextHtml: string): string {
+  const lines = markdown.split(/\r?\n/)
+  let i = 0
+  let htmlIdx = 0
+  const fenceRe = /^(`{3,}|~{3,})\s*([a-zA-Z0-9_+-]*)\s*$/
+  while (i < lines.length) {
+    const trimmed = lines[i].trim()
+    const m = fenceRe.exec(trimmed)
+    if (!m) {
+      i += 1
+      continue
+    }
+    const fenceMark = m[1]
+    const lang = (m[2] || '').toLowerCase().trim()
+    const startLine = i
+    i += 1
+    const codeLines: string[] = []
+    let endLine = lines.length - 1
+    while (i < lines.length) {
+      if (lines[i].trim().startsWith(fenceMark) && lines[i].trim().length >= fenceMark.length) {
+        endLine = i
+        i += 1
+        break
+      }
+      codeLines.push(lines[i])
+      i += 1
+    }
+    const rawCode = codeLines.join('\n')
+    const isHtml =
+      lang === 'html' ||
+      lang === 'htm' ||
+      lang === 'svg' ||
+      (!lang && /<!doctype\s+html|<html[\s>]/i.test(rawCode))
+    if (isHtml) {
+      if (htmlIdx === blockIndex) {
+        const replacement = [`${fenceMark}${lang || 'html'}`, ...nextHtml.split(/\r?\n/), fenceMark]
+        lines.splice(startLine, endLine - startLine + 1, ...replacement)
+        return lines.join('\n')
+      }
+      htmlIdx += 1
+    }
+  }
+  return markdown
+}
+
+/** 根据本轮上传的办公附件类型，生成贴合场景的「一键升维为交互办公作品」建议胶囊。 */
+function buildFileUpgradePrompts(
+  files: AgentUploadedFile[],
+  content: string
+): Array<{ label: string; prompt: string }> {
+  if (!files.length) return []
+  // 已经生成了交互 HTML 作品则不再重复推荐，减少界面噪音
+  if (/```(?:html|htm)\b/i.test(content) || /<!doctype\s+html/i.test(content)) return []
+  const exts = files.map((f) => f.fileExt.toLowerCase().replace(/^\./, ''))
+  const names = files.map((f) => f.fileName).join('、')
+  const hasTable = exts.some((e) => e === 'xlsx' || e === 'csv')
+  const hasDoc = exts.some((e) => e === 'docx' || e === 'pdf' || e === 'md' || e === 'txt')
+
+  if (hasTable) {
+    return [
+      {
+        label: '转为交互筛选看板',
+        prompt: `基于刚才已精确统计好的附件「${names}」数据，直接制作一份可交互的数据看板页面（含筛选切换、核心 KPI 卡片与原生 SVG 可视化图表，零外链离线可用）。`,
+      },
+      {
+        label: '生成滑块测算器',
+        prompt: `基于刚才附件「${names}」的关键指标，制作一个可拖动滑块实时重算核心结果的动态测算器页面（支持一键重置初始参数，零外链离线可用）。`,
+      },
+    ]
+  }
+  if (hasDoc) {
+    return [
+      {
+        label: '转为可勾选交互 SOP',
+        prompt: `将刚才分析的文档「${names}」转化为一份支持关键词搜索、点击展开详情与步骤勾选进度的交互式流程指引（SOP）页面。`,
+      },
+      {
+        label: '生成 16:9 汇报幻灯片',
+        prompt: `将刚才文档「${names}」的核心结论提炼为一版 6 页 16:9 演示幻灯片页面，并为每页编写口语化演讲提词备注。`,
+      },
+    ]
+  }
+  return []
+}
+
 function CopilotMarkdown({
   content,
   citations,
   onClickCitation,
+  runId,
+  artifactVersions,
+  onArtifactPersisted,
 }: {
   content: string
   citations: CopilotCitationItem[]
   onClickCitation: (citation: CopilotCitationItem) => void
+  runId?: string
+  artifactVersions?: Record<string, ArtifactBlockVersionState>
+  onArtifactPersisted?: (
+    blockIndex: number,
+    nextHtml: string,
+    versionState: ArtifactBlockVersionState
+  ) => void
 }) {
   const lines = content.split(/\r?\n/)
   const blocks: React.ReactNode[] = []
   let i = 0
+  let htmlBlockIdx = 0
 
   while (i < lines.length) {
     const rawLine = lines[i]
@@ -408,7 +513,7 @@ function CopilotMarkdown({
       continue
     }
 
-    // 围栏代码块（支持 HTML/SVG/Markdown 实时沙盒预览与复制下载）
+    // 围栏代码块（HTML/SVG 走升级版交互办公作品卡，Markdown/普通代码保留轻量卡片）
     const fenceMatch = /^(`{3,}|~{3,})\s*([a-zA-Z0-9_+-]*)\s*$/.exec(trimmed)
     if (fenceMatch) {
       const fenceMark = fenceMatch[1]
@@ -426,16 +531,40 @@ function CopilotMarkdown({
         codeLines.push(lines[i])
         i += 1
       }
-      blocks.push(
-        <CodeArtifactBlock
-          key={`code-${startIdx}`}
-          lang={lang}
-          code={codeLines.join('\n')}
-          closed={closed}
-          citations={citations}
-          onClickCitation={onClickCitation}
-        />
-      )
+      const codeStr = codeLines.join('\n')
+      const normLang = lang.toLowerCase().trim()
+      const isHtmlArtifact =
+        normLang === 'html' ||
+        normLang === 'htm' ||
+        normLang === 'svg' ||
+        (!normLang && /<!doctype\s+html|<html[\s>]/i.test(codeStr))
+      if (isHtmlArtifact) {
+        const curHtmlIdx = htmlBlockIdx
+        htmlBlockIdx += 1
+        blocks.push(
+          <InteractiveArtifactCard
+            key={`artifact-${runId || 'live'}-${curHtmlIdx}`}
+            lang={normLang || 'html'}
+            code={codeStr}
+            closed={closed}
+            blockIndex={curHtmlIdx}
+            runId={runId}
+            initialVersionState={artifactVersions?.[String(curHtmlIdx)]}
+            onArtifactPersisted={onArtifactPersisted}
+          />
+        )
+      } else {
+        blocks.push(
+          <CodeArtifactBlock
+            key={`code-${startIdx}`}
+            lang={lang}
+            code={codeStr}
+            closed={closed}
+            citations={citations}
+            onClickCitation={onClickCitation}
+          />
+        )
+      }
       continue
     }
 
@@ -709,18 +838,22 @@ interface ApprovalStateItem extends AgentApprovalRequest {
 }
 
 interface Turn {
+  runId?: string
   question: string
   attachedFiles: AgentUploadedFile[]
   brief?: string
   thinking?: string
   streamingThinking?: string
   content: string
+  artifactVersions?: Record<string, ArtifactBlockVersionState>
   jobId: string | null
   plan: AgentPlanItem[]
   trace: TraceEntry[]
   approvals: ApprovalStateItem[]
   executed: AgentActionExecuted[]
   handoff?: WorkbenchHandoffEvent
+  habitSuggestion?: string
+  habitSuggestionState?: 'pending' | 'accepted' | 'dismissed'
   citations: CopilotCitationItem[]
   startedAt: number
   durationMs?: number
@@ -777,6 +910,7 @@ interface CopilotProps {
   onSwitchWorkbench?: (id: WorkbenchId, handoffPrompt?: string) => void
   onDataMutated?: () => void
   onSelectJob?: (jobId: string) => void
+  onPersonalActiveRules?: (summary: PersonalActiveRulesSummary) => void
 }
 
 function ApprovalCardView({
@@ -984,33 +1118,64 @@ function ApprovalCardView({
   )
 }
 
-const GENERAL_STARTERS = [
+const PERSONAL_STARTERS = [
   {
-    icon: FileSpreadsheet,
-    label: '解析文档与 Excel 表格',
-    desc: '拖入 PDF、Word、Excel 或截图，自动提炼要点与统计结论',
-    text: '我将上传一份文档或表格，请帮我提炼核心指标、发现异常项并整理成汇报摘要。',
-    roles: ['admin', 'hr', 'interviewer', 'approver', 'member'] as const,
+    icon: Brain,
+    label: '围绕资料做举一反三演练',
+    desc: '结合你上传的 Markdown / PDF 学习资料，出换场景迁移题与反例',
+    text: '请检索我学习工坊里的最新资料，挑一个核心概念用大白话讲透，并给我出一道换场景迁移思考题（先别剧透答案）。',
+    roles: ['admin'] as const,
+  },
+  {
+    icon: Zap,
+    label: '一句话速记并规划今日待办',
+    desc: '自动把你的想法、立马要做的事与计划分类入桶并关联目标',
+    text: '帮我查一下我目前的待办清单和短长期目标进度，挑出今天最应该先拿下的 3 件事。',
+    roles: ['admin'] as const,
+  },
+  {
+    icon: Terminal,
+    label: '记住一条我的个人习惯',
+    desc: '直接沉淀进个人习惯记忆，以后在本工作台自动遵守（支持撤回）',
+    text: '记住：以后给我讲复杂技术原理时，必须先给一句大白话总结 + 一个生活类比 + 一个容易踩坑的反例。',
+    roles: ['admin'] as const,
   },
   {
     icon: BookOpen,
-    label: '查询企业规章制度',
-    desc: '随时核对试用期、五险一金、年假考勤与内部办公规范',
-    text: '帮我查一下公司的试用期期限、社保公积金政策和年假福利制度。',
+    label: '按我的 ME.md 约束审视方案',
+    desc: '自动套用个人宪章与规则包，帮你挑出思路盲区和落地风险',
+    text: '请严格按照我的个人宪章 ME.md 来帮我挑刺当前正在做的一个想法：',
+    roles: ['admin'] as const,
+  },
+] as const
+
+const GENERAL_STARTERS = [
+  {
+    icon: FileSpreadsheet,
+    label: '表格与文档转为交互看板 / SOP',
+    desc: '拖入 Excel、Word 或 PDF，先精准统计再一键生成测算器或流程图',
+    text: '请帮我制作一个「渠道阶梯报价与毛利滑块测算器」：包含采购量、折扣率、返点比例三个可拖动滑块，实时计算成交总额、预计净利与毛利率，并附带柱状对比图与一键重置按钮。',
     roles: ['admin', 'hr', 'interviewer', 'approver', 'member'] as const,
   },
   {
     icon: FileText,
-    label: '撰写周报方案与网页',
-    desc: '起草结构化项目周报、汇报文档或可预览下载的 HTML 页面',
-    text: '请帮我起草一份清晰简洁的研发项目周报模板，包含本周进展、风险项与下周计划。',
+    label: '生成 16:9 演示幻灯片与提词',
+    desc: '自动排好不跑版的网页幻灯片，支持全屏放映、键盘翻页与演讲提词',
+    text: '请为我制作一份 5 页 16:9 的「2027 Q1 团队效率提升复盘汇报」演示幻灯片，包含核心成果指标卡、关键瓶颈拆解、下季度行动路线图，并为每一页写好口语化演讲提词备注。',
+    roles: ['admin', 'hr', 'interviewer', 'approver', 'member'] as const,
+  },
+  {
+    icon: BookOpen,
+    label: '查询企业制度或转成交互指引',
+    desc: '核对试用期、五险一金与年假规范，或将手册转为可勾选流程清单',
+    text: '帮我查一下公司的试用期期限、社保公积金政策和年假福利制度，并整理成新员工可勾选进度的交互式入职指引清单。',
     roles: ['admin', 'hr', 'interviewer', 'approver', 'member'] as const,
   },
   {
     icon: Globe,
-    label: '联网行业调研与分析',
-    desc: '实时检索公开市场动态、竞品资料与技术实践并整理纪要',
-    text: '请联网调研 2026 年企业级 AI 工作台的主流应用场景与最佳实践，整理成结构化简报。',
+    label: '条件分支测评表与联网调研',
+    desc: '生成填完当场出雷达图结论的诊断表单，或检索最新市场动态简报',
+    text: '请帮我制作一份「团队 AI 办公成熟度快速诊断测评」：包含 6 道支持条件分支的互动题目，填完立即生成五维能力雷达图、总分档位与三条优先改进建议。',
     roles: ['admin', 'hr', 'interviewer', 'approver', 'member'] as const,
   },
 ]
@@ -1060,7 +1225,7 @@ type PendingAttachment = AgentUploadedFile & {
 }
 
 type PinnedMention = {
-  kind: 'candidate' | 'kb'
+  kind: 'candidate' | 'kb' | 'rule' | 'study'
   id: string
   label: string
   code?: string
@@ -1071,7 +1236,45 @@ type SlashCommandItem = {
   readonly aliases: readonly string[]
   readonly label: string
   readonly template: string
+  readonly commandSlug?: string
 }
+
+const PERSONAL_DEFAULT_SLASH_COMMANDS: readonly SlashCommandItem[] = [
+  {
+    cmd: '/举一反三',
+    aliases: ['juyifansan', 'transfer', '举一反三'],
+    label: '针对知识点生成换场景迁移、边界反例与跨领域类比',
+    template: '/举一反三 ',
+    commandSlug: '举一反三',
+  },
+  {
+    cmd: '/费曼检验',
+    aliases: ['feiman', 'feynman', '费曼'],
+    label: '用大白话复述检验真实理解度并揪出黑话盲区',
+    template: '/费曼检验 ',
+    commandSlug: '费曼检验',
+  },
+  {
+    cmd: '/拆解大任务',
+    aliases: ['chaijie', 'breakdown', '拆解'],
+    label: '把模糊大计划拆成可立即动手的 15 分钟第一步',
+    template: '/拆解大任务 ',
+    commandSlug: '拆解大任务',
+  },
+  {
+    cmd: '/记习惯',
+    aliases: ['xiguan', 'habit', '记住'],
+    label: '直接保存一条个人偏好习惯（可 10 分钟内撤销）',
+    template: '记住：',
+  },
+  {
+    cmd: '/周复盘',
+    aliases: ['fupan', 'weekly', '复盘'],
+    label: '结合近期行动与目标进度生成克制务实的周复盘',
+    template: '/周复盘 帮我结合最近一周的待办和目标进度做一次复盘。',
+    commandSlug: '周复盘',
+  },
+]
 
 const GENERAL_SLASH_COMMANDS: readonly SlashCommandItem[] = [
   {
@@ -1227,8 +1430,11 @@ export function CopilotPanel({
   onSwitchWorkbench,
   onDataMutated,
   onSelectJob,
+  onPersonalActiveRules,
 }: CopilotProps) {
   const isGeneral = workspaceId === 'general'
+  const isPersonal = workspaceId === 'grj'
+  const isNonHiring = isGeneral || isPersonal
   const storeRole = useWorkbenchStore((s) => s.role)
   const storeSystemRole = useWorkbenchStore((s) => s.systemRole)
   const storeViewEpoch = useWorkbenchStore((s) => s.viewEpoch)
@@ -1266,6 +1472,8 @@ export function CopilotPanel({
   const [scopeHighlightIdx, setScopeHighlightIdx] = React.useState(0)
   const [mentionCandidates, setMentionCandidates] = React.useState<CandidateSummary[]>([])
   const [mentionDocs, setMentionDocs] = React.useState<KbDocumentItem[]>([])
+  const [personalRules, setPersonalRules] = React.useState<PersonalRuleItem[]>([])
+  const [personalStudyDocs, setPersonalStudyDocs] = React.useState<StudyDocumentSummary[]>([])
   const [pinnedMentions, setPinnedMentions] = React.useState<PinnedMention[]>([])
   const [slashRange, setSlashRange] = React.useState<{ start: number; end: number } | null>(null)
   const [slashQuery, setSlashQuery] = React.useState('')
@@ -1294,15 +1502,15 @@ export function CopilotPanel({
 
   const current = threads.find((thread) => thread.id === active)
   const activeIsStreaming = Boolean(active && streamingIds.includes(active))
-  const retainedContext = isGeneral ? undefined : jobScope === null ? current?.context : undefined
-  const jobId = isGeneral
+  const retainedContext = isNonHiring ? undefined : jobScope === null ? current?.context : undefined
+  const jobId = isNonHiring
     ? null
     : retainedContext
       ? retainedContext.jobId
       : jobScope === ''
         ? null
         : jobScope ?? storeActiveJobId ?? jobs[0]?.id ?? null
-  const activeJobObj = isGeneral ? null : jobs.find((j) => j.id === jobId) ?? null
+  const activeJobObj = isNonHiring ? null : jobs.find((j) => j.id === jobId) ?? null
 
   const loadPersistedThreadDetail = React.useCallback(
     async (uiId: string, backendId: string) => {
@@ -1346,11 +1554,13 @@ export function CopilotPanel({
           }
           const planStep = [...hydratedTrace].reverse().find((tr) => tr.stage === 'planning' && tr.planItems?.length)
           return {
+            runId: t.runId,
             question: t.question,
             attachedFiles: [],
             brief: t.brief || undefined,
             thinking: t.thinking || undefined,
             content: t.content,
+            artifactVersions: t.artifactVersions,
             jobId: null,
             plan: planStep?.planItems ?? [],
             trace: hydratedTrace,
@@ -1813,7 +2023,28 @@ export function CopilotPanel({
   }, [visible, storeRole, storeViewEpoch])
 
   React.useEffect(() => {
-    if (isGeneral || !visible || !jobId) {
+    if (!isPersonal || !visible) {
+      setPersonalRules([])
+      setPersonalStudyDocs([])
+      return
+    }
+    let cancelled = false
+    const ctx = { roleMode: storeRole, viewEpoch: storeViewEpoch }
+    void Promise.all([
+      fetchPersonalRules(ctx).catch(() => []),
+      fetchStudyDocuments(ctx).catch(() => []),
+    ]).then(([rules, docs]) => {
+      if (cancelled) return
+      setPersonalRules(rules.filter((r) => r.enabled))
+      setPersonalStudyDocs(docs)
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [isPersonal, visible, storeRole, storeViewEpoch])
+
+  React.useEffect(() => {
+    if (isNonHiring || !visible || !jobId) {
       setMentionCandidates([])
       return
     }
@@ -1926,6 +2157,8 @@ export function CopilotPanel({
           : '请读取并总结我上传的附件内容')
     const candMentions = mentionedSnapshot.filter((m) => m.kind === 'candidate')
     const kbMentions = mentionedSnapshot.filter((m) => m.kind === 'kb')
+    const ruleMentions = mentionedSnapshot.filter((m) => m.kind === 'rule')
+    const studyMentions = mentionedSnapshot.filter((m) => m.kind === 'study')
     const refParts: string[] = []
     if (candMentions.length > 0) {
       refParts.push(`候选人：${candMentions.map((m) => m.label).join('、')}`)
@@ -1933,7 +2166,13 @@ export function CopilotPanel({
     if (kbMentions.length > 0) {
       refParts.push(`知识库文档：${kbMentions.map((m) => `《${m.label}》`).join('、')}`)
     }
+    if (studyMentions.length > 0) {
+      refParts.push(`个人学习资料：${studyMentions.map((m) => `《${m.label}》`).join('、')}`)
+    }
     const text = refParts.length > 0 ? `【已引用 ${refParts.join('；')}】\n${baseText}` : baseText
+    const manualRuleSlugs = isPersonal
+      ? ruleMentions.map((m) => m.code || m.label).filter(Boolean)
+      : []
     const targetThread =
       useDrawerContext && current && streamsRef.current.has(current.id) ? undefined : current
     if (targetThread && streamsRef.current.has(targetThread.id)) return
@@ -2041,10 +2280,11 @@ export function CopilotPanel({
           threadId: targetThread?.backendThreadId ?? null,
           workspaceId,
           message: text,
-          jobId: isGeneral ? null : targetJob,
-          candidateId: isGeneral ? null : candidateId,
-          selectedCandidateIds: isGeneral ? [] : mergedSelectedCandidateIds,
+          jobId: isNonHiring ? null : targetJob,
+          candidateId: isNonHiring ? null : candidateId,
+          selectedCandidateIds: isNonHiring ? [] : mergedSelectedCandidateIds,
           fileIds: attached.map((f) => f.fileId),
+          ...(manualRuleSlugs.length > 0 ? { manualRuleSlugs } : {}),
         },
         { roleMode: role, viewEpoch, signal: controller.signal },
         {
@@ -2178,6 +2418,17 @@ export function CopilotPanel({
               ...turn,
               handoff,
             })),
+          onActiveRules: (summary) => {
+            if (isPersonal && onPersonalActiveRules) {
+              onPersonalActiveRules(summary as unknown as PersonalActiveRulesSummary)
+            }
+          },
+          onHabitSuggestion: (suggestion) =>
+            updateTurn((turn) => ({
+              ...turn,
+              habitSuggestion: suggestion,
+              habitSuggestionState: 'pending',
+            })),
           onDelta: (chunk) =>
             updateTurn((turn) => ({ ...turn, status: undefined, content: turn.content + chunk })),
           onCitations: (citations) => updateTurn((turn) => ({ ...turn, citations })),
@@ -2191,7 +2442,12 @@ export function CopilotPanel({
               removeStreamingId(id)
             }
             updateTurn(
-              (turn) => ({ ...turn, status: undefined, durationMs: Date.now() - turn.startedAt }),
+              (turn) => ({
+                ...turn,
+                runId: meta.runId ?? turn.runId,
+                status: undefined,
+                durationMs: Date.now() - turn.startedAt,
+              }),
               meta.threadId
             )
           },
@@ -2374,12 +2630,24 @@ export function CopilotPanel({
               ...turn,
               handoff,
             })),
+          onActiveRules: (summary) => {
+            if (isPersonal && onPersonalActiveRules) {
+              onPersonalActiveRules(summary as unknown as PersonalActiveRulesSummary)
+            }
+          },
+          onHabitSuggestion: (suggestion) =>
+            updateTurn((turn) => ({
+              ...turn,
+              habitSuggestion: suggestion,
+              habitSuggestionState: 'pending',
+            })),
           onDelta: (chunk) =>
             updateTurn((turn) => ({ ...turn, status: undefined, content: turn.content + chunk })),
           onCitations: (citations) => updateTurn((turn) => ({ ...turn, citations })),
-          onDone: () =>
+          onDone: (meta) =>
             updateTurn((turn) => ({
               ...turn,
+              runId: meta?.runId ?? turn.runId,
               status: undefined,
               durationMs: Date.now() - turn.startedAt,
               approvals: turn.approvals.map((a) =>
@@ -2498,8 +2766,8 @@ export function CopilotPanel({
 
   type ScopeOptionItem = {
     value: string
-    group: 'context' | 'jobs' | 'candidates' | 'kb'
-    kind: 'candidate' | 'global' | 'job' | 'mention_candidate' | 'mention_kb'
+    group: 'context' | 'jobs' | 'candidates' | 'kb' | 'personal_rules' | 'personal_study'
+    kind: 'candidate' | 'global' | 'job' | 'mention_candidate' | 'mention_kb' | 'mention_rule' | 'mention_study'
     label: string
     subtitle: string
     refId?: string
@@ -2510,7 +2778,41 @@ export function CopilotPanel({
     const q = scopeQuery.trim().toLowerCase()
     const items: ScopeOptionItem[] = []
 
-    if (!isGeneral && retainedContext?.candidateId) {
+    if (isPersonal) {
+      for (const r of personalRules.filter((item) => item.kind === 'rule')) {
+        if (
+          !q ||
+          r.name.toLowerCase().includes(q) ||
+          r.slug.toLowerCase().includes(q) ||
+          r.description.toLowerCase().includes(q) ||
+          '规则'.includes(q)
+        ) {
+          items.push({
+            value: `mention:rule:${r.id}`,
+            group: 'personal_rules',
+            kind: 'mention_rule',
+            label: r.name,
+            subtitle: `规则包 @${r.slug || r.name} · ${r.description || '本轮点名生效'}`,
+            refId: r.id,
+            refCode: r.slug || r.name,
+          })
+        }
+      }
+      for (const sdoc of personalStudyDocs) {
+        if (!q || sdoc.title.toLowerCase().includes(q) || '学习'.includes(q) || '资料'.includes(q)) {
+          items.push({
+            value: `mention:study:${sdoc.id}`,
+            group: 'personal_study',
+            kind: 'mention_study',
+            label: sdoc.title,
+            subtitle: `学习工坊 · ${sdoc.fileType.toUpperCase()} · ${sdoc.masteredNodes}/${sdoc.totalNodes} 关`,
+            refId: sdoc.id,
+          })
+        }
+      }
+    }
+
+    if (!isNonHiring && retainedContext?.candidateId) {
       const candLabel = formatCandidateLabel(retainedContext.candidateCode)
       if (!q || candLabel.toLowerCase().includes(q) || '当前候选人'.includes(q)) {
         items.push({
@@ -2523,7 +2825,7 @@ export function CopilotPanel({
       }
     }
 
-    if (!isGeneral && (!q || '全局任务'.includes(q) || '通用办公'.includes(q) || '跨岗位'.includes(q))) {
+    if (!isNonHiring && (!q || '全局任务'.includes(q) || '通用办公'.includes(q) || '跨岗位'.includes(q))) {
       items.push({
         value: '',
         group: 'context',
@@ -2533,7 +2835,7 @@ export function CopilotPanel({
       })
     }
 
-    if (!isGeneral) {
+    if (!isNonHiring) {
       for (const job of jobs) {
         const capText = job.capabilities.slice(0, 3).join(' · ')
         const subtitle = capText || job.hardGatesSummary || '聚焦该岗位候选人筛选、对比与规则调优'
@@ -2600,9 +2902,27 @@ export function CopilotPanel({
       }
     }
     return items
-  }, [isGeneral, jobs, retainedContext, mentionCandidates, mentionDocs, scopeQuery])
+  }, [isNonHiring, isPersonal, personalRules, personalStudyDocs, jobs, retainedContext, mentionCandidates, mentionDocs, scopeQuery])
 
-  const activeSlashCatalog = isGeneral ? GENERAL_SLASH_COMMANDS : SLASH_COMMANDS
+  const activeSlashCatalog = React.useMemo<readonly SlashCommandItem[]>(() => {
+    if (isPersonal) {
+      const customCmds: SlashCommandItem[] = personalRules
+        .filter((r) => r.kind === 'command')
+        .map((c) => ({
+          cmd: `/${c.slug || c.name}`,
+          aliases: [...c.aliases, c.name.toLowerCase(), (c.slug || '').toLowerCase()],
+          label: c.description || c.name,
+          template: `/${c.slug || c.name} `,
+          commandSlug: c.slug || c.name,
+        }))
+      const seen = new Set(customCmds.map((c) => c.cmd.toLowerCase()))
+      return [
+        ...customCmds,
+        ...PERSONAL_DEFAULT_SLASH_COMMANDS.filter((c) => !seen.has(c.cmd.toLowerCase())),
+      ]
+    }
+    return isGeneral ? GENERAL_SLASH_COMMANDS : SLASH_COMMANDS
+  }, [isPersonal, isGeneral, personalRules])
 
   const slashOptions = React.useMemo(() => {
     const q = slashQuery.trim().toLowerCase()
@@ -2676,8 +2996,22 @@ export function CopilotPanel({
 
   const selectScopeAndClose = (nextVal: string) => {
     const chosen = scopeOptions.find((o) => o.value === nextVal)
-    if (chosen && (chosen.kind === 'mention_candidate' || chosen.kind === 'mention_kb') && chosen.refId) {
-      const mentionKind = chosen.kind === 'mention_candidate' ? 'candidate' : 'kb'
+    if (
+      chosen &&
+      (chosen.kind === 'mention_candidate' ||
+        chosen.kind === 'mention_kb' ||
+        chosen.kind === 'mention_rule' ||
+        chosen.kind === 'mention_study') &&
+      chosen.refId
+    ) {
+      const mentionKind: PinnedMention['kind'] =
+        chosen.kind === 'mention_candidate'
+          ? 'candidate'
+          : chosen.kind === 'mention_rule'
+            ? 'rule'
+            : chosen.kind === 'mention_study'
+              ? 'study'
+              : 'kb'
       setPinnedMentions((prev) =>
         prev.some((m) => m.kind === mentionKind && m.id === chosen.refId)
           ? prev
@@ -2706,7 +3040,7 @@ export function CopilotPanel({
 
   const handleComposerDropFiles = (files: File[]) => {
     if (!files.length) return
-    const classified = classifyDroppedFiles(files, !isGeneral && hr && jobs.length > 0)
+    const classified = classifyDroppedFiles(files, !isNonHiring && hr && jobs.length > 0)
 
     if (classified.legacyDocFiles.length > 0) {
       showToast(`暂不支持旧版 .doc 格式（${classified.legacyDocFiles[0]}），请另存为 .docx 或 PDF`)
@@ -3073,12 +3407,12 @@ export function CopilotPanel({
             ref={slashMenuRef}
             className="composer-inline-mention hj-floating-menu"
             role="dialog"
-            aria-label={isGeneral ? '通用快捷指令' : '招聘快捷指令'}
+            aria-label={isPersonal ? '个人快捷技能' : isGeneral ? '通用快捷指令' : '招聘快捷指令'}
           >
             <div className="composer-inline-mention-head">
               <span className="inline-flex items-center gap-1.5 font-medium text-[#18181b]">
                 <Terminal size={13} aria-hidden />
-                <span>{isGeneral ? '通用快捷指令' : '招聘快捷指令'}</span>
+                <span>{isPersonal ? '我的 / 快捷技能' : isGeneral ? '通用快捷指令' : '招聘快捷指令'}</span>
                 {slashQuery && (
                   <span className="rounded bg-[#f4f4f5] px-1.5 py-0.5 font-mono text-[11px] text-[#52525b]">
                     /{slashQuery}
@@ -3123,8 +3457,8 @@ export function CopilotPanel({
           <div className="composer-drop-overlay" role="status">
             <FileUp size={15} aria-hidden />
             <span>
-              {isGeneral
-                ? '松开即可上传办公文档、表格或图片进入对话分析'
+              {isNonHiring
+                ? '松开即可上传文档、笔记、表格或图片进入对话分析'
                 : '松开即可上传附件（简历、办公文档、表格与图片由系统自动识别）'}
             </span>
           </div>
@@ -3343,11 +3677,15 @@ export function CopilotPanel({
           maxLength={MAX_PROMPT_LENGTH}
           aria-invalid="false"
           placeholder={
-            isGeneral
+            isPersonal
               ? isHomeMode
-                ? '输入提问，键入 @ 引用企业知识库，/ 唤起快捷指令，或拖拽/粘贴文档、表格与截图…'
-                : '继续追问，支持 @ 引用知识库、/ 快捷指令、拖拽或 Ctrl+V 粘贴文档与截图…'
-              : isHomeMode
+                ? '直接提问、记待办或说“记住…”，键入 / 唤起个人技能，@ 挂载规则包或学习资料…'
+                : '继续追问，支持 / 个人技能、@ 挂载规则或学习资料，或直接说“记住…”沉淀习惯…'
+              : isGeneral
+                ? isHomeMode
+                  ? '输入提问，键入 @ 引用企业知识库，/ 唤起快捷指令，或拖拽/粘贴文档、表格与截图…'
+                  : '继续追问，支持 @ 引用知识库、/ 快捷指令、拖拽或 Ctrl+V 粘贴文档与截图…'
+                : isHomeMode
                 ? '输入提问，键入 @ 提及岗位/候选人/知识库，/ 唤起快捷指令，或 Ctrl+V 粘贴截图…'
                 : '继续追问，支持 @ 提及上下文、/ 快捷指令、拖拽或 Ctrl+V 粘贴截图与文件…'
           }
@@ -3484,11 +3822,11 @@ export function CopilotPanel({
               data-codex-tip={
                 uploadingAttachment
                   ? '附件上传中…'
-                  : isGeneral
+                  : isNonHiring
                     ? '上传办公文档、表格或图片进行对话分析'
                     : '上传文件（简历自动筛选，文档/表格/图片对话分析）'
               }
-              aria-label={isGeneral ? '上传文档、表格或图片' : '上传文件或简历'}
+              aria-label={isNonHiring ? '上传文档、表格或图片' : '上传文件或简历'}
             >
               <Plus size={16} className="composer-plus-icon" aria-hidden />
             </button>
@@ -3758,9 +4096,56 @@ export function CopilotPanel({
                         <CopilotMarkdown
                           content={turn.content}
                           citations={turn.citations}
+                          runId={turn.runId}
+                          artifactVersions={turn.artifactVersions}
+                          onArtifactPersisted={(blkIdx, nextHtml, verState) => {
+                            setThreads((prev) =>
+                              prev.map((th) =>
+                                th.id !== current.id
+                                  ? th
+                                  : {
+                                      ...th,
+                                      turns: th.turns.map((t, tIdx) =>
+                                        tIdx !== index
+                                          ? t
+                                          : {
+                                              ...t,
+                                              content: replaceMarkdownHtmlBlock(t.content, blkIdx, nextHtml),
+                                              artifactVersions: {
+                                                ...(t.artifactVersions ?? {}),
+                                                [String(blkIdx)]: verState,
+                                              },
+                                            }
+                                      ),
+                                    }
+                              )
+                            )
+                          }}
                           onClickCitation={(citation) => void openCitation(citation, turn.jobId)}
                         />
                       )}
+
+                      {isTurnDone && turn.attachedFiles.length > 0 && (() => {
+                        const upgrades = buildFileUpgradePrompts(turn.attachedFiles, turn.content)
+                        if (!upgrades.length) return null
+                        return (
+                          <div className="omni-upgrade-row" aria-label="将文档转为交互办公作品">
+                            <span className="omni-upgrade-label">一键升维为交互作品：</span>
+                            {upgrades.map((item) => (
+                              <button
+                                key={item.label}
+                                type="button"
+                                className="omni-upgrade-chip"
+                                disabled={streamingIds.includes(current.id)}
+                                onClick={() => void send(item.prompt)}
+                              >
+                                <span>{item.label}</span>
+                                <ArrowUpRight size={12.5} aria-hidden="true" />
+                              </button>
+                            ))}
+                          </div>
+                        )
+                      })()}
 
                       {turn.executed.map((ex, ei) => {
                         const deadlineMs = ex.undoUntil ? Date.parse(ex.undoUntil) : 0
@@ -3830,6 +4215,83 @@ export function CopilotPanel({
                               </span>
                             )}
                           </div>
+                        </div>
+                      )}
+
+                      {isPersonal && turn.habitSuggestion && turn.habitSuggestionState !== 'dismissed' && (
+                        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#d1fae5] bg-[#ecfdf5]/70 px-3.5 py-2.5 text-[12px]">
+                          <div className="flex min-w-0 flex-1 items-center gap-2 text-[#065f46]">
+                            <Brain size={14} className="shrink-0" aria-hidden />
+                            <span className="truncate">
+                              <strong>顺手记为个人习惯？</strong> {turn.habitSuggestion}
+                            </span>
+                          </div>
+                          {turn.habitSuggestionState === 'accepted' ? (
+                            <span className="inline-flex shrink-0 items-center gap-1 font-medium text-[#047857]">
+                              <Check size={13} aria-hidden />
+                              <span>已存入我的规则</span>
+                            </span>
+                          ) : (
+                            <div className="flex shrink-0 items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const sug = turn.habitSuggestion!
+                                  void createPersonalRule(
+                                    {
+                                      kind: 'habit',
+                                      name: sug.slice(0, 28),
+                                      description: '采纳自 AI 对话观察提议',
+                                      contentMd: sug,
+                                      applyMode: 'always',
+                                      source: 'suggested_accepted',
+                                      enabled: true,
+                                    },
+                                    { roleMode: storeRole, viewEpoch: storeViewEpoch }
+                                  )
+                                    .then(() => {
+                                      setThreads((prev) =>
+                                        prev.map((th) =>
+                                          th.id !== current?.id
+                                            ? th
+                                            : {
+                                                ...th,
+                                                turns: th.turns.map((t, tIdx) =>
+                                                  tIdx === index ? { ...t, habitSuggestionState: 'accepted' } : t
+                                                ),
+                                              }
+                                        )
+                                      )
+                                      showToast('已记入个人习惯记忆，可在「我的规则」随时开关或移除')
+                                    })
+                                    .catch((err) => showToast(err instanceof Error ? err.message : '保存习惯失败'))
+                                }}
+                                className="rounded-full bg-[#047857] px-3 py-1 text-[11.5px] font-medium text-white hover:bg-[#065f46]"
+                              >
+                                一键记住
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setThreads((prev) =>
+                                    prev.map((th) =>
+                                      th.id !== current?.id
+                                        ? th
+                                        : {
+                                            ...th,
+                                            turns: th.turns.map((t, tIdx) =>
+                                              tIdx === index ? { ...t, habitSuggestionState: 'dismissed' } : t
+                                            ),
+                                          }
+                                    )
+                                  )
+                                }
+                                className="rounded-full px-2 py-1 text-[11.5px] text-[#52525b] hover:bg-white/80"
+                              >
+                                忽略
+                              </button>
+                            </div>
+                          )}
                         </div>
                       )}
 
@@ -3909,7 +4371,9 @@ export function CopilotPanel({
             <span className="agent-mark-home" aria-hidden />
 
             <h1 className="agent-home-heading">
-              {isGeneral ? (
+              {isPersonal ? (
+                '按你的规则，今天一起推进什么？'
+              ) : isGeneral ? (
                 '今天想处理什么工作？'
               ) : activeJobObj ? (
                 <>
@@ -3930,7 +4394,7 @@ export function CopilotPanel({
             </h1>
 
             <div className="home-starters-stack" aria-label="快捷任务建议">
-              {(isGeneral ? GENERAL_STARTERS : starters)
+              {(isPersonal ? PERSONAL_STARTERS : isGeneral ? GENERAL_STARTERS : starters)
                 .filter((s) => !storeSystemRole || (s.roles as readonly string[]).includes(storeSystemRole))
                 .slice(0, 4)
                 .map(({ icon: Icon, label, desc, text }) => (

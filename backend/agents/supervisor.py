@@ -23,6 +23,10 @@ from langgraph.types import Command, interrupt
 from pydantic import BaseModel, Field
 
 from agents.action_executor import ACTION_CATALOG, build_action_preview, execute_approved_action
+from agents.artifact_kit import (
+    INTERACTIVE_OFFICE_ARTIFACT_PROMPT,
+    sanitize_markdown_html_artifacts,
+)
 from agents.llm_client import call_llm_with_tools, generate_thread_title_llm
 from agents.thread_meta import load_thread_titles, sanitize_thread_title, save_thread_title
 from agents.runtime.checkpoint import get_agent_checkpointer
@@ -67,8 +71,11 @@ from core.security import RequestContext
 from core.workbenches import WORKBENCH_CATALOG, WorkbenchId, normalize_workbench_id
 from db.cache import cache_client
 from db.pool import get_db_pool
+from pipeline.personal_rules_engine import assemble_personal_prompt_context
 
 logger = logging.getLogger(__name__)
+
+_HABIT_SUGGESTION_RE = re.compile(r"<!--\s*HABIT_SUGGESTION:\s*(.+?)\s*-->", re.DOTALL)
 
 _PII_PROBE_RE = re.compile(
     r"(真实姓名|叫什么名字|手机号|电话号码|联系方式|邮箱地址|身份证|微信号|解敏|candidate_pii_vault)",
@@ -158,13 +165,13 @@ async def tool_plan_tasks(args: PlanTasksArgs, ctx: RunContext) -> ToolResult:
     )
 
 
-SpecialistName = Literal["job", "resume", "matching", "summary", "outreach", "data", "research"]
+SpecialistName = Literal["job", "resume", "matching", "summary", "outreach", "personal", "data", "research"]
 
 
 class DelegateArgs(BaseModel):
     agent: SpecialistName = Field(
         ...,
-        description="目标子智能体：job(岗位规则)/resume(文档时间线取证)/matching(搜证评分找人)/summary(PK面试题周报)/outreach(邮件Offer)/data(表格文档分析)/research(企业制度与联网调研)",
+        description="目标子智能体：job(岗位规则)/resume(文档时间线取证)/matching(搜证评分找人)/summary(PK面试题周报)/outreach(邮件Offer)/personal(个人待办目标与学习资料)/data(表格文档分析)/research(企业制度与联网调研)",
     )
     task: str = Field(..., min_length=4, description="委派给子智能体的明确任务描述与上下文参数")
     acceptance_criteria: str = Field(default="返回结构化事实结论", description="期望返回的数据或提案标准")
@@ -685,6 +692,7 @@ class SupervisorGraphState(TypedDict, total=False):
     view_epoch: int
     execution_mode: ExecutionMode
     authenticated_user: str | None
+    operator_user_id: str | None
     token_jti: str | None
     active_job_id: str | None
     active_candidate_id: str | None
@@ -720,6 +728,7 @@ _SPECIALIST_BRIEF_MAP: dict[str, tuple[str, str]] = {
     "matching": ("人才匹配助手", "高匹配候选人清单、打分依据与原文来源"),
     "summary": ("对比与面试助手", "结构化对比表、定制面试题或招聘进度总结"),
     "outreach": ("沟通与录用助手", "邮件或 Offer 草案预览与待确认执行方案"),
+    "personal": ("个人成长与待办助手", "个人待办目标、学习资料检索或习惯沉淀结果"),
     "data": ("文档与表格分析助手", "统计分析结果、结构化摘要与可下载数据成品"),
     "research": ("制度与调研助手", "企业规章制度依据或最新市场调研结论"),
 }
@@ -769,8 +778,10 @@ def _synthesize_direct_brief(user_message: str, final_text: str) -> str:
     q = (user_message or "").strip()
     a = (final_text or "").strip()
     lower_qa = (q + " " + a[:400]).lower()
-    if "```html" in a.lower() or "<!doctype html" in a.lower() or "html" in q.lower():
-        return "我将直接为您生成完整的 HTML 页面代码，并在下方提供可交互的实时渲染预览与源码下载。"
+    if "```html" in a.lower() or "<!doctype html" in a.lower() or any(
+        k in q.lower() for k in ("html", "幻灯片", "ppt", "看板", "测算器", "流程图", "sop", "测评", "雷达图")
+    ):
+        return "我将直接为您生成可交互办公作品，并在下方提供实时预览、直接改字与离线导出。"
     if "```markdown" in a.lower() or "```md" in a.lower() or any(k in q for k in ("文档", "模板", "报告", "周报", "方案", "简历")):
         return "我将围绕您的需求直接起草结构化内容，并在下方输出清晰易读的文档与预览结果。"
     if len(q) <= 12 and any(k in q for k in ("你好", "嗨", "hi", "hello", "在吗", "早上好", "下午好")):
@@ -798,7 +809,28 @@ _LARK_CLI_GUIDE = (
 )
 
 
-def _build_supervisor_system_prompt(ctx: RunContext) -> str:
+def _build_supervisor_system_prompt(ctx: RunContext, personal_prompt_block: str = "") -> str:
+    if ctx.workspace_id == "grj":
+        base = (
+            "你是「高瑞杰的工作台」专属个人 AI 搭档（聚焦高效举一反三学习、待办与短长期目标推进、个人规则定制）。\n"
+            f"当前上下文：上传附件 fileIds={ctx.file_ids}。\n\n"
+            "【核心能力与严格约束】\n"
+            "1. 下方【个人全局宪章 ME.md】【当前场景专项规则包】【个人习惯偏好】【快捷技能】是你必须优先严格遵守的行为准则。\n"
+            "2. 任务路由分工：\n"
+            "   - 查询个人待办（立马要做/特定时间/有空要做/灵感池）、短长期目标进度，或检索已上传的 Markdown/PDF 学习资料 -> delegate 给 `personal`；\n"
+            "   - 用户要求新增待办/想法/计划、标记完成待办 -> delegate 给 `personal` 生成提案后紧接着调用 `submit_action` 执行（支持 10 分钟一键撤回）；\n"
+            "   - 用户明确说“记住：…”“以后都按这个习惯来” -> delegate 给 `personal` 调用 `propose_personal_habit_save` 并立即经 `submit_action` 保存为个人习惯（绝不擅自篡改个人宪章 ME.md）；\n"
+            "   - 如果用户没有明确说“记住”，但你在对话中观察到一个非常清晰且值得长期复用的个人偏好，可在最终回复最末尾单独附一行隐式提议标签：`<!--HABIT_SUGGESTION: 一句简明习惯说明-->`（由前端呈现轻量采纳卡片，绝不擅自落库）；\n"
+            "   - 上传了本地文档/表格/图片（`fileIds` 非空）-> delegate 给 `data`；需要联网调研或检索知识库 -> delegate 给 `research`；\n"
+            + _LARK_CLI_GUIDE
+            + "   - 当前工作台不处理企业招聘业务（简历筛选/Offer），如涉及请引导切换回招聘工作台。\n"
+            "3. 面向用户的表达简洁犀利、结构清晰，不要暴露内部工程术语，严禁在输出中使用表情符号（Emoji）或颜文字。"
+            + INTERACTIVE_OFFICE_ARTIFACT_PROMPT
+        )
+        if personal_prompt_block.strip():
+            return base + "\n\n" + personal_prompt_block.strip()
+        return base
+
     if ctx.workspace_id == "general":
         return (
             "你是 OmniWork「智能工作」默认办公工作台的通用 AI 助手。\n"
@@ -811,8 +843,9 @@ def _build_supervisor_system_prompt(ctx: RunContext) -> str:
             + _LARK_CLI_GUIDE
             + "   - 当前工作台不处理简历筛选、候选人打分、招聘漏斗、面试邀约或 Offer 审批；如用户提出招聘相关需求，请礼貌引导其通过左上角切换到「智筛 · 简历筛选工作台」继续处理，严禁调用招聘域子智能体。\n"
             "2. 多步骤分析、表格深度整理或文档/网页生成任务可调用 `plan_tasks` 展示 3~5 条简短中文步骤；简单问答无需规划。\n"
-            "3. 若用户要求生成网页或独立 Markdown 文档，请用标准代码块包裹完整源码（```html 或 ```markdown），以便前端自动提供实时预览与下载。\n"
+            "3. 若用户要求生成演示幻灯片、动态看板/滑块测算器、交互式 SOP、分支测评表单或独立 Markdown 文档，请用标准代码块包裹完整源码（```html 或 ```markdown），以便前端自动提供无代码感交互预览、直接改字与离线导出。\n"
             "4. 面向用户的表达通俗正式、结构清晰，不要暴露内部代码名、步数/Token 预算等工程黑话，严禁在输出中使用表情符号（Emoji）或颜文字。"
+            + INTERACTIVE_OFFICE_ARTIFACT_PROMPT
         )
 
     mode_cn = "自动执行" if ctx.execution_mode == "turbo" else "帮我批准"
@@ -842,8 +875,9 @@ def _build_supervisor_system_prompt(ctx: RunContext) -> str:
         "   - 引用候选人原文事实时，请在句末使用直观的中文来源标注（如 `[依据1]`、`[依据2]`），不要直接写 `[E1]`、`[E2]` 等英文缩写；\n"
         "   - 为保护隐私，简历送入大模型前已自动脱敏（不含手机号、邮箱和身份证号），提及候选人时请统一使用直观中文编号（如「候选人 001」「候选人 002」），若用户需要联系信息请提示直接在候选人列表或详情抽屉中查看；不要向用户输出 `OmniSupervisor`、`CAND-001`、`<PERSON_1>`、`P0`、`Gap`、`PK`、`PII`、`1M/3M`、`What-If`、`Turbo`、`Request Review` 等内部代号或难懂的技术缩写；\n"
         "   - 严禁编造数据，输出清晰精炼的中文 Markdown。\n"
-        "5. 若用户要求生成网页、简历页面或独立文档，请务必使用标准 Markdown 代码块包裹完整源码（如 ```html ... ``` 或 ```markdown ... ```），以便前端自动提供实时预览与下载。\n"
+        "5. 若用户要求生成演示汇报、交互看板、流程图、测评表单或独立文档，请务必使用标准 Markdown 代码块包裹完整源码（如 ```html ... ``` 或 ```markdown ... ```），以便前端自动提供实时预览、改字与离线导出。\n"
         "6. 严禁在输出的任何位置（包括标题、列表项、表格、状态标注、正文及生成的文档内容）使用表情符号（Emoji）、图标符号或颜文字，统一保持正式、克制、专业的企业级书面风格。"
+        + INTERACTIVE_OFFICE_ARTIFACT_PROMPT
     )
 
 
@@ -869,6 +903,7 @@ def _hydrate_ctx_from_state(state: SupervisorGraphState, bearer_token: str | Non
         system_role=state.get("system_role"),
         execution_mode=state.get("execution_mode", "review"),
         authenticated_user=state.get("authenticated_user"),
+        operator_user_id=state.get("operator_user_id"),
         token_jti=state.get("token_jti"),
         bearer_token=bearer_token,
         run_id=UUID(state["run_id"]) if state.get("run_id") else None,
@@ -1012,7 +1047,7 @@ async def _supervisor_turn_node(state: SupervisorGraphState) -> dict[str, Any]:
                 messages=messages,
                 tools=tool_schemas,
                 temperature=0.0,
-                max_tokens=2400,
+                max_tokens=6000,
                 taint=ctx.taint,
                 enable_thinking=True,
                 on_text_delta=delta_cb,
@@ -1394,6 +1429,8 @@ async def stream_supervisor_run(
     selected_candidate_ids: list[str] | None = None,
     file_ids: list[str] | None = None,
     auto_execute_internal: bool = False,
+    manual_rule_slugs: list[str] | None = None,
+    command_slug: str | None = None,
     resume_command_payload: dict[str, Any] | None = None,
 ) -> AsyncIterator[str]:
     """
@@ -1507,6 +1544,22 @@ async def stream_supervisor_run(
     graph_config = {"configurable": {"thread_id": tid}}
 
     if resume_command_payload is None:
+        personal_prompt_block = ""
+        if ws_id == "grj" and req_ctx.operator_uuid is not None:
+            resolved_cmd = (command_slug or "").strip() or None
+            if not resolved_cmd and (user_message or "").strip().startswith("/"):
+                first_tok = (user_message or "").strip().split(None, 1)[0].lstrip("/")
+                if 1 <= len(first_tok) <= 40:
+                    resolved_cmd = first_tok
+            assembled = await assemble_personal_prompt_context(
+                req_ctx.operator_uuid,
+                scene="chat",
+                manual_rule_slugs=manual_rule_slugs,
+                command_slug=resolved_cmd,
+            )
+            personal_prompt_block = assembled.prompt_block
+            yield _sse("active_rules", assembled.to_summary_dict())
+
         temp_ctx = RunContext(
             thread_id=tid,
             role_mode=role_mode,
@@ -1515,6 +1568,7 @@ async def stream_supervisor_run(
             system_role=req_ctx.system_role,
             execution_mode=exec_mode,
             authenticated_user=req_ctx.authenticated_user if req_ctx.is_admin else None,
+            operator_user_id=str(req_ctx.operator_uuid) if req_ctx.operator_uuid else None,
             token_jti=req_ctx.token_jti if req_ctx.is_admin else None,
             bearer_token=bearer_token if req_ctx.is_admin else None,
             run_id=run_id,
@@ -1525,7 +1579,7 @@ async def stream_supervisor_run(
         )
         hist = await _load_thread_history(role_mode, req_ctx.view_epoch, tid)
         sup_msgs: list[dict[str, Any]] = [
-            {"role": "system", "content": _build_supervisor_system_prompt(temp_ctx)},
+            {"role": "system", "content": _build_supervisor_system_prompt(temp_ctx, personal_prompt_block=personal_prompt_block)},
             *hist,
             {"role": "user", "content": user_message.strip()},
         ]
@@ -1538,6 +1592,7 @@ async def stream_supervisor_run(
             "view_epoch": req_ctx.view_epoch,
             "execution_mode": exec_mode,
             "authenticated_user": temp_ctx.authenticated_user,
+            "operator_user_id": temp_ctx.operator_user_id,
             "token_jti": temp_ctx.token_jti,
             "active_job_id": temp_ctx.active_job_id,
             "active_candidate_id": temp_ctx.active_candidate_id,
@@ -1666,9 +1721,16 @@ async def stream_supervisor_run(
         )
         return
 
-    # 强制执行输出护栏中间件（PII 二次清洗 + 幻觉引用剔除）
+    # 强制执行输出护栏中间件（PII 二次清洗 + 幻觉引用剔除 + 个人隐式习惯提议剥离）
     raw_ans = str(final_state_holder.get("final_answer") or "").strip()
+    habit_suggestion_txt = ""
+    if ws_id == "grj":
+        m_hab = _HABIT_SUGGESTION_RE.search(raw_ans)
+        if m_hab:
+            habit_suggestion_txt = m_hab.group(1).strip()[:280]
+            raw_ans = _HABIT_SUGGESTION_RE.sub("", raw_ans).strip()
     clean_ans = scrub_output_pii(raw_ans) or "任务已处理完成。"
+    clean_ans, _artifact_reports = sanitize_markdown_html_artifacts(clean_ans)
     ev_map = final_state_holder.get("evidence_map") or {}
     valid_citations = filter_valid_citations(clean_ans, ev_map)
 
@@ -1720,6 +1782,9 @@ async def stream_supervisor_run(
 
     if valid_citations:
         yield _sse("citations", {"items": valid_citations})
+
+    if ws_id == "grj" and habit_suggestion_txt:
+        yield _sse("habit_suggestion", {"suggestion": habit_suggestion_txt})
 
     should_generate_title = False
     async with pool.acquire() as conn:

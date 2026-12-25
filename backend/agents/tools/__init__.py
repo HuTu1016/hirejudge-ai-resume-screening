@@ -8,6 +8,7 @@ from agents.tools import (
     job_tools,
     matching_tools,
     outreach_tools,
+    personal_tools,
     research_tools,
     resume_tools,
     summary_tools,
@@ -22,6 +23,7 @@ __all__ = [
     "matching_tools",
     "summary_tools",
     "outreach_tools",
+    "personal_tools",
     "data_tools",
     "research_tools",
 ]

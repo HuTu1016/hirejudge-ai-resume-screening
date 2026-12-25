@@ -14,6 +14,7 @@ import type {
   AgentToolCallEvent,
   AgentToolResultEvent,
   AgentUploadedFile,
+  ArtifactMutationResponse,
   BatchEmailSendResponse,
   BatchQueueItem,
   CandidateDetail,
@@ -907,6 +908,8 @@ export interface AgentStreamHandlers {
   onApprovalRequired?: (req: AgentApprovalRequest) => void
   onActionExecuted?: (act: AgentActionExecuted) => void
   onWorkbenchHandoff?: (handoff: WorkbenchHandoffEvent) => void
+  onActiveRules?: (summary: Record<string, unknown>) => void
+  onHabitSuggestion?: (suggestion: string) => void
   onDelta?: (text: string) => void
   onCitations?: (items: CopilotCitationItem[]) => void
   onDone?: (meta: AgentDoneMeta) => void
@@ -972,6 +975,11 @@ async function consumeAgentSseResponse(res: Response, handlers: AgentStreamHandl
         handlers.onActionExecuted?.(parsed as unknown as AgentActionExecuted)
       } else if (eventName === 'workbench_handoff') {
         handlers.onWorkbenchHandoff?.(parsed as unknown as WorkbenchHandoffEvent)
+      } else if (eventName === 'active_rules') {
+        handlers.onActiveRules?.(parsed)
+      } else if (eventName === 'habit_suggestion') {
+        const s = String(parsed.suggestion ?? '').trim()
+        if (s) handlers.onHabitSuggestion?.(s)
       } else if (eventName === 'delta') {
         handlers.onDelta?.(String(parsed.text ?? ''))
       } else if (eventName === 'citations') {
@@ -1011,6 +1019,8 @@ export async function streamAgentChat(
     candidateId?: string | null
     selectedCandidateIds?: string[]
     fileIds?: string[]
+    manualRuleSlugs?: string[]
+    commandSlug?: string | null
   },
   ctx: AuthContext,
   handlers: AgentStreamHandlers
@@ -1173,6 +1183,53 @@ export function deleteAgentThread(threadId: string, ctx: AuthContext) {
     {
       method: 'DELETE',
       adminOnly: ctx.roleMode === 'hr_admin',
+      ...ctx,
+    }
+  )
+}
+
+export function mutateRunArtifact(
+  runId: string,
+  body: {
+    blockIndex: number
+    action: 'save' | 'switch'
+    html?: string
+    label?: string
+    source?: 'inline_edit' | 'ai_patch' | 'self_heal' | 'switch'
+    targetVersion?: number
+  },
+  ctx: AuthContext
+) {
+  return apiRequest<ArtifactMutationResponse>(
+    `/api/v1/agent/runs/${encodeURIComponent(runId)}/artifact`,
+    {
+      method: 'PATCH',
+      adminOnly: ctx.roleMode === 'hr_admin',
+      body: JSON.stringify(body),
+      ...ctx,
+    }
+  )
+}
+
+export function patchRunArtifact(
+  runId: string,
+  body: {
+    blockIndex: number
+    mode: 'edit' | 'heal'
+    instruction: string
+    currentHtml?: string
+    selectedSelector?: string
+    selectedSnippet?: string
+    errorMessage?: string
+  },
+  ctx: AuthContext
+) {
+  return apiRequest<ArtifactMutationResponse>(
+    `/api/v1/agent/runs/${encodeURIComponent(runId)}/artifact-patch`,
+    {
+      method: 'POST',
+      adminOnly: ctx.roleMode === 'hr_admin',
+      body: JSON.stringify(body),
       ...ctx,
     }
   )

@@ -52,6 +52,10 @@ ACTION_CATALOG: dict[str, ActionDefinition] = {
     "export_unmasked": ActionDefinition("export_unmasked", "导出含实名联系方式 Excel（特权）", Risk.PRIVILEGED, ["reason"]),
     "ingest_kb_doc": ActionDefinition("ingest_kb_doc", "新增企业制度知识库文档", Risk.WRITE_INTERNAL, ["title", "category"]),
     "memory_write": ActionDefinition("memory_write", "保存长期工作偏好记忆", Risk.WRITE_INTERNAL, ["value"]),
+    "personal_todo_create": ActionDefinition("personal_todo_create", "新增个人待办/想法/计划", Risk.WRITE_INTERNAL, ["title"]),
+    "personal_todo_complete": ActionDefinition("personal_todo_complete", "标记个人待办完成", Risk.WRITE_INTERNAL, []),
+    "personal_habit_save": ActionDefinition("personal_habit_save", "记住个人工作与学习习惯", Risk.WRITE_INTERNAL, ["contentMd"]),
+    "personal_rule_toggle": ActionDefinition("personal_rule_toggle", "开关个人规则包", Risk.WRITE_INTERNAL, []),
     "lark_cli_exec": ActionDefinition("lark_cli_exec", "执行飞书 CLI 写入操作", Risk.WRITE_EXTERNAL, ["args", "summary"]),
 }
 
@@ -402,6 +406,143 @@ async def execute_approved_action(
             "previousValue": prev_val,
         }
         result = {"scope": scope, "key": mkey, "saved": True}
+
+    elif action_name == "personal_todo_create":
+        if not ctx.operator_user_id:
+            return {"ok": False, "error": "无法确认当前个人账号身份"}
+        uid = UUID(ctx.operator_user_id)
+        from datetime import date as _date, datetime as _dt, timedelta as _td, timezone as _tz
+        sdate = None
+        if args.get("scheduledDate"):
+            try:
+                sdate = _date.fromisoformat(str(args["scheduledDate"])[:10])
+            except ValueError:
+                sdate = None
+        rat = None
+        if args.get("remindAt"):
+            try:
+                rat = _dt.fromisoformat(str(args["remindAt"]).replace("Z", "+00:00"))
+                if rat.tzinfo is None:
+                    rat = rat.replace(tzinfo=_tz(_td(hours=8)))
+            except ValueError:
+                rat = None
+        gid = None
+        if args.get("goalId"):
+            try:
+                gid = UUID(str(args["goalId"]))
+            except ValueError:
+                gid = None
+        item_type = str(args.get("itemType") or "task")
+        if item_type not in ("idea", "task", "plan"):
+            item_type = "task"
+        bucket = str(args.get("bucket") or "now")
+        if bucket not in ("inbox", "now", "scheduled", "anytime"):
+            bucket = "now"
+        prio = max(1, min(3, int(args.get("priority") or 2)))
+        energy = int(args["energyMinutes"]) if isinstance(args.get("energyMinutes"), (int, float)) else None
+        async with pool.acquire() as conn:
+            tid = await conn.fetchval(
+                """
+                INSERT INTO personal_todos (
+                    user_id, goal_id, title, notes, item_type, bucket, priority,
+                    energy_minutes, scheduled_date, remind_at
+                )
+                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+                RETURNING id
+                """,
+                uid,
+                gid,
+                str(args["title"]).strip()[:220],
+                str(args.get("notes") or "").strip()[:1000],
+                item_type,
+                bucket,
+                prio,
+                energy,
+                sdate,
+                rat,
+            )
+        compensation = {"type": "delete_personal_todo", "todoId": str(tid), "userId": str(uid)}
+        result = {"todoId": str(tid), "title": str(args["title"]).strip(), "bucket": bucket}
+
+    elif action_name == "personal_todo_complete":
+        if not ctx.operator_user_id:
+            return {"ok": False, "error": "无法确认当前个人账号身份"}
+        uid = UUID(ctx.operator_user_id)
+        tid = UUID(str(args["todoId"]))
+        async with pool.acquire() as conn:
+            prev_status = await conn.fetchval(
+                "SELECT status FROM personal_todos WHERE id = $1 AND user_id = $2", tid, uid
+            )
+            if not prev_status:
+                return {"ok": False, "error": "待办事项不存在"}
+            await conn.execute(
+                "UPDATE personal_todos SET status = 'done', completed_at = NOW() WHERE id = $1 AND user_id = $2",
+                tid,
+                uid,
+            )
+        compensation = {
+            "type": "restore_personal_todo_status",
+            "todoId": str(tid),
+            "userId": str(uid),
+            "previousStatus": str(prev_status),
+        }
+        result = {"todoId": str(tid), "status": "done"}
+
+    elif action_name == "personal_habit_save":
+        if not ctx.operator_user_id:
+            return {"ok": False, "error": "无法确认当前个人账号身份"}
+        uid = UUID(ctx.operator_user_id)
+        content_md = str(args.get("contentMd") or args.get("content") or "").strip()
+        if len(content_md) < 4:
+            return {"ok": False, "error": "习惯内容过短"}
+        h_name = str(args.get("name") or content_md[:28]).strip()
+        src = str(args.get("source") or "explicit_chat")
+        if src not in ("manual", "template", "imported", "explicit_chat", "suggested_accepted"):
+            src = "explicit_chat"
+        async with pool.acquire() as conn:
+            rid = await conn.fetchval(
+                """
+                INSERT INTO personal_rules (
+                    user_id, kind, name, slug, description, content_md,
+                    apply_mode, source, priority, enabled
+                )
+                VALUES ($1, 'habit', $2, '', $3, $4, 'always', $5, 60, TRUE)
+                RETURNING id
+                """,
+                uid,
+                h_name[:120],
+                "对话中直接记住的个人习惯",
+                content_md[:1000],
+                src,
+            )
+        compensation = {"type": "delete_personal_rule", "ruleId": str(rid), "userId": str(uid)}
+        result = {"ruleId": str(rid), "name": h_name, "contentMd": content_md}
+
+    elif action_name == "personal_rule_toggle":
+        if not ctx.operator_user_id:
+            return {"ok": False, "error": "无法确认当前个人账号身份"}
+        uid = UUID(ctx.operator_user_id)
+        rid = UUID(str(args["ruleId"]))
+        enabled = bool(args.get("enabled", True))
+        async with pool.acquire() as conn:
+            prev_en = await conn.fetchval(
+                "SELECT enabled FROM personal_rules WHERE id = $1 AND user_id = $2", rid, uid
+            )
+            if prev_en is None:
+                return {"ok": False, "error": "规则项不存在"}
+            await conn.execute(
+                "UPDATE personal_rules SET enabled = $3 WHERE id = $1 AND user_id = $2",
+                rid,
+                uid,
+                enabled,
+            )
+        compensation = {
+            "type": "restore_personal_rule_enabled",
+            "ruleId": str(rid),
+            "userId": str(uid),
+            "previousEnabled": bool(prev_en),
+        }
+        result = {"ruleId": str(rid), "enabled": enabled}
 
     elif action_name == "lark_cli_exec":
         raw_args = args.get("args")

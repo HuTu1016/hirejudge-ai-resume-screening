@@ -11,7 +11,7 @@ from agents.runtime.guards import TaintState
 
 RoleMode = Literal["interviewer_blind", "hr_admin"]
 ExecutionMode = Literal["review", "turbo"]
-WorkspaceId = Literal["general", "hiring"]
+WorkspaceId = Literal["general", "hiring", "grj"]
 TraceStage = Literal[
     "thinking",
     "planning",
@@ -123,6 +123,7 @@ class RunContext:
     system_role: str | None = None
     execution_mode: ExecutionMode = "review"
     authenticated_user: str | None = None
+    operator_user_id: str | None = None
     token_jti: str | None = None
     bearer_token: str | None = None
     run_id: UUID | None = None

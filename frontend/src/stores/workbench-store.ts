@@ -31,6 +31,10 @@ export type WorkspaceView =
   | 'knowledge'
   | 'governance'
   | 'users'
+  | 'personal_today'
+  | 'personal_study'
+  | 'personal_todo'
+  | 'personal_rules'
 export type OfferCenterTab = 'offers' | 'outbox'
 export type GovernanceTab = 'audit' | 'lexicon' | 'sandbox'
 
@@ -182,6 +186,7 @@ export interface WorkbenchState {
   toastMessage: string | null
   toastAction: ToastAction | null
   returnToCandidate: { jobId: string; candidateId: string; name: string } | null
+  personalStudyTarget: { docId: string; nodeId?: string } | null
   adminAbortController: AbortController
   activeObjectUrls: string[]
 
@@ -241,6 +246,8 @@ export interface WorkbenchState {
   resumeToast: () => void
   dismissToast: (options?: { commitPending?: boolean }) => void
   setReturnToCandidate: (target: { jobId: string; candidateId: string; name: string } | null) => void
+  openPersonalStudyTarget: (docId: string, nodeId?: string) => void
+  clearPersonalStudyTarget: () => void
   registerObjectUrl: (url: string) => void
   setExecutionModeState: (mode: ExecutionMode, expiresAt: number | null) => void
   setAuthenticatedSession: (token: string, user: AuthUser, options?: { preserveEpoch?: boolean }) => void
@@ -313,6 +320,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   toastMessage: null,
   toastAction: null,
   returnToCandidate: null,
+  personalStudyTarget: null,
   adminAbortController: new AbortController(),
   activeObjectUrls: [],
 
@@ -636,6 +644,12 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   },
 
   setReturnToCandidate: (returnToCandidate) => set({ returnToCandidate }),
+  openPersonalStudyTarget: (docId, nodeId) =>
+    set({
+      personalStudyTarget: { docId, nodeId },
+      activeWorkspaceView: 'personal_study',
+    }),
+  clearPersonalStudyTarget: () => set({ personalStudyTarget: null }),
 
   registerObjectUrl: (url) =>
     set((s) => ({ activeObjectUrls: [...s.activeObjectUrls, url] })),

@@ -10,6 +10,7 @@ from api import (
     health,
     jobs,
     offers,
+    personal,
     safety,
     talent_pool,
     users,
@@ -32,3 +33,4 @@ api_router.include_router(offers.router)
 api_router.include_router(copilot.router)
 api_router.include_router(agent_api.router)
 api_router.include_router(agent_api.kb_router)
+api_router.include_router(personal.router)

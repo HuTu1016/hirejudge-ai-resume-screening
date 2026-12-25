@@ -230,6 +230,42 @@ async def execute_undo_action(
                 )
             undo_detail["memoryKey"] = mkey
 
+        elif comp_type == "delete_personal_todo":
+            todo_id = UUID(str(comp["todoId"]))
+            owner_id = UUID(str(comp["userId"]))
+            await conn.execute("DELETE FROM personal_todos WHERE id = $1 AND user_id = $2", todo_id, owner_id)
+            undo_detail["todoId"] = str(todo_id)
+
+        elif comp_type == "restore_personal_todo_status":
+            todo_id = UUID(str(comp["todoId"]))
+            owner_id = UUID(str(comp["userId"]))
+            prev_status = str(comp.get("previousStatus") or "todo")
+            await conn.execute(
+                "UPDATE personal_todos SET status = $3, completed_at = CASE WHEN $3 = 'done' THEN completed_at ELSE NULL END WHERE id = $1 AND user_id = $2",
+                todo_id,
+                owner_id,
+                prev_status,
+            )
+            undo_detail["todoId"] = str(todo_id)
+
+        elif comp_type == "delete_personal_rule":
+            rule_id = UUID(str(comp["ruleId"]))
+            owner_id = UUID(str(comp["userId"]))
+            await conn.execute("DELETE FROM personal_rules WHERE id = $1 AND user_id = $2", rule_id, owner_id)
+            undo_detail["ruleId"] = str(rule_id)
+
+        elif comp_type == "restore_personal_rule_enabled":
+            rule_id = UUID(str(comp["ruleId"]))
+            owner_id = UUID(str(comp["userId"]))
+            prev_en = bool(comp.get("previousEnabled", True))
+            await conn.execute(
+                "UPDATE personal_rules SET enabled = $3 WHERE id = $1 AND user_id = $2",
+                rule_id,
+                owner_id,
+                prev_en,
+            )
+            undo_detail["ruleId"] = str(rule_id)
+
         else:
             raise HireJudgeError(400, f"未知的补偿动作类型: {comp_type}", "UNKNOWN_COMPENSATION")
 

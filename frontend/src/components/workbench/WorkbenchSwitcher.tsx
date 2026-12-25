@@ -1,15 +1,17 @@
 import * as React from 'react'
-import { Briefcase, Check, ChevronRight, PlusSquare, Sparkles, X } from 'lucide-react'
+import { Briefcase, Check, ChevronRight, Compass, Lock, PlusSquare, Sparkles, X } from 'lucide-react'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
-import type { WorkbenchId } from '@/types/hirejudge'
+import type { WorkbenchCatalogItem, WorkbenchId } from '@/types/hirejudge'
 import { WORKBENCH_REGISTRY } from '@/workbenches/registry'
 
 interface WorkbenchSwitcherProps {
   activeWorkbench: WorkbenchId
   pinnedWorkbenches: WorkbenchId[]
+  catalog?: WorkbenchCatalogItem[]
   collapsed: boolean
   onSelectWorkbench: (id: WorkbenchId) => void
+  onRequestExclusiveAccess?: (id: WorkbenchId) => void
   onUnpinWorkbench: (id: WorkbenchId) => void
   onOpenCatalog: () => void
 }
@@ -35,6 +37,16 @@ export function WorkbenchIconBadge({
       </span>
     )
   }
+  if (workbenchId === 'grj') {
+    return (
+      <span
+        className={`${boxCls} bg-[#ecfdf5] text-[#047857] ring-1 ring-inset ring-[#a7f3d0]`}
+        aria-hidden
+      >
+        <Compass size={size === 'md' ? 16 : 13} strokeWidth={2} />
+      </span>
+    )
+  }
   return (
     <span
       className={`${boxCls} bg-[#eff6ff] text-[#1d4ed8] ring-1 ring-inset ring-[#bfdbfe]`}
@@ -53,13 +65,18 @@ export function WorkbenchIconBadge({
 export function WorkbenchSwitcher({
   activeWorkbench,
   pinnedWorkbenches,
+  catalog = [],
   collapsed,
   onSelectWorkbench,
+  onRequestExclusiveAccess,
   onUnpinWorkbench,
   onOpenCatalog,
 }: WorkbenchSwitcherProps) {
   const [open, setOpen] = React.useState(false)
   const current = WORKBENCH_REGISTRY[activeWorkbench]
+  const lockedPublicEntries = catalog.filter(
+    (item) => item.publicEntry && !item.accessible && !pinnedWorkbenches.includes(item.id)
+  )
 
   const triggerButton = (
     <button
@@ -176,6 +193,33 @@ export function WorkbenchSwitcher({
               </div>
             )
           })}
+
+          {/* 全员可见的专属入口（非授权账号点击弹出专属身份验证切号弹窗） */}
+          {lockedPublicEntries.map((item) => (
+            <div
+              key={item.id}
+              className="group flex items-center gap-1 rounded-xl px-2 py-1.5 transition-colors hover:bg-[#f4f4f5]"
+            >
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setOpen(false)
+                  onRequestExclusiveAccess?.(item.id)
+                }}
+                className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
+              >
+                <WorkbenchIconBadge workbenchId={item.id} />
+                <span className="min-w-0 flex-1 truncate text-[13.5px] font-medium text-[#18181b]">
+                  {item.shortName}
+                </span>
+                <span className="inline-flex shrink-0 items-center gap-1 rounded-md border border-[#d1fae5] bg-[#ecfdf5] px-1.5 py-0.5 text-[10.5px] font-medium leading-none text-[#047857]">
+                  <Lock size={10} aria-hidden />
+                  <span>{item.badge || '专属'}</span>
+                </span>
+              </button>
+            </div>
+          ))}
         </div>
 
         <div className="my-1.5 border-t border-[#f0f1f3]" />

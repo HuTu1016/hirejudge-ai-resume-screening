@@ -10,6 +10,7 @@ export interface WorkbenchMeta {
   badge: string
   isDefault: boolean
   removable: boolean
+  publicEntry?: boolean
   allowedRoles: readonly SystemRole[]
   views: readonly WorkspaceView[]
 }
@@ -36,12 +37,26 @@ export const WORKBENCH_REGISTRY: Record<WorkbenchId, WorkbenchMeta> = {
     badge: '招聘',
     isDefault: false,
     removable: true,
+    publicEntry: false,
     allowedRoles: ['admin', 'hr', 'interviewer', 'approver'],
     views: ['agent', 'screening', 'pipeline', 'talent_pool', 'offers', 'queue'],
   },
+  grj: {
+    id: 'grj',
+    name: '高瑞杰的工作台',
+    shortName: '高瑞杰的工作台',
+    subtitle: '个人成长与行动空间',
+    description: 'AI 举一反三学习工坊（Markdown/PDF）、极简心流待办与短长期目标规划、个性化 .md 与 Dot 习惯规则定制中心。',
+    badge: '专属',
+    isDefault: false,
+    removable: true,
+    publicEntry: true,
+    allowedRoles: ['admin'],
+    views: ['personal_today', 'agent', 'personal_study', 'personal_todo', 'personal_rules'],
+  },
 }
 
-export const WORKBENCH_ORDER: readonly WorkbenchId[] = ['general', 'hiring']
+export const WORKBENCH_ORDER: readonly WorkbenchId[] = ['general', 'hiring', 'grj']
 
 export function canRoleAccessWorkbench(role: SystemRole | null, workbenchId: WorkbenchId): boolean {
   if (!role) return workbenchId === 'general'
@@ -56,7 +71,10 @@ export function getDefaultWorkbenchForRole(role: SystemRole | null): WorkbenchId
 }
 
 export function getDefaultPinnedForRole(role: SystemRole | null): WorkbenchId[] {
-  if (role === 'admin' || role === 'hr' || role === 'interviewer' || role === 'approver') {
+  if (role === 'admin') {
+    return ['general', 'hiring', 'grj']
+  }
+  if (role === 'hr' || role === 'interviewer' || role === 'approver') {
     return ['general', 'hiring']
   }
   return ['general']
@@ -66,6 +84,9 @@ export function getDefaultViewForWorkbench(
   workbenchId: WorkbenchId,
   role: SystemRole | null
 ): WorkspaceView {
+  if (workbenchId === 'grj') {
+    return 'personal_today'
+  }
   if (workbenchId === 'general') {
     return 'agent'
   }
@@ -78,6 +99,7 @@ export function parseWorkbenchFromPath(pathname: string): WorkbenchId | null {
   const clean = pathname.replace(/\/+$/, '') || '/'
   if (clean === '/w/general') return 'general'
   if (clean === '/w/hiring') return 'hiring'
+  if (clean === '/w/grj') return 'grj'
   return null
 }
 

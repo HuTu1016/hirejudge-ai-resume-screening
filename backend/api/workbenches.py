@@ -40,6 +40,7 @@ class WorkbenchCatalogItem(CamelModel):
     badge: str = ""
     is_default: bool
     removable: bool
+    public_entry: bool = False
     accessible: bool
     pinned: bool
 
@@ -138,6 +139,7 @@ def _build_response(
             badge=spec.badge,
             is_default=spec.is_default,
             removable=spec.removable,
+            public_entry=spec.public_entry,
             accessible=is_ok,
             pinned=wid in pinned,
         )
@@ -167,6 +169,7 @@ def _build_response(
 @router.get(
     "",
     summary="查询当前账号的工作台目录、个人钉选与落点偏好",
+    description="按当前登录账号的真实 RBAC 角色返回可用工作台、全员可见专属入口（publicEntry）、个人钉选列表、上次落点及规划中预览。",
     response_model=WorkbenchesResponse,
     responses=build_error_responses(401),
 )
@@ -180,6 +183,7 @@ async def list_workbenches_endpoint(
 @router.put(
     "/preferences",
     summary="保存当前账号的工作台钉选列表与上次停留工作台",
+    description="持久化当前账号的个人工作台钉选顺序与最近活跃工作台；后端严格校验角色准入权限，越权钉选返回 403。",
     response_model=WorkbenchesResponse,
     responses=build_error_responses(401, 403, 422),
 )

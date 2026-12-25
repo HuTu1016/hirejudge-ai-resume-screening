@@ -70,7 +70,7 @@ async def test_workbench_catalog_preferences_and_member_isolation():
 
         transport = ASGITransport(app=app)
         async with AsyncClient(transport=transport, base_url="http://test") as client:
-            # 1. admin 首次落点 general，默认钉选 [general, hiring]
+            # 1. admin 首次落点 general，默认钉选 [general, hiring, grj]
             res_admin = await client.get(
                 "/api/v1/workbenches",
                 headers={"Authorization": f"Bearer {admin_tok}"},
@@ -78,7 +78,7 @@ async def test_workbench_catalog_preferences_and_member_isolation():
             assert res_admin.status_code == 200
             data_admin = res_admin.json()
             assert data_admin["recommendedWorkbench"] == "general"
-            assert data_admin["pinned"] == ["general", "hiring"]
+            assert data_admin["pinned"] == ["general", "hiring", "grj"]
             assert len(data_admin["upcoming"]) >= 3
 
             # 2. hr 首次落点 hiring，默认钉选 [general, hiring]
