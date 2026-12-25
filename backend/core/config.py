@@ -80,9 +80,9 @@ class Settings(BaseSettings):
     upload_dir: str = "uploads"
 
     # 多智能体运行时、执行权限闸门与规则深审配置
-    agent_max_steps: int = 8
-    agent_max_delegations: int = 6
-    agent_token_budget: int = 24000
+    agent_max_steps: int = 12
+    agent_max_delegations: int = 8
+    agent_token_budget: int = 80000
     agent_parallel_limit: int = 3
     turbo_ttl_minutes: int = 30
     turbo_allow_external: bool = False

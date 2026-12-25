@@ -28,7 +28,7 @@ EventEmitter = Callable[[str, dict[str, Any]], Awaitable[None]]
 class TokenBudget:
     """单次多智能体运行的输入+输出 Token 预算与调用轮数统计。"""
 
-    max_tokens: int = 24000
+    max_tokens: int = 80000
     used_tokens: int = 0
     llm_calls: int = 0
 

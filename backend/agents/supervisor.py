@@ -783,6 +783,21 @@ def _synthesize_direct_brief(user_message: str, final_text: str) -> str:
     return f"我将围绕「{topic}」进行直接分析与整理，为您输出清晰精炼的结论与建议。"
 
 
+_LARK_CLI_GUIDE = (
+    "   - 连接操作飞书（查日程/任务/群聊/云盘/文档/知识库/多维表格/审批/邮件，仅限已授权管理账号）-> 直接调用 `lark_cli`：\n"
+    "     【高频准确语法速查（避免盲猜报错消耗轮次）】\n"
+    "     * 访问个人多维表格/知识库/云盘/文档时统一加 `--as user`；\n"
+    "     * 遇到 `/wiki/<token>` 或 `/base/<token>` 链接，先调 `['base', '+url-resolve', '--url', '<链接>', '--as', 'user']` 或 `['wiki', '+node-get', '--token', '<token>', '--as', 'user']` 解析出真实 `base_token`/`obj_token`（严禁把 wiki 节点 token 直接当多维表格 token）；\n"
+    "     * 多维表格查表与记录：`['base', '+table-list', '--base-token', '<base_token>', '--as', 'user']`、`['base', '+record-list', '--base-token', '<base_token>', '--table-id', '<table_id>', '--as', 'user']`（或 `+record-search` 按关键字筛选；注意子命令是单数 `+record-list`，参数名是 `--base-token`，切勿误写成 `+records-list` 或 `--app-token`）；\n"
+    "     * 常用快捷查询：`['auth', 'status']`、`['calendar', '+agenda']`、`['task', '+get-my-tasks']`、`['im', '+chat-search', '--query', '关键词']`、`['drive', '+search', '--query', '关键词', '--as', 'user']`、`['docs', '+fetch', '--doc', '<token>', '--as', 'user']`；不确定子命令参数时先查 `['<模块>', '--help']`；写操作自动进入审批闸门。\n"
+    "     【飞书会话扫码授权流程】当用户要求扫码授权飞书、或调用飞书报错未初始化/`20002 (invalid_client)`/未登录个人账号时：\n"
+    "     1) 若应用尚未配置或报 `20002 (invalid_client)`，调用 `lark_cli(auth_action='init_new')` 生成扫码建应用二维码；\n"
+    "     2) 若应用有效但个人账号未登录，调用 `lark_cli(auth_action='login_start')` 生成个人扫码登录二维码；\n"
+    "     3) 工具返回 `markdownQr`（如 `![飞书扫码授权二维码](/api/v1/agent/lark-qr/xxx.png)`）和 `verificationUrl` 时，务必将 `markdownQr` 单独占一行原样输出给用户（前端会自动渲染二维码图片），并附上可点击的授权链接；\n"
+    "     4) 用户回复“已扫码/已授权”后，调用 `lark_cli(auth_action='login_complete')`（若是建应用则调 `auth_action='init_status'` 后再引导 `login_start`）完成绑定并继续执行原任务。\n"
+)
+
+
 def _build_supervisor_system_prompt(ctx: RunContext) -> str:
     if ctx.workspace_id == "general":
         return (
@@ -792,12 +807,12 @@ def _build_supervisor_system_prompt(ctx: RunContext) -> str:
             "1. 你专注服务日常通用办公场景（思考与规划过程也请尽量使用简洁中文）：\n"
             "   - 日常问候、方案策划、周报撰写、文案润色、代码与技术解答 -> 直接高质量回答，无需调用工具；\n"
             "   - 查询企业规章制度（试用期、社保公积金、年假考勤、内推福利、职级与办公规范）或联网检索最新行业信息 -> delegate 给 `research`；\n"
-            "   - 读取和分析用户上传的办公文档、PDF、Word、Excel/CSV 数据表或图片截图 -> delegate 给 `data`；\n"
-            "   - 连接操作飞书（查日程/任务/云盘/群消息/文档，仅限已授权管理账号）-> 调用 `lark_cli`；\n"
-            "   - 当前工作台不处理简历筛选、候选人打分、招聘漏斗、面试邀约或 Offer 审批；如用户提出招聘相关需求，请礼貌引导其通过左上角切换到「智筛 · 简历筛选工作台」继续处理，严禁调用招聘域子智能体。\n"
+            "   - 仅当当前上下文 `fileIds` 非空（用户确实上传了本地办公文档/表格/图片）时，才 delegate 给 `data` 读取分析；若 `fileIds` 为空且数据位于飞书云端，直接调用 `lark_cli` 拉取，切勿传空 `file_id` 盲调本地附件工具；\n"
+            + _LARK_CLI_GUIDE
+            + "   - 当前工作台不处理简历筛选、候选人打分、招聘漏斗、面试邀约或 Offer 审批；如用户提出招聘相关需求，请礼貌引导其通过左上角切换到「智筛 · 简历筛选工作台」继续处理，严禁调用招聘域子智能体。\n"
             "2. 多步骤分析、表格深度整理或文档/网页生成任务可调用 `plan_tasks` 展示 3~5 条简短中文步骤；简单问答无需规划。\n"
             "3. 若用户要求生成网页或独立 Markdown 文档，请用标准代码块包裹完整源码（```html 或 ```markdown），以便前端自动提供实时预览与下载。\n"
-            "4. 面向用户的表达通俗正式、结构清晰，不要暴露内部代码名或技术黑话，严禁在输出中使用表情符号（Emoji）或颜文字。"
+            "4. 面向用户的表达通俗正式、结构清晰，不要暴露内部代码名、步数/Token 预算等工程黑话，严禁在输出中使用表情符号（Emoji）或颜文字。"
         )
 
     mode_cn = "自动执行" if ctx.execution_mode == "turbo" else "帮我批准"
@@ -820,13 +835,8 @@ def _build_supervisor_system_prompt(ctx: RunContext) -> str:
         "   - 按条件混合找人、单条能力核查、人才库跨岗复捞、一历多岗推荐或复核建议 -> delegate 给 `matching`；\n"
         "   - 多候选人横向对比表、给指定候选人定制一面/二面专业深度面试题、整理面评或全公司招聘进度周报 -> 直接 delegate 给 `summary`（`summary` 自带查询候选人详情能力）；\n"
         "   - 准备或发送约面/婉拒/通过邮件、腾讯会议解析、Offer 定薪审批巡检/催办/发信（仅限 HR）-> delegate 给 `outreach`；\n"
-        "   - 连接操作飞书（如查询飞书登录状态、会话内扫码授权、查日程/约日程、搜群发消息、读/写飞书文档、搜云盘、操作多维表格/任务/通讯录/邮件/审批/会议纪要，仅限 HR 管理员）-> 直接调用 `lark_cli` 工具（例如 `args=['auth', 'status']`、`args=['calendar', '+agenda']`、`args=['task', '+get-my-tasks']`、`args=['im', '+chat-search', '--query', '关键词']`、`args=['drive', '+search', '--query', '关键词']`；不确定某个子命令参数时，先调 `args=['<模块>', '--help']` 确认后再调用；写操作会自动进入权限审批闸门）。\n"
-        "     【飞书会话扫码授权流程】当用户要求扫码授权飞书、或调用飞书报错未初始化/`20002 (invalid_client)`/未登录个人账号时：\n"
-        "     1) 若应用尚未配置或报 `20002 (invalid_client)`，调用 `lark_cli(auth_action='init_new')` 生成扫码建应用二维码；\n"
-        "     2) 若应用有效但个人账号未登录，调用 `lark_cli(auth_action='login_start')` 生成个人扫码登录二维码；\n"
-        "     3) 工具返回 `markdownQr`（如 `![飞书扫码授权二维码](/api/v1/agent/lark-qr/xxx.png)`）和 `verificationUrl` 时，务必将 `markdownQr` 单独占一行原样输出给用户（前端会自动渲染二维码图片），并附上可点击的授权链接；\n"
-        "     4) 用户回复“已扫码/已授权”后，调用 `lark_cli(auth_action='login_complete')`（若是建应用则调 `auth_action='init_status'` 后再引导 `login_start`）完成绑定并继续执行原任务。\n"
-        "2. 凡涉及多步骤分析、候选人对比、简历深挖、文档/网页生成或跨领域协同的任务，请先调用 `plan_tasks` 列出 3~6 条简短清晰的中文步骤（不要带序号前缀，当前执行项标为 `in_progress`，其余标为 `pending`），在推进关键阶段时更新已完成项为 `done`；简单日常问候或单句概念解释无需调用 `plan_tasks`。必要时用 `delegate_parallel` 并发调度。\n"
+        + _LARK_CLI_GUIDE
+        + "2. 凡涉及多步骤分析、候选人对比、简历深挖、文档/网页生成或跨领域协同的任务，请先调用 `plan_tasks` 列出 3~6 条简短清晰的中文步骤（不要带序号前缀，当前执行项标为 `in_progress`，其余标为 `pending`），在推进关键阶段时更新已完成项为 `done`；简单日常问候或单句概念解释无需调用 `plan_tasks`。必要时用 `delegate_parallel` 并发调度。\n"
         "3. 子智能体返回的 `pendingProposals` 只是建议草案，尚未落库！若用户确实要求执行该写操作（如建岗、调权重、发邮件、发 Offer、录面评、入知识库），你必须紧接着调用 `submit_action` 提交权限闸门！\n"
         "4. 面向用户的表达必须清晰直观、通俗正式：\n"
         "   - 引用候选人原文事实时，请在句末使用直观的中文来源标注（如 `[依据1]`、`[依据2]`），不要直接写 `[E1]`、`[E2]` 等英文缩写；\n"
@@ -1158,19 +1168,22 @@ async def _supervisor_turn_node(state: SupervisorGraphState) -> dict[str, Any]:
                 }
             )
 
-    # 超出步数或预算时做一次无工具收尾总结
+    # 超出单轮上限时做一次无工具阶段性汇总（对外自然表达，不暴露内部步数/Token 预算黑话）
     await record_stage_step(
         ctx,
         emit,
         stage="reflection",
         agent="OmniSupervisor",
         name="budget_converge",
-        summary="已达执行步数或预算上限，切换无工具汇总模式收敛结论",
+        summary="单轮连续查询步骤较多，正在汇总当前阶段成果",
     )
     messages.append(
         {
             "role": "user",
-            "content": "已达到步数或 Token 预算上限，请不再调用任何工具，直接将已获取的结果整理为最终回复。",
+            "content": (
+                "本轮连续查询已达到单轮安全上限，请不再调用任何工具，直接用自然清晰的中文整理当前已经获取的进展、关键数据和可直接使用的结论；"
+                "若还有剩余步骤未拉取完，请在结尾温和提示用户“直接回复「继续」即可基于当前进度接着完成”，严禁向用户输出“步数预算已用尽”“Token预算超限”等内部工程术语。"
+            ),
         }
     )
     final_txt = ""

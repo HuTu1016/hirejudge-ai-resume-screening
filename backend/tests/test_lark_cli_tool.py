@@ -74,6 +74,9 @@ def test_lark_cli_arg_validation(argv, expected_ok):
         (["im", "+chat-search", "--query", "招聘"], True),
         (["docs", "+fetch", "--doc", "doxcn123"], True),
         (["task", "+get-my-tasks"], True),
+        (["base", "+url-resolve", "--url", "https://example.feishu.cn/wiki/abc", "--as", "user"], True),
+        (["base", "+record-search", "--base-token", "CUI123", "--table-id", "tbl1", "--keyword", "高瑞杰"], True),
+        (["base", "+base-get", "--base-token", "CUI123", "--as", "user"], True),
         (["im", "+messages-send", "--chat-id", "oc_1", "--text", "hi"], False),
         (["calendar", "+event-create", "--summary", "面试"], False),
         (["docs", "+create", "--title", "纪要"], False),
@@ -169,3 +172,27 @@ def test_lark_qr_png_generation_and_safe_lookup():
     assert meta.get("markdownQr", "").startswith("![")
     png = get_lark_qr_png_bytes(meta["qrId"])
     assert png is not None and png.startswith(b"\x89PNG")
+
+
+def test_agent_budget_and_general_lark_prompt_cheatsheet():
+    """验证放宽后的多轮预算参数及通用工作台内置飞书精准命令速查引导。"""
+    from agents.supervisor import _build_supervisor_system_prompt
+    from core.config import get_settings
+
+    settings = get_settings()
+    assert settings.agent_max_steps >= 12
+    assert settings.agent_token_budget >= 64000
+
+    gen_ctx = RunContext(
+        thread_id="t_gen_lark",
+        role_mode="hr_admin",
+        view_epoch=1,
+        workspace_id="general",
+        authenticated_user="hr_admin",
+        token_jti="jti_gen",
+    )
+    prompt = _build_supervisor_system_prompt(gen_ctx)
+    assert "+url-resolve" in prompt
+    assert "+record-list" in prompt
+    assert "--base-token" in prompt
+    assert "wiki" in prompt
