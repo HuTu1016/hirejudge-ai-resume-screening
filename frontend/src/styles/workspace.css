@@ -4543,3 +4543,668 @@
     outline: 2px solid Highlight;
   }
 }
+
+/* ======================================================================
+   OmniWork 聊天内嵌交互式办公作品卡 + 原生 <dialog> 全屏沉浸舞台样式
+   ====================================================================== */
+.hj .omni-artifact-card {
+  border: 1px solid #e2e4e8;
+  border-radius: 14px;
+  background: #ffffff;
+  overflow: hidden;
+  box-shadow: 0 2px 10px -4px rgba(15, 23, 42, 0.06), 0 1px 2px rgba(15, 23, 42, 0.03);
+}
+
+.hj .omni-artifact-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 10px 13px;
+  background: #fafafa;
+  border-block-end: 1px solid #eceef1;
+}
+
+.hj .omni-artifact-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-inline-size: min(100%, 280px);
+  flex: 1 1 280px;
+}
+
+.hj .omni-artifact-kind-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  inline-size: 26px;
+  block-size: 26px;
+  border-radius: 7px;
+  border: 1px solid #e4e5e9;
+  background: #ffffff;
+  color: #18181b;
+  flex: none;
+}
+
+.hj .omni-artifact-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: #18181b;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hj .omni-artifact-badge {
+  flex: none;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid #e4e5e9;
+  background: #ffffff;
+  font-size: 11px;
+  font-weight: 500;
+  color: #52525b;
+}
+
+.hj .omni-artifact-streaming-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #eff6ff;
+  border: 1px solid #dbeafe;
+  font-size: 11px;
+  font-weight: 500;
+  color: #1d4ed8;
+  flex: none;
+}
+
+.hj .omni-version-pill,
+.omni-version-static-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid #d4d4d8;
+  background: #ffffff;
+  font-size: 11px;
+  font-weight: 500;
+  color: #3f3f46;
+  cursor: pointer;
+  flex: none;
+}
+
+.omni-version-static-pill {
+  cursor: default;
+}
+
+.hj .omni-version-pill:hover {
+  background: #f4f4f5;
+  color: #18181b;
+}
+
+.omni-artifact-toolbar {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.omni-tool-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.omni-tool-sep {
+  inline-size: 1px;
+  block-size: 16px;
+  background: #e2e4e8;
+  margin-inline: 2px;
+}
+
+.omni-tool-btn,
+.omni-tool-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-inline-size: 28px;
+  min-block-size: 28px;
+  padding: 4px 9px;
+  border-radius: 8px;
+  border: 1px solid #e2e4e8;
+  background: #ffffff;
+  color: #3f3f46;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.omni-tool-icon-btn {
+  padding: 4px;
+}
+
+.omni-tool-btn:focus-visible,
+.omni-tool-icon-btn:focus-visible,
+.omni-version-pill:focus-visible {
+  outline: 2px solid #2563eb;
+  outline-offset: 2px;
+}
+
+.omni-tool-btn:disabled,
+.omni-tool-icon-btn:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
+@media (hover: hover) {
+  .omni-tool-btn:hover:not(:disabled),
+  .omni-tool-icon-btn:hover:not(:disabled) {
+    background: #f4f4f5;
+    border-color: #d4d4d8;
+    color: #18181b;
+  }
+}
+
+.omni-tool-btn[aria-pressed='true'] {
+  background: #eff6ff;
+  border-color: #2563eb;
+  color: #1d4ed8;
+  box-shadow: inset 0 0 0 1px rgba(37, 99, 235, 0.16);
+}
+
+.omni-tool-btn.is-primary {
+  background: #18181b;
+  border-color: #18181b;
+  color: #ffffff;
+}
+
+@media (hover: hover) {
+  .omni-tool-btn.is-primary:hover:not(:disabled) {
+    background: #27272a;
+    border-color: #27272a;
+    color: #ffffff;
+  }
+}
+
+.omni-slide-counter {
+  min-inline-size: 36px;
+  text-align: center;
+  font-size: 11.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: #3f3f46;
+}
+
+/* 流式生成期“零代码压迫”中文构建骨架 */
+.hj .omni-streaming-stage {
+  padding: 20px 18px 22px;
+  background: #ffffff;
+}
+
+.hj .omni-streaming-pulse-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-block-end: 14px;
+}
+
+.hj .omni-streaming-dot {
+  inline-size: 8px;
+  block-size: 8px;
+  border-radius: 50%;
+  background: #2563eb;
+  animation: pulse 1.6s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+}
+
+.hj .omni-streaming-phase {
+  font-size: 13px;
+  font-weight: 500;
+  color: #3f3f46;
+}
+
+.hj .omni-streaming-skeleton-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.hj .omni-skel-bar,
+.hj .omni-skel-box,
+.hj .omni-skel-canvas {
+  border-radius: 10px;
+  background: linear-gradient(90deg, #f4f4f5 0%, #eceef1 50%, #f4f4f5 100%);
+  background-size: 200% 100%;
+  animation: omniShimmer 1.8s ease-in-out infinite;
+}
+
+.hj .omni-skel-bar.is-wide {
+  inline-size: 46%;
+  block-size: 18px;
+}
+
+.hj .omni-skel-cards {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.hj .omni-skel-box {
+  block-size: 64px;
+}
+
+.hj .omni-skel-canvas {
+  block-size: 146px;
+}
+
+@keyframes omniShimmer {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
+
+/* 顶部柔提示条（改字引导 / 点选引导 / 自愈提示） */
+.omni-artifact-notice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 12px;
+  border-block-end: 1px solid #e4e5e9;
+  font-size: 12px;
+}
+
+.omni-artifact-notice.is-info {
+  background: #eff6ff;
+  color: #1e40af;
+  border-block-end-color: #dbeafe;
+}
+
+.omni-artifact-notice.is-warn {
+  background: #fffbeb;
+  color: #92400e;
+  border-block-end-color: #fde68a;
+}
+
+.omni-notice-left {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-inline-size: 0;
+}
+
+.omni-notice-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid currentColor;
+  background: #ffffff;
+  color: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+/* 「指哪改哪」局部 AI 微调浮动输入条 */
+.omni-patch-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  background: #f8fafc;
+  border-block-end: 1px solid #dbeafe;
+}
+
+.omni-patch-bar-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.omni-patch-target-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #eff6ff;
+  border: 1px solid #bfdbfe;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #1d4ed8;
+}
+
+.omni-patch-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  inline-size: 24px;
+  block-size: 24px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: #71717a;
+  cursor: pointer;
+}
+
+.omni-patch-close:hover {
+  background: #e4e5e9;
+  color: #18181b;
+}
+
+.omni-patch-input-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.omni-patch-input {
+  flex: 1;
+  min-inline-size: 0;
+  padding: 7px 11px;
+  border-radius: 9px;
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  font-size: 12.5px;
+  color: #18181b;
+  outline: none;
+}
+
+.omni-patch-input:focus {
+  border-color: #2563eb;
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12);
+}
+
+.omni-patch-submit {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+  padding: 7px 13px;
+  border-radius: 9px;
+  border: 0;
+  background: #18181b;
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.omni-patch-submit:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* 气泡内自适应预览视口与 16:9 幻灯片等比缩放舞台 */
+.hj .omni-preview-frame-wrap {
+  background: #ffffff;
+}
+
+.hj .omni-preview-iframe {
+  display: block;
+  inline-size: 100%;
+  min-block-size: 320px;
+  max-block-size: 720px;
+  border: 0;
+  background: #ffffff;
+  resize: vertical;
+}
+
+.hj .omni-slide-stage-wrap {
+  background: #f1f3f5;
+  padding: 12px;
+}
+
+.hj .omni-slide-stage-scaler {
+  position: relative;
+  inline-size: 100%;
+  overflow: hidden;
+  border-radius: 10px;
+  border: 1px solid #e2e4e8;
+  background: #ffffff;
+  box-shadow: 0 6px 20px -8px rgba(15, 23, 42, 0.14);
+}
+
+.hj .omni-slide-stage-iframe {
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline-start: 0;
+  inline-size: 1280px;
+  block-size: 720px;
+  border: 0;
+  background: #ffffff;
+  transform-origin: top left;
+}
+
+/* 原生 <dialog> 全屏沉浸舞台（遵守 Modern Web Guidance：仅在 [open] 下设置 display） */
+.omni-fullscreen-dialog {
+  margin: auto;
+  padding: 0;
+  inline-size: min(96vw, 1520px);
+  block-size: min(94dvh, 960px);
+  max-inline-size: 96vw;
+  max-block-size: 94dvh;
+  border: 1px solid #d4d4d8;
+  border-radius: 16px;
+  background: #ffffff;
+  box-shadow: 0 24px 64px -16px rgba(15, 23, 42, 0.34);
+  overflow: hidden;
+}
+
+.omni-fullscreen-dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+.omni-fullscreen-dialog:modal {
+  overscroll-behavior: contain;
+}
+
+.omni-fullscreen-dialog::backdrop {
+  background: rgba(15, 23, 42, 0.56);
+  backdrop-filter: blur(4px);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+.omni-fullscreen-shell {
+  display: flex;
+  flex-direction: column;
+  inline-size: 100%;
+  block-size: 100%;
+  min-block-size: 0;
+}
+
+.omni-fullscreen-header {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 10px 16px;
+  background: #fafafa;
+  border-block-end: 1px solid #e4e5e9;
+}
+
+.omni-fullscreen-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: #18181b;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.omni-fullscreen-body {
+  flex: 1;
+  min-block-size: 0;
+  display: flex;
+  background: #f4f5f7;
+  overflow: hidden;
+}
+
+.omni-fullscreen-stage {
+  flex: 1;
+  min-inline-size: 0;
+  min-block-size: 0;
+  display: flex;
+  flex-direction: column;
+  background: #ffffff;
+}
+
+.omni-fullscreen-stage.is-slide-mode {
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: #eef0f3;
+}
+
+.omni-fullscreen-iframe {
+  inline-size: 100%;
+  block-size: 100%;
+  border: 0;
+  background: #ffffff;
+}
+
+.omni-fullscreen-iframe.is-slide-16x9 {
+  inline-size: min(100%, calc((100dvh - 150px) * 16 / 9));
+  aspect-ratio: 16 / 9;
+  block-size: auto;
+  max-block-size: 100%;
+  border-radius: 12px;
+  border: 1px solid #dcdde2;
+  box-shadow: 0 18px 44px -14px rgba(15, 23, 42, 0.22);
+}
+
+.omni-presenter-pane {
+  flex: none;
+  inline-size: 320px;
+  border-inline-start: 1px solid #e4e5e9;
+  background: #fafafa;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  overflow-y: auto;
+}
+
+.omni-presenter-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.omni-presenter-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: #18181b;
+}
+
+.omni-presenter-clock {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: #ffffff;
+  border: 1px solid #e4e5e9;
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: #18181b;
+}
+
+.omni-presenter-card,
+.omni-presenter-next {
+  border-radius: 12px;
+  border: 1px solid #e4e5e9;
+  background: #ffffff;
+  padding: 12px 14px;
+}
+
+.omni-presenter-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: #71717a;
+  margin-block-end: 6px;
+}
+
+.omni-presenter-text {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.72;
+  color: #18181b;
+  white-space: pre-wrap;
+}
+
+.omni-presenter-next-title {
+  font-size: 13px;
+  font-weight: 500;
+  color: #3f3f46;
+}
+
+.omni-presenter-shortcuts {
+  margin-block-start: auto;
+  font-size: 11.5px;
+  color: #71717a;
+  line-height: 1.5;
+}
+
+/* 附件解析后「一键升维为交互办公作品」轻胶囊 */
+.hj .omni-upgrade-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+  margin-block-start: 10px;
+}
+
+.hj .omni-upgrade-label {
+  font-size: 12px;
+  color: #71717a;
+}
+
+.hj .omni-upgrade-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 11px;
+  border-radius: 999px;
+  border: 1px solid #dcdde2;
+  background: #ffffff;
+  font-size: 12px;
+  font-weight: 500;
+  color: #18181b;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+@media (hover: hover) {
+  .hj .omni-upgrade-chip:hover:not(:disabled) {
+    background: #f4f4f5;
+    border-color: #a1a1aa;
+  }
+}
+
+@media (max-width: 820px) {
+  .omni-fullscreen-body {
+    flex-direction: column;
+  }
+  .omni-presenter-pane {
+    inline-size: 100%;
+    max-block-size: 220px;
+    border-inline-start: 0;
+    border-block-start: 1px solid #e4e5e9;
+  }
+}
