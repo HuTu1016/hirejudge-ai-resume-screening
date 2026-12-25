@@ -213,9 +213,9 @@ class AuthMeResponse(CamelModel):
         description="兼容视图模式：`hr_admin` 或 `interviewer_blind`",
         examples=["hr_admin"],
     )
-    system_role: Literal["admin", "hr", "interviewer", "approver"] | None = Field(
+    system_role: Literal["admin", "hr", "interviewer", "approver", "member"] | None = Field(
         default=None,
-        description="真实企业 RBAC 角色：admin / hr / interviewer / approver",
+        description="真实企业 RBAC 角色：admin / hr / interviewer / approver / member",
     )
     user_id: str | None = Field(default=None, description="当前登录用户 UUID")
     username: str | None = Field(default=None, description="当前登录账号", examples=["hr_admin"])
@@ -232,7 +232,7 @@ class UserItem(CamelModel):
     username: str
     display_name: str
     department: str = ""
-    role: Literal["admin", "hr", "interviewer", "approver"]
+    role: Literal["admin", "hr", "interviewer", "approver", "member"]
     is_active: bool = True
     last_login_at: str | None = None
     created_at: str = ""
@@ -245,7 +245,7 @@ class CreateUserRequest(CamelModel):
     password: str = Field(..., min_length=6, max_length=128)
     display_name: str = Field(..., min_length=1, max_length=80)
     department: str = Field(default="综合业务部", max_length=80)
-    role: Literal["admin", "hr", "interviewer", "approver"] = "interviewer"
+    role: Literal["admin", "hr", "interviewer", "approver", "member"] = "member"
 
 
 class UpdateUserRequest(CamelModel):
@@ -253,7 +253,7 @@ class UpdateUserRequest(CamelModel):
 
     display_name: str | None = Field(default=None, min_length=1, max_length=80)
     department: str | None = Field(default=None, max_length=80)
-    role: Literal["admin", "hr", "interviewer", "approver"] | None = None
+    role: Literal["admin", "hr", "interviewer", "approver", "member"] | None = None
     is_active: bool | None = None
     password: str | None = Field(default=None, min_length=6, max_length=128)
 
@@ -265,7 +265,7 @@ class JobMemberItem(CamelModel):
     username: str
     display_name: str
     department: str = ""
-    role: Literal["admin", "hr", "interviewer", "approver"]
+    role: Literal["admin", "hr", "interviewer", "approver", "member"]
     member_role: Literal["owner", "interviewer", "approver"] = "interviewer"
 
 

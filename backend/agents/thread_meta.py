@@ -26,13 +26,24 @@ def sanitize_thread_title(raw: str, fallback: str = "未命名会话") -> str:
     return cleaned or "未命名会话"
 
 
-async def load_pinned_thread_ids(conn: Any, role_mode: str) -> list[str]:
-    """读取当前视角下的置顶会话 ID 列表（按置顶先后倒序）。"""
+async def load_pinned_thread_ids(
+    conn: Any,
+    role_mode: str,
+    workspace_id: str | None = None,
+) -> list[str]:
+    """读取当前视角与工作台下的置顶会话 ID 列表（按置顶先后倒序）。"""
+    key = f"pinned_threads:{role_mode}:{workspace_id}" if workspace_id else f"pinned_threads:{role_mode}"
     raw = await conn.fetchval(
         "SELECT mem_value FROM agent_memories WHERE scope = $1 AND mem_key = $2",
         UI_PINS_SCOPE,
-        f"pinned_threads:{role_mode}",
+        key,
     )
+    if not raw and workspace_id == "hiring":
+        raw = await conn.fetchval(
+            "SELECT mem_value FROM agent_memories WHERE scope = $1 AND mem_key = $2",
+            UI_PINS_SCOPE,
+            f"pinned_threads:{role_mode}",
+        )
     if not raw:
         return []
     try:
@@ -44,12 +55,18 @@ async def load_pinned_thread_ids(conn: Any, role_mode: str) -> list[str]:
     return []
 
 
-async def save_pinned_thread_ids(conn: Any, role_mode: str, thread_ids: list[str]) -> None:
-    """持久化当前视角下的置顶会话 ID 列表。"""
+async def save_pinned_thread_ids(
+    conn: Any,
+    role_mode: str,
+    thread_ids: list[str],
+    workspace_id: str | None = None,
+) -> None:
+    """持久化当前视角与工作台下的置顶会话 ID 列表。"""
     deduped: list[str] = []
     for tid in thread_ids:
         if tid and tid not in deduped:
             deduped.append(tid)
+    key = f"pinned_threads:{role_mode}:{workspace_id}" if workspace_id else f"pinned_threads:{role_mode}"
     await conn.execute(
         """
         INSERT INTO agent_memories (scope, mem_key, mem_value, updated_by)
@@ -58,7 +75,7 @@ async def save_pinned_thread_ids(conn: Any, role_mode: str, thread_ids: list[str
         DO UPDATE SET mem_value = EXCLUDED.mem_value, updated_by = EXCLUDED.updated_by, updated_at = NOW()
         """,
         UI_PINS_SCOPE,
-        f"pinned_threads:{role_mode}",
+        key,
         json.dumps(deduped[:50], ensure_ascii=False),
         role_mode,
     )

@@ -77,6 +77,8 @@ import type {
   CopilotCitationItem,
   JobProfile,
   KbDocumentItem,
+  WorkbenchHandoffEvent,
+  WorkbenchId,
 } from '@/types/hirejudge'
 
 /** 与左侧导航栏一致的岗位 JD 专属几何图标。 */
@@ -718,6 +720,7 @@ interface Turn {
   trace: TraceEntry[]
   approvals: ApprovalStateItem[]
   executed: AgentActionExecuted[]
+  handoff?: WorkbenchHandoffEvent
   citations: CopilotCitationItem[]
   startedAt: number
   durationMs?: number
@@ -737,24 +740,26 @@ interface Thread {
 
 const SESSION_THREAD_KEY = 'hirejudge:active_thread_id'
 
-function saveActiveThreadPointer(threadId: string | null) {
+function saveActiveThreadPointer(threadId: string | null, workspaceId: WorkbenchId = 'hiring') {
   try {
-    if (threadId) window.sessionStorage.setItem(SESSION_THREAD_KEY, threadId)
-    else window.sessionStorage.removeItem(SESSION_THREAD_KEY)
+    const key = `${SESSION_THREAD_KEY}:${workspaceId}`
+    if (threadId) window.sessionStorage.setItem(key, threadId)
+    else window.sessionStorage.removeItem(key)
   } catch {
     // 忽略无痕模式存储限制
   }
 }
 
-function readActiveThreadPointer(): string | null {
+function readActiveThreadPointer(workspaceId: WorkbenchId = 'hiring'): string | null {
   try {
-    return window.sessionStorage.getItem(SESSION_THREAD_KEY)
+    return window.sessionStorage.getItem(`${SESSION_THREAD_KEY}:${workspaceId}`)
   } catch {
     return null
   }
 }
 
 interface CopilotProps {
+  workspaceId: WorkbenchId
   visible: boolean
   jobs: JobProfile[]
   activeCandidateCode: string | null
@@ -769,6 +774,7 @@ interface CopilotProps {
   ) => void
   onUpload: (files: File[], jobId: string | null) => void
   onOfferAction: () => void
+  onSwitchWorkbench?: (id: WorkbenchId, handoffPrompt?: string) => void
   onDataMutated?: () => void
   onSelectJob?: (jobId: string) => void
 }
@@ -978,6 +984,37 @@ function ApprovalCardView({
   )
 }
 
+const GENERAL_STARTERS = [
+  {
+    icon: FileSpreadsheet,
+    label: '解析文档与 Excel 表格',
+    desc: '拖入 PDF、Word、Excel 或截图，自动提炼要点与统计结论',
+    text: '我将上传一份文档或表格，请帮我提炼核心指标、发现异常项并整理成汇报摘要。',
+    roles: ['admin', 'hr', 'interviewer', 'approver', 'member'] as const,
+  },
+  {
+    icon: BookOpen,
+    label: '查询企业规章制度',
+    desc: '随时核对试用期、五险一金、年假考勤与内部办公规范',
+    text: '帮我查一下公司的试用期期限、社保公积金政策和年假福利制度。',
+    roles: ['admin', 'hr', 'interviewer', 'approver', 'member'] as const,
+  },
+  {
+    icon: FileText,
+    label: '撰写周报方案与网页',
+    desc: '起草结构化项目周报、汇报文档或可预览下载的 HTML 页面',
+    text: '请帮我起草一份清晰简洁的研发项目周报模板，包含本周进展、风险项与下周计划。',
+    roles: ['admin', 'hr', 'interviewer', 'approver', 'member'] as const,
+  },
+  {
+    icon: Globe,
+    label: '联网行业调研与分析',
+    desc: '实时检索公开市场动态、竞品资料与技术实践并整理纪要',
+    text: '请联网调研 2026 年企业级 AI 工作台的主流应用场景与最佳实践，整理成结构化简报。',
+    roles: ['admin', 'hr', 'interviewer', 'approver', 'member'] as const,
+  },
+]
+
 const starters = [
   {
     icon: Columns2,
@@ -1029,7 +1066,53 @@ type PinnedMention = {
   code?: string
 }
 
-const SLASH_COMMANDS = [
+type SlashCommandItem = {
+  readonly cmd: string
+  readonly aliases: readonly string[]
+  readonly label: string
+  readonly template: string
+}
+
+const GENERAL_SLASH_COMMANDS: readonly SlashCommandItem[] = [
+  {
+    cmd: '/总结',
+    aliases: ['zongjie', 'summary', '总结'],
+    label: '提炼文档、会议记录或长文本核心结论',
+    template: '请帮我提炼以下内容的核心结论、关键数据与待办行动项：',
+  },
+  {
+    cmd: '/表格',
+    aliases: ['biaoge', 'excel', 'csv', '表格'],
+    label: '分析已上传的 Excel / CSV 数据并统计汇总',
+    template: '请读取我上传的表格附件，按核心维度做统计汇总并输出异常分析与图表建议。',
+  },
+  {
+    cmd: '/制度',
+    aliases: ['zhidu', 'kb', 'policy', '制度'],
+    label: '检索企业内部知识库与规章制度',
+    template: '请检索企业知识库中的相关规章制度，解答以下问题：',
+  },
+  {
+    cmd: '/调研',
+    aliases: ['diaoyan', 'search', 'research', '调研'],
+    label: '联网检索最新行业动态与公开资料',
+    template: '请联网调研以下主题的最新公开信息与趋势，并整理成结构化简报：',
+  },
+  {
+    cmd: '/周报',
+    aliases: ['zhoubao', 'report', '周报'],
+    label: '起草结构化工作周报或项目汇报',
+    template: '请根据以下要点帮我起草一份结构清晰、重点突出的正式工作周报：',
+  },
+  {
+    cmd: '/网页',
+    aliases: ['wangye', 'html', 'page', '网页'],
+    label: '生成可实时预览与下载的单页 HTML 原型',
+    template: '请生成一个排版精致、支持实时预览的单页 HTML 页面，主题是：',
+  },
+]
+
+const SLASH_COMMANDS: readonly SlashCommandItem[] = [
   {
     cmd: '/对比',
     aliases: ['duibi', 'pk', 'compare', '对比'],
@@ -1130,6 +1213,7 @@ function getFileExtTone(ext: string): 'pdf' | 'doc' | 'sheet' | 'text' {
 }
 
 export function CopilotPanel({
+  workspaceId,
   visible,
   jobs,
   activeCandidateCode,
@@ -1140,9 +1224,11 @@ export function CopilotPanel({
   renameThreadRequest,
   onThreads,
   onUpload,
+  onSwitchWorkbench,
   onDataMutated,
   onSelectJob,
 }: CopilotProps) {
+  const isGeneral = workspaceId === 'general'
   const storeRole = useWorkbenchStore((s) => s.role)
   const storeSystemRole = useWorkbenchStore((s) => s.systemRole)
   const storeViewEpoch = useWorkbenchStore((s) => s.viewEpoch)
@@ -1208,13 +1294,15 @@ export function CopilotPanel({
 
   const current = threads.find((thread) => thread.id === active)
   const activeIsStreaming = Boolean(active && streamingIds.includes(active))
-  const retainedContext = jobScope === null ? current?.context : undefined
-  const jobId = retainedContext
-    ? retainedContext.jobId
-    : jobScope === ''
-      ? null
-      : jobScope ?? storeActiveJobId ?? jobs[0]?.id ?? null
-  const activeJobObj = jobs.find((j) => j.id === jobId) ?? null
+  const retainedContext = isGeneral ? undefined : jobScope === null ? current?.context : undefined
+  const jobId = isGeneral
+    ? null
+    : retainedContext
+      ? retainedContext.jobId
+      : jobScope === ''
+        ? null
+        : jobScope ?? storeActiveJobId ?? jobs[0]?.id ?? null
+  const activeJobObj = isGeneral ? null : jobs.find((j) => j.id === jobId) ?? null
 
   const loadPersistedThreadDetail = React.useCallback(
     async (uiId: string, backendId: string) => {
@@ -1320,12 +1408,12 @@ export function CopilotPanel({
     [storeRole, storeViewEpoch, showToast]
   )
 
-  // 初始化或切换视角时，从 PostgreSQL 拉取当前视角的历史会话并恢复上次打开的会话
+  // 初始化或切换工作台/视角时，从 PostgreSQL 按 workspaceId 拉取历史会话并恢复上次打开的会话
   React.useEffect(() => {
     const controller = new AbortController()
     const epoch = storeViewEpoch
     const role = storeRole
-    void fetchAgentThreads({ roleMode: role, viewEpoch: epoch, signal: controller.signal }, 30)
+    void fetchAgentThreads({ roleMode: role, viewEpoch: epoch, signal: controller.signal }, 30, workspaceId)
       .then((summaries) => {
         if (controller.signal.aborted || useWorkbenchStore.getState().viewEpoch !== epoch) return
         const remoteThreads: Thread[] = summaries.map((s) => ({
@@ -1349,7 +1437,7 @@ export function CopilotPanel({
           return [...localOnly, ...mergedRemote]
         })
 
-        const savedThreadId = readActiveThreadPointer()
+        const savedThreadId = readActiveThreadPointer(workspaceId)
         if (savedThreadId && summaries.some((s) => s.threadId === savedThreadId)) {
           setActive((prevActive) => {
             if (prevActive) return prevActive
@@ -1357,14 +1445,14 @@ export function CopilotPanel({
             return savedThreadId
           })
         } else if (savedThreadId) {
-          saveActiveThreadPointer(null)
+          saveActiveThreadPointer(null, workspaceId)
         }
       })
       .catch(() => {
         // 网络暂时不可达或请求被取消时静默降级
       })
     return () => controller.abort()
-  }, [storeRole, storeViewEpoch, loadPersistedThreadDetail])
+  }, [storeRole, storeViewEpoch, workspaceId, loadPersistedThreadDetail])
 
   const addStreamingId = React.useCallback((tid: string) => {
     setStreamingIds((prev) => (prev.includes(tid) ? prev : [...prev, tid]))
@@ -1404,7 +1492,7 @@ export function CopilotPanel({
     activeKeyRef.current = '__new__'
     const restored = draftsByThreadRef.current.get('__new__')
     setActive(null)
-    saveActiveThreadPointer(null)
+    saveActiveThreadPointer(null, workspaceId)
     setInput(restored?.text ?? '')
     setPendingFiles(restored?.files ?? [])
     setJobScope(null)
@@ -1426,7 +1514,7 @@ export function CopilotPanel({
     const found = threads.find((t) => t.id === requestedThread.id)
     const targetBackendId = found?.backendThreadId ?? requestedThread.id
     if (found?.backendThreadId) {
-      saveActiveThreadPointer(found.backendThreadId)
+      saveActiveThreadPointer(found.backendThreadId, workspaceId)
     }
     if (found && found.loaded === false && targetBackendId) {
       void loadPersistedThreadDetail(found.id, targetBackendId)
@@ -1449,7 +1537,7 @@ export function CopilotPanel({
     setThreads((prev) => prev.filter((t) => t.id !== targetId))
     if (wasActive) {
       setActive(null)
-      saveActiveThreadPointer(null)
+      saveActiveThreadPointer(null, workspaceId)
     }
 
     let cancelled = false
@@ -1476,7 +1564,7 @@ export function CopilotPanel({
           })
           if (wasActive) {
             setActive(target.id)
-            if (target.backendThreadId) saveActiveThreadPointer(target.backendThreadId)
+            if (target.backendThreadId) saveActiveThreadPointer(target.backendThreadId, workspaceId)
           }
           showToast(`已恢复对话「${target.title}」`)
         },
@@ -1725,7 +1813,7 @@ export function CopilotPanel({
   }, [visible, storeRole, storeViewEpoch])
 
   React.useEffect(() => {
-    if (!visible || !jobId) {
+    if (isGeneral || !visible || !jobId) {
       setMentionCandidates([])
       return
     }
@@ -1740,7 +1828,7 @@ export function CopilotPanel({
     return () => {
       cancelled = true
     }
-  }, [visible, jobId, storeRole, storeViewEpoch])
+  }, [isGeneral, visible, jobId, storeRole, storeViewEpoch])
 
   React.useEffect(() => {
     if (!previewImage) return
@@ -1951,10 +2039,11 @@ export function CopilotPanel({
       await streamAgentChat(
         {
           threadId: targetThread?.backendThreadId ?? null,
+          workspaceId,
           message: text,
-          jobId: targetJob,
-          candidateId,
-          selectedCandidateIds: mergedSelectedCandidateIds,
+          jobId: isGeneral ? null : targetJob,
+          candidateId: isGeneral ? null : candidateId,
+          selectedCandidateIds: isGeneral ? [] : mergedSelectedCandidateIds,
           fileIds: attached.map((f) => f.fileId),
         },
         { roleMode: role, viewEpoch, signal: controller.signal },
@@ -2084,12 +2173,17 @@ export function CopilotPanel({
               executed: [...turn.executed, act],
             }))
           },
+          onWorkbenchHandoff: (handoff) =>
+            updateTurn((turn) => ({
+              ...turn,
+              handoff,
+            })),
           onDelta: (chunk) =>
             updateTurn((turn) => ({ ...turn, status: undefined, content: turn.content + chunk })),
           onCitations: (citations) => updateTurn((turn) => ({ ...turn, citations })),
           onDone: (meta) => {
             if (meta.threadId) {
-              saveActiveThreadPointer(meta.threadId)
+              saveActiveThreadPointer(meta.threadId, workspaceId)
             }
             // 正文完成后立即解锁输入框，后端随后推送的异步 title 帧将在后台平滑更新标题
             if (streamsRef.current.get(id) === controller) {
@@ -2275,6 +2369,11 @@ export function CopilotPanel({
               executed: [...turn.executed, act],
             }))
           },
+          onWorkbenchHandoff: (handoff) =>
+            updateTurn((turn) => ({
+              ...turn,
+              handoff,
+            })),
           onDelta: (chunk) =>
             updateTurn((turn) => ({ ...turn, status: undefined, content: turn.content + chunk })),
           onCitations: (citations) => updateTurn((turn) => ({ ...turn, citations })),
@@ -2411,7 +2510,7 @@ export function CopilotPanel({
     const q = scopeQuery.trim().toLowerCase()
     const items: ScopeOptionItem[] = []
 
-    if (retainedContext?.candidateId) {
+    if (!isGeneral && retainedContext?.candidateId) {
       const candLabel = formatCandidateLabel(retainedContext.candidateCode)
       if (!q || candLabel.toLowerCase().includes(q) || '当前候选人'.includes(q)) {
         items.push({
@@ -2424,7 +2523,7 @@ export function CopilotPanel({
       }
     }
 
-    if (!q || '全局任务'.includes(q) || '通用办公'.includes(q) || '跨岗位'.includes(q)) {
+    if (!isGeneral && (!q || '全局任务'.includes(q) || '通用办公'.includes(q) || '跨岗位'.includes(q))) {
       items.push({
         value: '',
         group: 'context',
@@ -2434,48 +2533,50 @@ export function CopilotPanel({
       })
     }
 
-    for (const job of jobs) {
-      const capText = job.capabilities.slice(0, 3).join(' · ')
-      const subtitle = capText || job.hardGatesSummary || '聚焦该岗位候选人筛选、对比与规则调优'
-      if (
-        !q ||
-        job.title.toLowerCase().includes(q) ||
-        capText.toLowerCase().includes(q) ||
-        job.hardGatesSummary.toLowerCase().includes(q)
-      ) {
-        items.push({
-          value: job.id,
-          group: 'jobs',
-          kind: 'job',
-          label: job.title,
-          subtitle,
-        })
+    if (!isGeneral) {
+      for (const job of jobs) {
+        const capText = job.capabilities.slice(0, 3).join(' · ')
+        const subtitle = capText || job.hardGatesSummary || '聚焦该岗位候选人筛选、对比与规则调优'
+        if (
+          !q ||
+          job.title.toLowerCase().includes(q) ||
+          capText.toLowerCase().includes(q) ||
+          job.hardGatesSummary.toLowerCase().includes(q)
+        ) {
+          items.push({
+            value: job.id,
+            group: 'jobs',
+            kind: 'job',
+            label: job.title,
+            subtitle,
+          })
+        }
       }
-    }
 
-    for (const cand of mentionCandidates) {
-      const label = resolveCandidateName(cand.realName, cand.maskedName)
-      const scoreVal = cand.overrideScore ?? cand.aiScore
-      const scoreText = Number.isFinite(scoreVal) ? `${scoreVal.toFixed(1)} 分` : '待评分'
-      const subtitle = `${scoreText} · ${cand.matchedSkills.slice(0, 3).join(' / ') || '点击引用该候选人'}`
-      if (
-        !q ||
-        label.toLowerCase().includes(q) ||
-        (cand.realName || '').toLowerCase().includes(q) ||
-        cand.maskedName.toLowerCase().includes(q) ||
-        formatCandidateLabel(cand.maskedName).toLowerCase().includes(q) ||
-        cand.matchedSkills.some((s) => s.toLowerCase().includes(q)) ||
-        '候选人'.includes(q)
-      ) {
-        items.push({
-          value: `mention:cand:${cand.id}`,
-          group: 'candidates',
-          kind: 'mention_candidate',
-          label,
-          subtitle,
-          refId: cand.id,
-          refCode: cand.maskedName,
-        })
+      for (const cand of mentionCandidates) {
+        const label = resolveCandidateName(cand.realName, cand.maskedName)
+        const scoreVal = cand.overrideScore ?? cand.aiScore
+        const scoreText = Number.isFinite(scoreVal) ? `${scoreVal.toFixed(1)} 分` : '待评分'
+        const subtitle = `${scoreText} · ${cand.matchedSkills.slice(0, 3).join(' / ') || '点击引用该候选人'}`
+        if (
+          !q ||
+          label.toLowerCase().includes(q) ||
+          (cand.realName || '').toLowerCase().includes(q) ||
+          cand.maskedName.toLowerCase().includes(q) ||
+          formatCandidateLabel(cand.maskedName).toLowerCase().includes(q) ||
+          cand.matchedSkills.some((s) => s.toLowerCase().includes(q)) ||
+          '候选人'.includes(q)
+        ) {
+          items.push({
+            value: `mention:cand:${cand.id}`,
+            group: 'candidates',
+            kind: 'mention_candidate',
+            label,
+            subtitle,
+            refId: cand.id,
+            refCode: cand.maskedName,
+          })
+        }
       }
     }
 
@@ -2499,18 +2600,20 @@ export function CopilotPanel({
       }
     }
     return items
-  }, [jobs, retainedContext, mentionCandidates, mentionDocs, scopeQuery])
+  }, [isGeneral, jobs, retainedContext, mentionCandidates, mentionDocs, scopeQuery])
+
+  const activeSlashCatalog = isGeneral ? GENERAL_SLASH_COMMANDS : SLASH_COMMANDS
 
   const slashOptions = React.useMemo(() => {
     const q = slashQuery.trim().toLowerCase()
-    if (!q) return [...SLASH_COMMANDS]
-    return SLASH_COMMANDS.filter(
+    if (!q) return [...activeSlashCatalog]
+    return activeSlashCatalog.filter(
       (item) =>
         item.cmd.toLowerCase().includes(q) ||
         item.label.toLowerCase().includes(q) ||
         item.aliases.some((a) => a.includes(q))
     )
-  }, [slashQuery])
+  }, [slashQuery, activeSlashCatalog])
 
   const inlineMentionOpen = inlineMentionRange !== null
   const slashMenuOpen = slashRange !== null
@@ -2556,7 +2659,7 @@ export function CopilotPanel({
     }
   }, [slashOptions.length, slashHighlightIdx])
 
-  const selectSlashCommand = (cmd: (typeof SLASH_COMMANDS)[number]) => {
+  const selectSlashCommand = (cmd: SlashCommandItem) => {
     if (!slashRange) return
     const before = input.slice(0, slashRange.start)
     const after = input.slice(slashRange.end)
@@ -2603,7 +2706,7 @@ export function CopilotPanel({
 
   const handleComposerDropFiles = (files: File[]) => {
     if (!files.length) return
-    const classified = classifyDroppedFiles(files, hr && jobs.length > 0)
+    const classified = classifyDroppedFiles(files, !isGeneral && hr && jobs.length > 0)
 
     if (classified.legacyDocFiles.length > 0) {
       showToast(`暂不支持旧版 .doc 格式（${classified.legacyDocFiles[0]}），请另存为 .docx 或 PDF`)
@@ -2970,12 +3073,12 @@ export function CopilotPanel({
             ref={slashMenuRef}
             className="composer-inline-mention hj-floating-menu"
             role="dialog"
-            aria-label="招聘快捷指令"
+            aria-label={isGeneral ? '通用快捷指令' : '招聘快捷指令'}
           >
             <div className="composer-inline-mention-head">
               <span className="inline-flex items-center gap-1.5 font-medium text-[#18181b]">
                 <Terminal size={13} aria-hidden />
-                <span>招聘快捷指令</span>
+                <span>{isGeneral ? '通用快捷指令' : '招聘快捷指令'}</span>
                 {slashQuery && (
                   <span className="rounded bg-[#f4f4f5] px-1.5 py-0.5 font-mono text-[11px] text-[#52525b]">
                     /{slashQuery}
@@ -3019,7 +3122,11 @@ export function CopilotPanel({
         {dragging && (
           <div className="composer-drop-overlay" role="status">
             <FileUp size={15} aria-hidden />
-            <span>松开即可上传附件（简历、办公文档、表格与图片由系统自动识别）</span>
+            <span>
+              {isGeneral
+                ? '松开即可上传办公文档、表格或图片进入对话分析'
+                : '松开即可上传附件（简历、办公文档、表格与图片由系统自动识别）'}
+            </span>
           </div>
         )}
 
@@ -3236,9 +3343,13 @@ export function CopilotPanel({
           maxLength={MAX_PROMPT_LENGTH}
           aria-invalid="false"
           placeholder={
-            isHomeMode
-              ? '输入提问，键入 @ 提及岗位/候选人/知识库，/ 唤起快捷指令，或 Ctrl+V 粘贴截图…'
-              : '继续追问，支持 @ 提及上下文、/ 快捷指令、拖拽或 Ctrl+V 粘贴截图与文件…'
+            isGeneral
+              ? isHomeMode
+                ? '输入提问，键入 @ 引用企业知识库，/ 唤起快捷指令，或拖拽/粘贴文档、表格与截图…'
+                : '继续追问，支持 @ 引用知识库、/ 快捷指令、拖拽或 Ctrl+V 粘贴文档与截图…'
+              : isHomeMode
+                ? '输入提问，键入 @ 提及岗位/候选人/知识库，/ 唤起快捷指令，或 Ctrl+V 粘贴截图…'
+                : '继续追问，支持 @ 提及上下文、/ 快捷指令、拖拽或 Ctrl+V 粘贴截图与文件…'
           }
           onChange={(event) => {
             const nextVal = event.target.value
@@ -3370,8 +3481,14 @@ export function CopilotPanel({
               className="composer-icon-btn composer-plus-btn"
               disabled={activeIsStreaming || uploadingAttachment}
               onClick={() => attachRef.current?.click()}
-              data-codex-tip={uploadingAttachment ? '附件上传中…' : '上传文件（简历自动筛选，文档/表格/图片对话分析）'}
-              aria-label="上传文件或简历"
+              data-codex-tip={
+                uploadingAttachment
+                  ? '附件上传中…'
+                  : isGeneral
+                    ? '上传办公文档、表格或图片进行对话分析'
+                    : '上传文件（简历自动筛选，文档/表格/图片对话分析）'
+              }
+              aria-label={isGeneral ? '上传文档、表格或图片' : '上传文件或简历'}
             >
               <Plus size={16} className="composer-plus-icon" aria-hidden />
             </button>
@@ -3685,6 +3802,37 @@ export function CopilotPanel({
                         )
                       })}
 
+                      {turn.handoff && (
+                        <div className="mt-3 rounded-2xl border border-[#dcdde2] bg-[#fafafa] p-3.5">
+                          <div className="flex flex-wrap items-center justify-between gap-2.5">
+                            <div className="min-w-0 flex-1">
+                              <div className="text-[13px] font-semibold text-[#18181b]">
+                                建议前往「{turn.handoff.targetName}」继续处理
+                              </div>
+                              <p className="mt-0.5 text-[12px] leading-relaxed text-[#52525b]">
+                                {turn.handoff.reason}
+                              </p>
+                            </div>
+                            {turn.handoff.canAccess && onSwitchWorkbench ? (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onSwitchWorkbench(turn.handoff!.targetWorkbench, turn.handoff!.prompt)
+                                }
+                                className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-[#18181b] px-3.5 py-1.5 text-[12px] font-medium text-white transition-colors hover:bg-[#27272a]"
+                              >
+                                <span>切换并继续处理</span>
+                                <ArrowUpRight size={13.5} aria-hidden />
+                              </button>
+                            ) : (
+                              <span className="shrink-0 rounded-full border border-[#e4e5e9] bg-white px-3 py-1 text-[11.5px] text-[#71717a]">
+                                需管理员开通招聘工作台权限
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      )}
+
                       {turn.error && (
                         <p role="alert" className="mt-2 text-[13px] text-[#b91c1c]">
                           {turn.error}
@@ -3761,7 +3909,9 @@ export function CopilotPanel({
             <span className="agent-mark-home" aria-hidden />
 
             <h1 className="agent-home-heading">
-              {activeJobObj ? (
+              {isGeneral ? (
+                '今天想处理什么工作？'
+              ) : activeJobObj ? (
                 <>
                   你想让我们在
                   <button
@@ -3775,12 +3925,12 @@ export function CopilotPanel({
                   中推进什么？
                 </>
               ) : (
-                '今天想推进哪项招聘或办公任务？'
+                '今天想推进哪项招聘任务？'
               )}
             </h1>
 
             <div className="home-starters-stack" aria-label="快捷任务建议">
-              {starters
+              {(isGeneral ? GENERAL_STARTERS : starters)
                 .filter((s) => !storeSystemRole || (s.roles as readonly string[]).includes(storeSystemRole))
                 .slice(0, 4)
                 .map(({ icon: Icon, label, desc, text }) => (

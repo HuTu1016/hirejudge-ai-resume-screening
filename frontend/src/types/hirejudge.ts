@@ -1,6 +1,48 @@
 export type RoleMode = 'interviewer_blind' | 'hr_admin'
 
-export type SystemRole = 'admin' | 'hr' | 'interviewer' | 'approver'
+export type SystemRole = 'admin' | 'hr' | 'interviewer' | 'approver' | 'member'
+
+export type WorkbenchId = 'general' | 'hiring'
+export type WorkspaceScopeId = 'global' | 'general' | 'hiring'
+
+export interface WorkbenchCatalogItem {
+  id: WorkbenchId
+  name: string
+  shortName: string
+  subtitle: string
+  description: string
+  icon: string
+  badge: string
+  isDefault: boolean
+  removable: boolean
+  accessible: boolean
+  pinned: boolean
+}
+
+export interface UpcomingWorkbenchItem {
+  id: string
+  name: string
+  description: string
+  category: string
+  icon: string
+}
+
+export interface WorkbenchesResponse {
+  available: WorkbenchCatalogItem[]
+  catalog: WorkbenchCatalogItem[]
+  pinned: WorkbenchId[]
+  lastWorkbench: WorkbenchId
+  recommendedWorkbench: WorkbenchId
+  upcoming: UpcomingWorkbenchItem[]
+}
+
+export interface WorkbenchHandoffEvent {
+  targetWorkbench: WorkbenchId
+  targetName: string
+  canAccess: boolean
+  prompt: string
+  reason: string
+}
 
 export interface AuthUser {
   id: string
@@ -604,6 +646,7 @@ export interface AgentFileListItem {
 
 export interface AgentThreadSummary {
   threadId: string
+  workspaceId?: WorkbenchId
   title: string
   lastMessagePreview: string
   turnCount: number
@@ -679,6 +722,7 @@ export interface AgentThreadDetail {
 export interface AgentMemoryItem {
   id: string
   scope: string
+  workspaceId?: WorkspaceScopeId
   memKey: string
   memValue: string
   updatedBy: string
@@ -689,6 +733,7 @@ export interface KbDocumentItem {
   id: string
   title: string
   category: string
+  workspaceId?: WorkspaceScopeId
   sourceName: string
   chunkCount: number
   uploadedBy: string

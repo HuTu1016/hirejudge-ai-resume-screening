@@ -64,6 +64,7 @@ from agents.tools.lark_tools import (
 from core.config import get_settings
 from core.exceptions import AllFreeModelsExhaustedError
 from core.security import RequestContext
+from core.workbenches import WORKBENCH_CATALOG, WorkbenchId, normalize_workbench_id
 from db.cache import cache_client
 from db.pool import get_db_pool
 
@@ -71,6 +72,11 @@ logger = logging.getLogger(__name__)
 
 _PII_PROBE_RE = re.compile(
     r"(真实姓名|叫什么名字|手机号|电话号码|联系方式|邮箱地址|身份证|微信号|解敏|candidate_pii_vault)",
+    re.IGNORECASE,
+)
+
+_HIRING_INTENT_HANDOFF_RE = re.compile(
+    r"(筛选简历|简历筛选|初筛候选人|对比候选人|候选人\s*\d+|CAND-\d+|招聘漏斗|在招岗位|新建招聘岗位|调整岗位权重|发送面试邀请|约面邮件|发\s*offer|定薪审批|催\s*offer|人才库复捞|跨岗捞人|批量婉拒|面评录入|面试出题)",
     re.IGNORECASE,
 )
 
@@ -165,6 +171,13 @@ class DelegateArgs(BaseModel):
 
 
 async def _run_single_delegation(agent_key: SpecialistName, task: str, criteria: str, ctx: RunContext) -> ToolResult:
+    wb_spec = WORKBENCH_CATALOG.get(ctx.workspace_id, WORKBENCH_CATALOG["hiring"])
+    if agent_key not in wb_spec.allowed_agent_domains:
+        return ToolResult(
+            ok=False,
+            summary=f"当前位于「{wb_spec.name}」，不开放招聘专属子智能体「{agent_key}」。",
+            hint="请友好提示用户切换到「智筛 · 简历筛选工作台」处理简历筛选、候选人对比、面试与 Offer 等招聘任务。",
+        )
     settings = get_settings()
     if ctx.total_delegations >= settings.agent_max_delegations:
         return ToolResult(
@@ -308,6 +321,14 @@ async def tool_submit_action(args: SubmitActionArgs, ctx: RunContext) -> ToolRes
             hint=f"合法动作名：{', '.join(ACTION_CATALOG.keys())}",
         )
 
+    wb_spec = WORKBENCH_CATALOG.get(ctx.workspace_id, WORKBENCH_CATALOG["hiring"])
+    if wb_spec.allowed_actions is not None and act_name not in wb_spec.allowed_actions:
+        return ToolResult(
+            ok=False,
+            summary=f"当前位于「{wb_spec.name}」，无法执行招聘域写动作 '{act_name}'。",
+            hint="请引导用户切换至「智筛 · 简历筛选工作台」后再执行该招聘操作。",
+        )
+
     decision = decide_action_policy(defn.risk, ctx)
     if decision == "deny":
         return ToolResult(
@@ -398,12 +419,20 @@ class MemoryReadArgs(BaseModel):
     roles=ALL_ROLES,
     domain="supervisor",
 )
-async def tool_memory_read(args: MemoryReadArgs, _ctx: RunContext) -> ToolResult:
+async def tool_memory_read(args: MemoryReadArgs, ctx: RunContext) -> ToolResult:
+    cur_ws = ctx.workspace_id or "hiring"
     pool = await get_db_pool()
     async with pool.acquire() as conn:
         rows = await conn.fetch(
-            "SELECT mem_key, mem_value, updated_at FROM agent_memories WHERE scope = $1 ORDER BY updated_at DESC LIMIT 20",
+            """
+            SELECT mem_key, mem_value, updated_at
+            FROM agent_memories
+            WHERE scope = $1 AND workspace_id IN ('global', $2)
+            ORDER BY updated_at DESC
+            LIMIT 20
+            """,
             args.scope,
+            cur_ws,
         )
     items = {r["mem_key"]: r["mem_value"] for r in rows}
     return ToolResult(ok=True, summary=f"读取到 {len(items)} 条办公偏好记忆", data={"memories": items})
@@ -650,6 +679,8 @@ async def tool_lark_cli(args: LarkCliArgs, ctx: RunContext) -> ToolResult:
 class SupervisorGraphState(TypedDict, total=False):
     run_id: str
     thread_id: str
+    workspace_id: WorkbenchId
+    system_role: str | None
     role_mode: RoleMode
     view_epoch: int
     execution_mode: ExecutionMode
@@ -753,6 +784,22 @@ def _synthesize_direct_brief(user_message: str, final_text: str) -> str:
 
 
 def _build_supervisor_system_prompt(ctx: RunContext) -> str:
+    if ctx.workspace_id == "general":
+        return (
+            "你是 OmniWork「智能工作」默认办公工作台的通用 AI 助手。\n"
+            f"当前上下文：上传附件 fileIds={ctx.file_ids}。\n\n"
+            "【核心能力与分域边界】\n"
+            "1. 你专注服务日常通用办公场景（思考与规划过程也请尽量使用简洁中文）：\n"
+            "   - 日常问候、方案策划、周报撰写、文案润色、代码与技术解答 -> 直接高质量回答，无需调用工具；\n"
+            "   - 查询企业规章制度（试用期、社保公积金、年假考勤、内推福利、职级与办公规范）或联网检索最新行业信息 -> delegate 给 `research`；\n"
+            "   - 读取和分析用户上传的办公文档、PDF、Word、Excel/CSV 数据表或图片截图 -> delegate 给 `data`；\n"
+            "   - 连接操作飞书（查日程/任务/云盘/群消息/文档，仅限已授权管理账号）-> 调用 `lark_cli`；\n"
+            "   - 当前工作台不处理简历筛选、候选人打分、招聘漏斗、面试邀约或 Offer 审批；如用户提出招聘相关需求，请礼貌引导其通过左上角切换到「智筛 · 简历筛选工作台」继续处理，严禁调用招聘域子智能体。\n"
+            "2. 多步骤分析、表格深度整理或文档/网页生成任务可调用 `plan_tasks` 展示 3~5 条简短中文步骤；简单问答无需规划。\n"
+            "3. 若用户要求生成网页或独立 Markdown 文档，请用标准代码块包裹完整源码（```html 或 ```markdown），以便前端自动提供实时预览与下载。\n"
+            "4. 面向用户的表达通俗正式、结构清晰，不要暴露内部代码名或技术黑话，严禁在输出中使用表情符号（Emoji）或颜文字。"
+        )
+
     mode_cn = "自动执行" if ctx.execution_mode == "turbo" else "帮我批准"
     role_desc = (
         f"HR 管理员（当前审批模式：{mode_cn}）"
@@ -808,6 +855,8 @@ def _hydrate_ctx_from_state(state: SupervisorGraphState, bearer_token: str | Non
         thread_id=state["thread_id"],
         role_mode=state["role_mode"],
         view_epoch=int(state["view_epoch"]),
+        workspace_id=normalize_workbench_id(state.get("workspace_id"), default="hiring"),
+        system_role=state.get("system_role"),
         execution_mode=state.get("execution_mode", "review"),
         authenticated_user=state.get("authenticated_user"),
         token_jti=state.get("token_jti"),
@@ -854,6 +903,12 @@ async def _deterministic_supervisor_fallback(user_msg: str, ctx: RunContext) -> 
     if any(k in msg for k in ("试用期", "五险一金", "公积金", "年假", "考勤", "内推", "职级", "公司制度")):
         res = await _run_single_delegation("research", msg, "检索企业制度知识库", ctx)
         return f"### 企业规章制度检索结果\n\n{res.data.get('conclusion') or res.summary}"
+    if ctx.workspace_id == "general":
+        res = await _run_single_delegation("research", msg, "检索企业制度或公开信息", ctx)
+        conclusion = str(res.data.get("conclusion") or "").strip()
+        if conclusion:
+            return f"### 智能工作分析结果\n\n{conclusion}"
+        return "当前云端推理模型暂不可用，请稍后重试；你也可以上传办公文档或表格附件让我离线解析统计，或查询企业制度库。"
     if any(k in msg for k in ("漏斗", "瓶颈", "岗位列表", "在招岗位")):
         res = await _run_single_delegation("job", msg, "查询岗位与漏斗", ctx)
         return f"### 岗位与漏斗分析\n\n{res.data.get('conclusion') or res.summary}"
@@ -1320,6 +1375,7 @@ async def stream_supervisor_run(
     user_message: str,
     req_ctx: RequestContext,
     bearer_token: str | None,
+    workspace_id: str = "hiring",
     active_job_id: str | None = None,
     active_candidate_id: str | None = None,
     selected_candidate_ids: list[str] | None = None,
@@ -1329,18 +1385,58 @@ async def stream_supervisor_run(
 ) -> AsyncIterator[str]:
     """
     统一驱动【全新问答】与【挂起恢复 (resume_command_payload != None)】的 SSE 事件流：
-    依次推送 status / plan / agent_step / tool_call / tool_result / approval_required / action_executed / delta / citations / done。
+    依次推送 status / plan / agent_step / tool_call / tool_result / approval_required / action_executed / workbench_handoff / delta / citations / done。
     """
     t0 = time.perf_counter()
     tid = (thread_id or "").strip() or f"th_{uuid4().hex[:12]}"
+    ws_id: WorkbenchId = normalize_workbench_id(workspace_id, default="hiring")
     role_mode: RoleMode = "hr_admin" if req_ctx.is_admin else "interviewer_blind"
     mode_info = await get_execution_mode_for_jti(role_mode, req_ctx.token_jti)
     exec_mode: ExecutionMode = (
         "turbo" if (role_mode == "hr_admin" and auto_execute_internal) else mode_info["mode"]
     )
 
-    # 1. 送模脱敏边界提示：外部大模型通道不接收原始手机号/邮箱/身份证号，引导在工作台候选人卡片或详情中直接查看
-    if resume_command_payload is None and _PII_PROBE_RE.search(user_message or ""):
+    # 0. 默认通用工作台识别到明确招聘/简历筛选诉求时，温和推送跨工作台一键切换卡，严禁跨台越界处理
+    if (
+        ws_id == "general"
+        and resume_command_payload is None
+        and _HIRING_INTENT_HANDOFF_RE.search(user_message or "")
+    ):
+        can_hiring = req_ctx.can_access_hiring
+        handoff_payload = {
+            "targetWorkbench": "hiring",
+            "targetName": "智筛 · 简历筛选工作台",
+            "canAccess": can_hiring,
+            "prompt": (user_message or "").strip(),
+            "reason": (
+                "该任务属于简历筛选与招聘流程管理，建议切换至「智筛 · 简历筛选工作台」继续处理。"
+                if can_hiring
+                else "该任务属于招聘业务范围，当前账号暂未开通「智筛 · 简历筛选工作台」访问权限。"
+            ),
+        }
+        yield _sse("workbench_handoff", handoff_payload)
+        guide_text = (
+            "这项任务涉及简历筛选或招聘业务管理，当前所在的「智能工作」仅处理通用办公场景。\n\n"
+            "点击下方按钮即可一键切换至 **「智筛 · 简历筛选工作台」** 并自动带入你的问题继续处理。"
+            if can_hiring
+            else "这项任务涉及简历筛选或招聘业务管理，当前账号仅开通了「智能工作」默认工作台，暂未开通 **「智筛 · 简历筛选工作台」** 权限。如需参与招聘协作，请联系系统管理员为你分配对应角色。"
+        )
+        yield _sse("delta", {"text": guide_text})
+        yield _sse(
+            "done",
+            {
+                "threadId": tid,
+                "status": "completed",
+                "executionMode": exec_mode,
+                "steps": 0,
+                "tokens": 0,
+                "latencyMs": round((time.perf_counter() - t0) * 1000.0, 1),
+            },
+        )
+        return
+
+    # 1. 送模脱敏边界提示（仅在招聘工作台生效）：外部大模型通道不接收原始手机号/邮箱/身份证号
+    if ws_id == "hiring" and resume_command_payload is None and _PII_PROBE_RE.search(user_message or ""):
         refusal = (
             "### 隐私脱敏说明\n\n"
             "为保障候选人隐私安全，简历送入外部大模型分析前已自动完成脱敏处理，因此智能体对话通道无法直接读取手机号、邮箱或证件号。\n\n"
@@ -1365,16 +1461,22 @@ async def stream_supervisor_run(
     if resume_command_payload is not None:
         run_id = UUID(str(resume_command_payload["run_id"]))
         async with pool.acquire() as conn:
-            await conn.execute("UPDATE agent_runs SET status = 'running' WHERE id = $1", run_id)
+            row_ws = await conn.fetchval(
+                "UPDATE agent_runs SET status = 'running' WHERE id = $1 RETURNING workspace_id",
+                run_id,
+            )
+            if row_ws:
+                ws_id = normalize_workbench_id(str(row_ws), default=ws_id)
     else:
         async with pool.acquire() as conn:
             run_id = await conn.fetchval(
                 """
-                INSERT INTO agent_runs (thread_id, role_mode, user_id, view_epoch, token_jti, execution_mode, user_message, status)
-                VALUES ($1, $2, $3, $4, $5, $6, $7, 'running')
+                INSERT INTO agent_runs (thread_id, workspace_id, role_mode, user_id, view_epoch, token_jti, execution_mode, user_message, status)
+                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'running')
                 RETURNING id
                 """,
                 tid,
+                ws_id,
                 role_mode,
                 req_ctx.operator_uuid,
                 req_ctx.view_epoch,
@@ -1396,14 +1498,16 @@ async def stream_supervisor_run(
             thread_id=tid,
             role_mode=role_mode,
             view_epoch=req_ctx.view_epoch,
+            workspace_id=ws_id,
+            system_role=req_ctx.system_role,
             execution_mode=exec_mode,
             authenticated_user=req_ctx.authenticated_user if req_ctx.is_admin else None,
             token_jti=req_ctx.token_jti if req_ctx.is_admin else None,
             bearer_token=bearer_token if req_ctx.is_admin else None,
             run_id=run_id,
-            active_job_id=active_job_id,
-            active_candidate_id=active_candidate_id,
-            selected_candidate_ids=list(selected_candidate_ids or [])[:5],
+            active_job_id=active_job_id if ws_id == "hiring" else None,
+            active_candidate_id=active_candidate_id if ws_id == "hiring" else None,
+            selected_candidate_ids=list(selected_candidate_ids or [])[:5] if ws_id == "hiring" else [],
             file_ids=list(file_ids or []),
         )
         hist = await _load_thread_history(role_mode, req_ctx.view_epoch, tid)
@@ -1415,13 +1519,15 @@ async def stream_supervisor_run(
         graph_input: Any = {
             "run_id": str(run_id),
             "thread_id": tid,
+            "workspace_id": ws_id,
+            "system_role": req_ctx.system_role,
             "role_mode": role_mode,
             "view_epoch": req_ctx.view_epoch,
             "execution_mode": exec_mode,
             "authenticated_user": temp_ctx.authenticated_user,
             "token_jti": temp_ctx.token_jti,
-            "active_job_id": active_job_id,
-            "active_candidate_id": active_candidate_id,
+            "active_job_id": temp_ctx.active_job_id,
+            "active_candidate_id": temp_ctx.active_candidate_id,
             "selected_candidate_ids": temp_ctx.selected_candidate_ids,
             "file_ids": temp_ctx.file_ids,
             "user_message": user_message.strip(),

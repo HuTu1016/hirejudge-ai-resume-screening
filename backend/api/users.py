@@ -67,7 +67,7 @@ async def list_users(
                 SELECT id, username, display_name, department, role, is_active, last_login_at, created_at
                 FROM users
                 ORDER BY
-                    CASE role WHEN 'admin' THEN 1 WHEN 'hr' THEN 2 WHEN 'approver' THEN 3 ELSE 4 END,
+                    CASE role WHEN 'admin' THEN 1 WHEN 'hr' THEN 2 WHEN 'approver' THEN 3 WHEN 'interviewer' THEN 4 ELSE 5 END,
                     created_at ASC
                 """
             )

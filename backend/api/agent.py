@@ -41,6 +41,7 @@ from core.config import get_settings
 from core.exceptions import HireJudgeError
 from core.openapi_docs import TAG_AGENT, build_error_responses
 from core.security import RequestContext, extract_bearer_token, get_request_context, require_hr_admin
+from core.workbenches import assert_workbench_accessible, normalize_workbench_id, normalize_workspace_scope
 from db.cache import cache_client
 from db.pool import get_db_pool
 from schemas.common import CamelModel
@@ -86,6 +87,7 @@ async def _enforce_agent_rate_limit(client_key: str) -> None:
 
 class AgentChatRequest(CamelModel):
     thread_id: str | None = Field(default=None, max_length=64, description="多轮会话与检查点线程 ID")
+    workspace_id: str = Field(default="hiring", max_length=32, description="所属工作台标识：general（智能工作）或 hiring（智筛招聘）")
     message: str = Field(..., min_length=1, max_length=6000, description="用户任务或提问内容")
     job_id: str | None = Field(default=None, description="当前选中的岗位 UUID（可选）")
     candidate_id: str | None = Field(default=None, description="当前打开核验抽屉的候选人 UUID（可选）")
@@ -140,6 +142,7 @@ class AgentFileListItem(CamelModel):
 
 class AgentThreadSummaryItem(CamelModel):
     thread_id: str = Field(..., description="会话线程 ID")
+    workspace_id: str = Field(default="hiring", description="归属工作台标识")
     title: str = Field(..., description="会话标题（首条提问摘要）")
     last_message_preview: str = Field(default="", description="最近一轮回复摘要")
     turn_count: int = Field(default=0, description="对话轮数")
@@ -231,6 +234,7 @@ class AgentThreadDetailResponse(CamelModel):
 class AgentMemoryItem(CamelModel):
     id: str = Field(..., description="偏好记忆 UUID")
     scope: str = Field(..., description="作用范围")
+    workspace_id: str = Field(default="global", description="所属工作台：global / general / hiring")
     mem_key: str = Field(..., description="偏好键名")
     mem_value: str = Field(..., description="偏好内容")
     updated_by: str = Field(..., description="更新人")
@@ -239,6 +243,7 @@ class AgentMemoryItem(CamelModel):
 
 class AgentMemoryUpsertRequest(CamelModel):
     scope: str = Field(default="global", min_length=1, max_length=64, description="作用范围（默认 global）")
+    workspace_id: str = Field(default="global", max_length=32, description="所属工作台：global / general / hiring")
     mem_key: str = Field(..., min_length=1, max_length=120, description="偏好键名")
     mem_value: str = Field(..., min_length=1, max_length=2000, description="偏好内容（严禁包含人口学偏见或明文 PII）")
 
@@ -247,6 +252,7 @@ class KbDocumentItem(CamelModel):
     id: str = Field(..., description="知识库文档 UUID")
     title: str = Field(..., description="制度或手册标题")
     category: str = Field(..., description="分类标识")
+    workspace_id: str = Field(default="global", description="所属工作台：global / general / hiring")
     source_name: str = Field(..., description="来源名称")
     chunk_count: int = Field(..., description="512 维向量切片数量")
     uploaded_by: str = Field(..., description="上传人")
@@ -270,6 +276,7 @@ class KbDocumentCreateRequest(CamelModel):
     title: str = Field(..., min_length=2, max_length=200, description="企业制度或手册标题")
     content_text: str = Field(..., min_length=10, max_length=60000, description="文档正文内容")
     category: str = Field(default="hr_policy", max_length=64, description="分类标识")
+    workspace_id: str = Field(default="global", max_length=32, description="所属工作台：global / general / hiring")
 
 
 @router.post(
@@ -289,8 +296,10 @@ async def agent_chat_stream(
     authorization: str | None = Header(default=None, alias="Authorization"),
     ctx: RequestContext = Depends(get_request_context),
 ) -> StreamingResponse:
+    ws_id = normalize_workbench_id(body.workspace_id, default="hiring")
+    assert_workbench_accessible(ctx, ws_id)
     client_ip = request.client.host if request.client else "unknown"
-    await _enforce_agent_rate_limit(f"{client_ip}:{ctx.role_mode}:{body.thread_id or 'new'}")
+    await _enforce_agent_rate_limit(f"{client_ip}:{ctx.role_mode}:{ws_id}:{body.thread_id or 'new'}")
     bearer = extract_bearer_token(authorization)
 
     gen = stream_supervisor_run(
@@ -298,6 +307,7 @@ async def agent_chat_stream(
         user_message=body.message,
         req_ctx=ctx,
         bearer_token=bearer,
+        workspace_id=ws_id,
         active_job_id=body.job_id,
         active_candidate_id=body.candidate_id,
         selected_candidate_ids=body.selected_candidate_ids,
@@ -488,8 +498,16 @@ async def upload_agent_file_endpoint(
 )
 async def list_agent_threads_endpoint(
     limit: int = Query(default=30, ge=1, le=100, description="最多返回的会话条数"),
+    workspace_id: str | None = Query(default=None, description="可选工作台过滤：general / hiring"),
     ctx: RequestContext = Depends(get_request_context),
 ) -> list[AgentThreadSummaryItem]:
+    ws_filter: str | None = None
+    if workspace_id is not None and workspace_id.strip():
+        ws_filter = normalize_workbench_id(workspace_id, default="hiring")
+        assert_workbench_accessible(ctx, ws_filter)
+    elif not ctx.can_access_hiring:
+        ws_filter = "general"
+
     role_mode = "hr_admin" if ctx.is_admin else "interviewer_blind"
     uid = ctx.operator_uuid
     include_legacy = ctx.is_sys_admin
@@ -501,10 +519,12 @@ async def list_agent_threads_endpoint(
                 SELECT * FROM agent_runs
                 WHERE role_mode = $1
                   AND (user_id = $3 OR ($4::boolean AND user_id IS NULL))
+                  AND ($5::text IS NULL OR workspace_id = $5)
             ),
             grouped AS (
                 SELECT
                     thread_id,
+                    MAX(workspace_id) AS workspace_id,
                     COUNT(*)::int AS turn_count,
                     MIN(created_at) AS first_created_at,
                     MAX(updated_at) AS last_updated_at
@@ -534,6 +554,7 @@ async def list_agent_threads_endpoint(
             )
             SELECT
                 g.thread_id,
+                g.workspace_id,
                 f.user_message AS first_question,
                 l.final_answer AS last_answer,
                 l.status AS last_status,
@@ -552,8 +573,9 @@ async def list_agent_threads_endpoint(
             limit,
             uid,
             include_legacy,
+            ws_filter,
         )
-        pinned_ids = await load_pinned_thread_ids(conn, role_mode)
+        pinned_ids = await load_pinned_thread_ids(conn, role_mode, workspace_id=ws_filter)
         titles_map = await load_thread_titles(conn, role_mode)
 
     pinned_order = {tid: idx for idx, tid in enumerate(pinned_ids)}
@@ -570,6 +592,7 @@ async def list_agent_threads_endpoint(
         items.append(
             AgentThreadSummaryItem(
                 thread_id=tid,
+                workspace_id=str(r["workspace_id"] or "hiring"),
                 title=title or "未命名会话",
                 last_message_preview=preview,
                 turn_count=int(r["turn_count"] or 0),
@@ -605,20 +628,21 @@ async def pin_agent_thread_endpoint(
     include_legacy = ctx.is_sys_admin
     pool = await get_db_pool()
     async with pool.acquire() as conn:
-        exists = await conn.fetchval(
-            "SELECT 1 FROM agent_runs WHERE thread_id = $1 AND role_mode = $2 AND (user_id = $3 OR ($4::boolean AND user_id IS NULL)) LIMIT 1",
+        row_ws = await conn.fetchval(
+            "SELECT workspace_id FROM agent_runs WHERE thread_id = $1 AND role_mode = $2 AND (user_id = $3 OR ($4::boolean AND user_id IS NULL)) ORDER BY created_at DESC LIMIT 1",
             thread_id,
             role_mode,
             uid,
             include_legacy,
         )
-        if not exists:
+        if not row_ws:
             raise HireJudgeError(404, "历史会话不存在或无权操作", "THREAD_NOT_FOUND")
-        pinned_ids = await load_pinned_thread_ids(conn, role_mode)
+        ws_key = str(row_ws)
+        pinned_ids = await load_pinned_thread_ids(conn, role_mode, workspace_id=ws_key)
         pinned_ids = [tid for tid in pinned_ids if tid != thread_id]
         if body.pinned:
             pinned_ids.insert(0, thread_id)
-        await save_pinned_thread_ids(conn, role_mode, pinned_ids)
+        await save_pinned_thread_ids(conn, role_mode, pinned_ids, workspace_id=ws_key)
     return {"threadId": thread_id, "pinned": body.pinned}
 
 
@@ -888,6 +912,13 @@ async def delete_agent_thread_endpoint(
     include_legacy = ctx.is_sys_admin
     pool = await get_db_pool()
     async with pool.acquire() as conn:
+        ws_row = await conn.fetchval(
+            "SELECT workspace_id FROM agent_runs WHERE thread_id = $1 AND role_mode = $2 AND (user_id = $3 OR ($4::boolean AND user_id IS NULL)) LIMIT 1",
+            thread_id,
+            role_mode,
+            uid,
+            include_legacy,
+        )
         res = await conn.execute(
             "DELETE FROM agent_runs WHERE thread_id = $1 AND role_mode = $2 AND (user_id = $3 OR ($4::boolean AND user_id IS NULL))",
             thread_id,
@@ -896,11 +927,13 @@ async def delete_agent_thread_endpoint(
             include_legacy,
         )
         if res != "DELETE 0":
-            pinned_ids = await load_pinned_thread_ids(conn, role_mode)
-            if thread_id in pinned_ids:
-                await save_pinned_thread_ids(
-                    conn, role_mode, [tid for tid in pinned_ids if tid != thread_id]
-                )
+            ws_key = str(ws_row) if ws_row else None
+            for kws in {ws_key, None}:
+                pinned_ids = await load_pinned_thread_ids(conn, role_mode, workspace_id=kws)
+                if thread_id in pinned_ids:
+                    await save_pinned_thread_ids(
+                        conn, role_mode, [tid for tid in pinned_ids if tid != thread_id], workspace_id=kws
+                    )
             await delete_thread_title(conn, role_mode, thread_id)
     if res == "DELETE 0":
         raise HireJudgeError(404, "历史会话不存在或无权删除", "THREAD_NOT_FOUND")
@@ -950,23 +983,30 @@ async def list_agent_files_endpoint(
     response_model=list[AgentMemoryItem],
 )
 async def list_agent_memories_endpoint(
-    _ctx: RequestContext = Depends(get_request_context),
+    workspace_id: str | None = Query(default=None, description="可选工作台过滤：global / general / hiring"),
+    ctx: RequestContext = Depends(get_request_context),
 ) -> list[AgentMemoryItem]:
+    ws_filter = normalize_workspace_scope(workspace_id) if (workspace_id and workspace_id.strip()) else None
     pool = await get_db_pool()
     async with pool.acquire() as conn:
         rows = await conn.fetch(
             """
-            SELECT id::text AS id, scope, mem_key, mem_value, updated_by, updated_at
+            SELECT id::text AS id, scope, workspace_id, mem_key, mem_value, updated_by, updated_at
             FROM agent_memories
             WHERE scope <> ALL($1::text[])
+              AND ($2::text IS NULL OR workspace_id = $2)
+              AND ($3::boolean OR workspace_id <> 'hiring')
             ORDER BY updated_at DESC
             """,
             list(RESERVED_MEMORY_SCOPES),
+            ws_filter,
+            ctx.can_access_hiring,
         )
     return [
         AgentMemoryItem(
             id=r["id"],
             scope=r["scope"],
+            workspace_id=str(r["workspace_id"] or "global"),
             mem_key=r["mem_key"],
             mem_value=r["mem_value"],
             updated_by=r["updated_by"],
@@ -992,18 +1032,20 @@ async def upsert_agent_memory_endpoint(
     ok, reason = validate_memory_bias_free(body.mem_key.strip(), body.mem_value.strip())
     if not ok:
         raise HireJudgeError(422, reason or "偏好内容未通过合规偏见校验", "MEMORY_POLICY_BLOCKED")
+    ws_scope = normalize_workspace_scope(body.workspace_id, default="global")
 
     pool = await get_db_pool()
     async with pool.acquire() as conn:
         row = await conn.fetchrow(
             """
-            INSERT INTO agent_memories (scope, mem_key, mem_value, updated_by)
-            VALUES ($1, $2, $3, $4)
+            INSERT INTO agent_memories (scope, workspace_id, mem_key, mem_value, updated_by)
+            VALUES ($1, $2, $3, $4, $5)
             ON CONFLICT (scope, mem_key)
-            DO UPDATE SET mem_value = EXCLUDED.mem_value, updated_by = EXCLUDED.updated_by, updated_at = NOW()
-            RETURNING id::text AS id, scope, mem_key, mem_value, updated_by, updated_at
+            DO UPDATE SET workspace_id = EXCLUDED.workspace_id, mem_value = EXCLUDED.mem_value, updated_by = EXCLUDED.updated_by, updated_at = NOW()
+            RETURNING id::text AS id, scope, workspace_id, mem_key, mem_value, updated_by, updated_at
             """,
             body.scope.strip(),
+            ws_scope,
             body.mem_key.strip(),
             body.mem_value.strip(),
             ctx.authenticated_user or "hr_admin",
@@ -1011,6 +1053,7 @@ async def upsert_agent_memory_endpoint(
     return AgentMemoryItem(
         id=row["id"],
         scope=row["scope"],
+        workspace_id=str(row["workspace_id"] or "global"),
         mem_key=row["mem_key"],
         mem_value=row["mem_value"],
         updated_by=row["updated_by"],
@@ -1078,19 +1121,32 @@ async def download_agent_file_endpoint(
     response_model=list[KbDocumentItem],
 )
 async def list_kb_documents_endpoint(
-    _ctx: RequestContext = Depends(get_request_context),
+    workspace_id: str | None = Query(default=None, description="可选工作台作用域过滤：global / general / hiring"),
+    ctx: RequestContext = Depends(get_request_context),
 ) -> list[KbDocumentItem]:
     await _ensure_default_kb_seeded()
+    ws_filter = normalize_workspace_scope(workspace_id) if (workspace_id and workspace_id.strip()) else None
+    if ws_filter == "hiring" and not ctx.can_access_hiring:
+        raise HireJudgeError(403, "当前账号无权查看招聘专属制度文档", "FORBIDDEN_WORKBENCH_ACCESS")
     pool = await get_db_pool()
     async with pool.acquire() as conn:
         rows = await conn.fetch(
-            "SELECT id::text AS id, title, category, source_name, chunk_count, uploaded_by, content_text, created_at FROM kb_documents ORDER BY created_at DESC"
+            """
+            SELECT id::text AS id, title, category, workspace_id, source_name, chunk_count, uploaded_by, content_text, created_at
+            FROM kb_documents
+            WHERE ($1::text IS NULL OR workspace_id = $1)
+              AND ($2::boolean OR workspace_id <> 'hiring')
+            ORDER BY created_at DESC
+            """,
+            ws_filter,
+            ctx.can_access_hiring,
         )
     return [
         KbDocumentItem(
             id=r["id"],
             title=r["title"],
             category=r["category"],
+            workspace_id=str(r["workspace_id"] or "global"),
             source_name=r["source_name"],
             chunk_count=int(r["chunk_count"] or 0),
             uploaded_by=r["uploaded_by"],
@@ -1113,10 +1169,12 @@ async def create_kb_document_endpoint(
     body: KbDocumentCreateRequest,
     ctx: RequestContext = Depends(require_hr_admin),
 ) -> KbDocumentItem:
+    ws_scope = normalize_workspace_scope(body.workspace_id, default="global")
     res = await ingest_kb_document_to_db(
         title=body.title,
         content_text=body.content_text,
         category=body.category,
+        workspace_id=ws_scope,
         source_name="admin_api",
         uploaded_by=ctx.authenticated_user or "hr_admin",
     )
@@ -1127,6 +1185,7 @@ async def create_kb_document_endpoint(
         id=str(r["id"]),
         title=r["title"],
         category=r["category"],
+        workspace_id=str(r["workspace_id"] or "global"),
         source_name=r["source_name"],
         chunk_count=int(r["chunk_count"] or 0),
         uploaded_by=r["uploaded_by"],

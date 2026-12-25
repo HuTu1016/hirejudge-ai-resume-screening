@@ -15,13 +15,14 @@ import {
 import { Button } from '@/components/ui/button'
 
 const ROLE_LABELS: Record<SystemRole, { label: string; desc: string }> = {
-  admin: { label: '系统管理员', desc: '全量权限、账号配置、安全词库与审计' },
-  hr: { label: '招聘 HR', desc: '岗位管理、简历上传、解敏、约面与人才库' },
-  interviewer: { label: '业务面试官', desc: '查看已分配岗位候选人实名与简历，参与出题与面评' },
-  approver: { label: '审批主管', desc: '查看负责岗位漏斗、专职审批/驳回 Offer' },
+  admin: { label: '系统管理员', desc: '全平台权限、工作台授权、账号配置、安全词库与审计' },
+  hr: { label: '招聘 HR', desc: '智能工作 + 智筛招聘全权限（岗位管理、简历筛选、约面与人才库）' },
+  interviewer: { label: '业务面试官', desc: '智能工作 + 已分配招聘岗位候选人查看、出题与面评' },
+  approver: { label: '审批主管', desc: '智能工作 + 负责岗位漏斗与专职 Offer 审批/驳回' },
+  member: { label: '普通成员', desc: '仅使用「智能工作」默认工作台与通用企业知识库（不可访问招聘数据）' },
 }
 
-/** 系统管理员专属：企业四角色账号与权限管理视图 */
+/** 系统管理员专属：企业五角色账号与工作台权限管理视图 */
 export function UserManagementView() {
   const queryClient = useQueryClient()
   const { role, viewEpoch, currentUser, showToast } = useWorkbenchStore()
@@ -159,7 +160,7 @@ export function UserManagementView() {
   const users = usersQuery.data ?? []
 
   return (
-    <div className="space-y-4">
+    <div className="min-w-0 flex-1 space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#e4e5e9] bg-[#fafafa] px-4 py-3">
         <div className="flex items-center gap-2.5 text-xs text-[#52525b]">
           <Shield size={15} className="text-[#18181b]" aria-hidden />
@@ -179,14 +180,14 @@ export function UserManagementView() {
 
       <section className="panel">
         <div className="table-scroll">
-          <table className="cw-table">
+          <table className="cw-table is-compact w-full table-fixed">
             <colgroup>
-              <col style={{ width: '190px' }} />
-              <col style={{ width: '150px' }} />
-              <col style={{ width: '130px' }} />
-              <col style={{ width: '96px' }} />
-              <col style={{ width: 'auto' }} />
-              <col style={{ width: '160px' }} />
+              <col style={{ width: '24%' }} />
+              <col style={{ width: '15%' }} />
+              <col style={{ width: '16%' }} />
+              <col style={{ width: '11%' }} />
+              <col style={{ width: '18%' }} />
+              <col style={{ width: '16%' }} />
             </colgroup>
             <thead>
               <tr>

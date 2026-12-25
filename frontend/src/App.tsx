@@ -8,6 +8,7 @@ import {
   ChevronDown,
   Clock,
   Columns2,
+  ExternalLink,
   FileText,
   Inbox,
   LogOut,
@@ -34,14 +35,23 @@ import {
   fetchCandidateDetail,
   fetchCandidateFeed,
   fetchJobs,
+  fetchWorkbenches,
   updateJobStatus,
+  updateWorkbenchPreferences,
   uploadResumeBatch,
 } from '@/api/hirejudge'
 import { getMemoryAdminToken } from '@/api/auth-token'
 import { DIMENSION_LABELS, SYSTEM_ROLE_LABELS } from '@/constants/labels'
 import { useWorkbenchStore, type WorkspaceView } from '@/stores/workbench-store'
 import { useWorkbenchHotkeys } from '@/hooks/use-workbench-hotkeys'
-import type { JobProfile, RecommendationTier } from '@/types/hirejudge'
+import type { JobProfile, RecommendationTier, WorkbenchId } from '@/types/hirejudge'
+import {
+  WORKBENCH_REGISTRY,
+  canRoleAccessWorkbench,
+  parseWorkbenchFromPath,
+} from '@/workbenches/registry'
+import { WorkbenchSwitcher } from '@/components/workbench/WorkbenchSwitcher'
+import { WorkbenchCatalogDialog } from '@/components/workbench/WorkbenchCatalogDialog'
 import { CandidateWorkspace } from '@/components/workbench/CandidateWorkspace'
 import { QueueIsland } from '@/components/workbench/QueueIsland'
 import { VerifyDrawer } from '@/components/workbench/VerifyDrawer'
@@ -136,7 +146,7 @@ export default function App() {
             { preserveEpoch: true }
           )
           if (window.location.pathname.startsWith('/login')) {
-            window.history.replaceState(null, '', '/workbench')
+            window.history.replaceState(null, '', '/')
           }
         } else {
           markAuthAnonymous()
@@ -190,6 +200,8 @@ function WorkbenchShell() {
     systemRole,
     currentUser,
     viewEpoch,
+    activeWorkbench,
+    pinnedWorkbenches,
     activeWorkspaceView,
     offerCenterTab,
     activeJobId,
@@ -203,6 +215,8 @@ function WorkbenchShell() {
     toastMessage,
     toastAction,
     returnToCandidate,
+    setActiveWorkbench,
+    setWorkbenchPrefs,
     setActiveJobId,
     openDrawer,
     setActiveEvidenceIndex,
@@ -218,15 +232,18 @@ function WorkbenchShell() {
     setOfferCenterTab,
     setJobCreateDialogOpen,
     openJobEditDialog,
+    openCopilotWithPrompt,
     logoutSession,
   } = useWorkbenchStore()
 
   const isSysAdmin = systemRole === 'admin'
+  const canAccessHiring = canRoleAccessWorkbench(systemRole, 'hiring')
+  const isHiringWorkbench = activeWorkbench === 'hiring' && canAccessHiring
   const canManageJobs = systemRole === 'admin' || systemRole === 'hr'
   const canViewOffers = systemRole === 'admin' || systemRole === 'hr' || systemRole === 'approver'
   const canViewTalentPool = systemRole === 'admin' || systemRole === 'hr'
   const canViewGovernance = systemRole === 'admin'
-  const canViewKnowledge = systemRole === 'admin' || systemRole === 'hr' || systemRole === 'interviewer'
+  const canViewKnowledge = Boolean(systemRole)
   const roleLabel = systemRole ? SYSTEM_ROLE_LABELS[systemRole] : '访客'
 
   const searchInputRef = React.useRef<HTMLInputElement>(null)
@@ -237,6 +254,8 @@ function WorkbenchShell() {
   const [sidebarKeyword, setSidebarKeyword] = React.useState('')
   const [inspectorOpen, setInspectorOpen] = React.useState(false)
   const [authOpen, setAuthOpen] = React.useState(false)
+  const [catalogOpen, setCatalogOpen] = React.useState(false)
+  const [workbenchBusy, setWorkbenchBusy] = React.useState(false)
   const [rulesViewOpen, setRulesViewOpen] = React.useState(false)
   const [newChat, setNewChat] = React.useState(0)
   const [threadRequest, setThreadRequest] = React.useState<{ id: string; seq: number } | null>(null)
@@ -293,15 +312,48 @@ function WorkbenchShell() {
     document.getElementById('theme-color-meta')?.setAttribute('content', '#ffffff')
   }, [])
 
-  // 1. 拉取在招与已归档岗位列表
+  // 0. 拉取当前账号的工作台目录与个人钉选偏好
+  const workbenchesQuery = useQuery({
+    queryKey: ['workbenches', currentUser?.id, viewEpoch],
+    queryFn: ({ signal }) => fetchWorkbenches({ signal, roleMode: role, viewEpoch }),
+  })
+
+  React.useEffect(() => {
+    const data = workbenchesQuery.data
+    if (!data) return
+    setWorkbenchPrefs(data.pinned, data.lastWorkbench)
+  }, [workbenchesQuery.data, setWorkbenchPrefs])
+
+  // 动态同步浏览器标签标题与前进/后退路由
+  React.useEffect(() => {
+    const meta = WORKBENCH_REGISTRY[activeWorkbench]
+    document.title =
+      activeWorkbench === 'hiring'
+        ? `${meta.name} — OmniWork`
+        : `${meta.name} (${meta.subtitle})`
+  }, [activeWorkbench])
+
+  React.useEffect(() => {
+    const onPopState = () => {
+      const target = parseWorkbenchFromPath(window.location.pathname)
+      if (target && target !== useWorkbenchStore.getState().activeWorkbench) {
+        setActiveWorkbench(target, { syncUrl: false })
+      }
+    }
+    window.addEventListener('popstate', onPopState)
+    return () => window.removeEventListener('popstate', onPopState)
+  }, [setActiveWorkbench])
+
+  // 1. 拉取在招与已归档岗位列表（仅在招聘工作台激活时请求，默认通用工作台零招聘请求）
   const jobsQuery = useQuery({
     queryKey: ['jobs', 'active', role, viewEpoch],
+    enabled: isHiringWorkbench,
     queryFn: ({ signal }) => fetchJobs({ signal, roleMode: role, viewEpoch }, 'active'),
   })
 
   const archivedJobsQuery = useQuery({
     queryKey: ['jobs', 'archived', role, viewEpoch],
-    enabled: activeWorkspaceView === 'screening' && canManageJobs,
+    enabled: isHiringWorkbench && activeWorkspaceView === 'screening' && canManageJobs,
     queryFn: ({ signal }) => fetchJobs({ signal, roleMode: role, viewEpoch }, 'archived'),
   })
 
@@ -337,10 +389,10 @@ function WorkbenchShell() {
     ? (selectedArchivedJobId ?? archivedJobs[0]?.id ?? null)
     : selectedJobId
 
-  // 2. 拉取当前展示岗位的聚合看板
+  // 2. 拉取当前展示岗位的聚合看板（仅招聘工作台激活时请求）
   const feedQuery = useQuery({
     queryKey: ['candidateFeed', viewingJobId, role, viewEpoch],
-    enabled: Boolean(viewingJobId),
+    enabled: isHiringWorkbench && Boolean(viewingJobId),
     queryFn: ({ signal }) =>
       fetchCandidateFeed(viewingJobId!, { signal, roleMode: role, viewEpoch }),
   })
@@ -382,7 +434,7 @@ function WorkbenchShell() {
   // 3. 拉取当前选中候选人双栏核验详情
   const detailQuery = useQuery({
     queryKey: ['candidateDetail', activeCandidateId, viewingJobId, role, viewEpoch],
-    enabled: Boolean(viewingJobId && activeCandidateId),
+    enabled: isHiringWorkbench && Boolean(viewingJobId && activeCandidateId),
     meta: { sensitivity: role === 'hr_admin' ? 'admin_only' : 'blind' },
     queryFn: ({ signal }) =>
       fetchCandidateDetail(viewingJobId!, activeCandidateId!, {
@@ -489,6 +541,88 @@ function WorkbenchShell() {
       setMail(null)
     }
   }, [viewEpoch, hr])
+
+  async function persistWorkbenchPrefs(
+    nextPinned: WorkbenchId[],
+    nextLast?: WorkbenchId
+  ) {
+    setWorkbenchBusy(true)
+    try {
+      const updated = await updateWorkbenchPreferences(
+        {
+          pinnedWorkbenches: nextPinned,
+          ...(nextLast ? { lastWorkbench: nextLast } : {}),
+        },
+        { roleMode: role, viewEpoch }
+      )
+      queryClient.setQueryData(['workbenches', currentUser?.id, viewEpoch], updated)
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '保存工作台偏好失败，请稍后重试')
+    } finally {
+      setWorkbenchBusy(false)
+    }
+  }
+
+  function handleSwitchWorkbench(
+    targetId: WorkbenchId,
+    options?: { targetView?: WorkspaceView; handoffPrompt?: string }
+  ) {
+    if (overrideDirty) {
+      showToast('请先保存或放弃当前校准草稿。')
+      return
+    }
+    if (!canRoleAccessWorkbench(systemRole, targetId)) {
+      showToast(`当前账号暂未开通「${WORKBENCH_REGISTRY[targetId].name}」访问权限`)
+      return
+    }
+    const nextPinned: WorkbenchId[] = pinnedWorkbenches.includes(targetId)
+      ? pinnedWorkbenches
+      : [...pinnedWorkbenches, targetId]
+    setActiveWorkbench(targetId, { targetView: options?.targetView })
+    if (targetId !== activeWorkbench) {
+      setRecent(null)
+      setThreadRequest(null)
+      setInspectorOpen(false)
+      setNavOpen(false)
+    }
+    if (options?.handoffPrompt) {
+      openCopilotWithPrompt(options.handoffPrompt)
+    }
+    void persistWorkbenchPrefs(nextPinned, targetId)
+  }
+
+  function handleUnpinWorkbench(targetId: WorkbenchId) {
+    if (targetId === 'general') return
+    if (overrideDirty) {
+      showToast('请先保存或放弃当前校准草稿。')
+      return
+    }
+    const prevPinned = [...pinnedWorkbenches]
+    const prevActive = activeWorkbench
+    const nextPinned = pinnedWorkbenches.filter((id) => id !== targetId)
+    const nextActive: WorkbenchId = activeWorkbench === targetId ? 'general' : activeWorkbench
+    setWorkbenchPrefs(nextPinned, nextActive)
+    if (activeWorkbench === targetId) {
+      setActiveWorkbench('general')
+      setRecent(null)
+      setThreadRequest(null)
+      setInspectorOpen(false)
+    }
+    void persistWorkbenchPrefs(nextPinned, nextActive)
+    showToast(`已从切换列表移除「${WORKBENCH_REGISTRY[targetId].shortName}」`, {
+      durationMs: 6000,
+      action: {
+        label: '撤销',
+        onAction: () => {
+          setWorkbenchPrefs(prevPinned, prevActive)
+          if (prevActive !== useWorkbenchStore.getState().activeWorkbench) {
+            setActiveWorkbench(prevActive)
+          }
+          void persistWorkbenchPrefs(prevPinned, prevActive)
+        },
+      },
+    })
+  }
 
   function navigate(view: WorkspaceView, jobId?: string) {
     if (overrideDirty) {
@@ -654,25 +788,33 @@ function WorkbenchShell() {
     await dispatchUploadBatch(upload.jobId, upload.check.validFiles)
   }
 
-  // 单一清晰主导航（按角色精准裁剪，人才库提回 HR 一级，彻底移除冗余双栏与评测面板）
-  const primaryNav = [
-    { view: 'agent' as const, title: '智能助手', icon: MessageSquare, visible: true },
-    { view: 'screening' as const, title: '岗位与候选人', icon: FileText, visible: true },
-    { view: 'pipeline' as const, title: '招聘看板', icon: Columns2, visible: true },
-    { view: 'talent_pool' as const, title: '人才库', icon: Archive, visible: canViewTalentPool },
-    {
-      view: 'offers' as const,
-      title: systemRole === 'approver' ? 'Offer 审批' : 'Offer 与发件',
-      icon: Inbox,
-      visible: canViewOffers,
-    },
-  ].filter((item) => item.visible)
+  // 按当前工作台动态渲染单一清晰主导航（默认台=通用办公+平台管理；招聘台=纯粹招聘流程）
+  const primaryNav =
+    activeWorkbench === 'general'
+      ? [
+          { view: 'agent' as const, title: '智能助手', icon: MessageSquare, visible: true },
+          { view: 'knowledge' as const, title: '知识库与习惯', icon: BookOpen, visible: canViewKnowledge },
+        ].filter((item) => item.visible)
+      : [
+          { view: 'agent' as const, title: '智能助手', icon: MessageSquare, visible: true },
+          { view: 'screening' as const, title: '岗位与候选人', icon: FileText, visible: true },
+          { view: 'pipeline' as const, title: '招聘看板', icon: Columns2, visible: true },
+          { view: 'talent_pool' as const, title: '人才库', icon: Archive, visible: canViewTalentPool },
+          {
+            view: 'offers' as const,
+            title: systemRole === 'approver' ? 'Offer 审批' : 'Offer 与发件',
+            icon: Inbox,
+            visible: canViewOffers,
+          },
+        ].filter((item) => item.visible)
 
-  const secondaryNav = [
-    { view: 'knowledge' as const, title: '企业制度库', icon: BookOpen, visible: canViewKnowledge },
-    { view: 'users' as const, title: '账号与权限', icon: UserCog, visible: isSysAdmin },
-    { view: 'governance' as const, title: '安全与合规', icon: Shield, visible: canViewGovernance },
-  ].filter((item) => item.visible)
+  const secondaryNav =
+    activeWorkbench === 'general'
+      ? [
+          { view: 'users' as const, title: '账号与权限', icon: UserCog, visible: isSysAdmin },
+          { view: 'governance' as const, title: '安全与合规', icon: Shield, visible: canViewGovernance },
+        ].filter((item) => item.visible)
+      : []
 
   const allNav = [...primaryNav, ...secondaryNav]
 
@@ -728,21 +870,20 @@ function WorkbenchShell() {
         aria-label="主工作区导航"
       >
         <div className="sidebar-head">
-          <button
-            type="button"
-            className="brand-trigger"
-            onClick={handleStartNewChat}
-            title="返回智能助手首页"
-          >
-            <span className="brand-mark" aria-hidden />
-            {!sidebarCollapsed && <span>HireJudge</span>}
-          </button>
+          <WorkbenchSwitcher
+            activeWorkbench={activeWorkbench}
+            pinnedWorkbenches={pinnedWorkbenches}
+            collapsed={sidebarCollapsed}
+            onSelectWorkbench={(id) => handleSwitchWorkbench(id)}
+            onUnpinWorkbench={handleUnpinWorkbench}
+            onOpenCatalog={() => setCatalogOpen(true)}
+          />
           <div className="sidebar-head-actions">
             {!sidebarCollapsed && (
               <button
                 type="button"
                 className={sidebarSearchOpen ? 'icon-btn is-active' : 'icon-btn'}
-                title="搜索历史对话"
+                title="搜索当前工作台历史对话"
                 aria-label="搜索历史对话"
                 aria-pressed={sidebarSearchOpen}
                 onClick={() => {
@@ -830,12 +971,12 @@ function WorkbenchShell() {
             )}
           </nav>
 
-          {/* 制度与管理次级导航（仅对有权限角色展示） */}
+          {/* 平台管理次级导航（仅默认工作台对有权限角色展示） */}
           {secondaryNav.length > 0 && (
-            <nav className="rail-group" aria-label="制度与系统管理">
+            <nav className="rail-group" aria-label="平台管理">
               {!sidebarCollapsed && (
                 <div className="rail-group-head">
-                  <span className="rail-label">管理与制度</span>
+                  <span className="rail-label">平台管理</span>
                 </div>
               )}
               {secondaryNav.map(({ view, title, icon: Icon }) => {
@@ -1048,9 +1189,9 @@ function WorkbenchShell() {
           )}
         </div>
 
-        {/* 侧栏底部：非打断任务进度胶囊 + 当前账号名片 */}
+        {/* 侧栏底部：非打断任务进度胶囊（仅招聘工作台管理权限展示） + 当前账号名片 */}
         <div className="sidebar-foot">
-          {canManageJobs && (queueActiveCount > 0 || activeBatchIds.length > 0) && (
+          {canAccessHiring && canManageJobs && (queueActiveCount > 0 || activeBatchIds.length > 0) && (
             <button
               type="button"
               className={`sidebar-queue-pill${queueActiveCount > 0 ? ' is-running' : ''}`}
@@ -1386,7 +1527,7 @@ function WorkbenchShell() {
           </div>
 
           <div className="top-right">
-            {activeWorkspaceView === 'agent' && (
+            {isHiringWorkbench && activeWorkspaceView === 'agent' && (
               <button
                 type="button"
                 className={inspectorOpen ? 'icon-btn is-active' : 'icon-btn'}
@@ -1404,10 +1545,11 @@ function WorkbenchShell() {
         <div className="workspace-split">
           <main id="hj-main" tabIndex={-1}>
             <CopilotPanel
-              key={viewEpoch}
+              key={`${activeWorkbench}-${viewEpoch}`}
+              workspaceId={activeWorkbench}
               visible={activeWorkspaceView === 'agent'}
-              jobs={jobs}
-              activeCandidateCode={detailQuery.data?.maskedName ?? null}
+              jobs={isHiringWorkbench ? jobs : []}
+              activeCandidateCode={isHiringWorkbench ? detailQuery.data?.maskedName ?? null : null}
               newChat={newChat}
               requestedThread={threadRequest}
               deleteThreadRequest={deleteThreadRequest}
@@ -1416,8 +1558,12 @@ function WorkbenchShell() {
               onThreads={updateRecent}
               onUpload={(files, id) => void stageFiles(files, id)}
               onOfferAction={() => {
-                if (navigate('offers')) setOfferCenterTab('offers')
+                handleSwitchWorkbench('hiring', { targetView: 'offers' })
+                setOfferCenterTab('offers')
               }}
+              onSwitchWorkbench={(id, prompt) =>
+                handleSwitchWorkbench(id, { targetView: 'agent', handoffPrompt: prompt })
+              }
               onDataMutated={refreshFeedAndDetail}
               onSelectJob={(id) => setActiveJobId(id)}
             />
@@ -1524,7 +1670,7 @@ function WorkbenchShell() {
             )}
           </main>
 
-          {activeWorkspaceView === 'agent' && (
+          {isHiringWorkbench && activeWorkspaceView === 'agent' && (
             <ContextInspectorPane
               open={inspectorOpen}
               hr={hr}
@@ -1544,11 +1690,13 @@ function WorkbenchShell() {
         </div>
       </div>
 
-      {/* 非模态筛选进度浮层（常驻以保持队列轮询同步，展开时不打断当前页面） */}
-      <QueueIsland
-        onBatchUpdated={refreshFeedAndDetail}
-        onActiveCountChange={setQueueActiveCount}
-      />
+      {/* 非模态筛选进度浮层（仅拥有招聘权限的角色挂载） */}
+      {canAccessHiring && (
+        <QueueIsland
+          onBatchUpdated={refreshFeedAndDetail}
+          onActiveCountChange={setQueueActiveCount}
+        />
+      )}
 
       <input
         type="file"
@@ -1706,11 +1854,64 @@ function WorkbenchShell() {
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-2.5">
-            <div className="rounded-xl border border-[#e4e5e9] bg-[#fafafa] px-3.5 py-2.5 text-xs text-[#52525b]">
-              {canManageJobs
-                ? '当前账号拥有岗位配置、简历筛选与通知发信权限；简历送入外部大模型前均已自动脱敏。'
-                : `当前角色（${roleLabel}）可查看已分配岗位与候选人实名简历；简历送入外部大模型前均已自动脱敏。`}
+            <div className="rounded-xl border border-[#e4e5e9] bg-[#fafafa] px-3.5 py-2.5 text-xs leading-relaxed text-[#52525b]">
+              {!canAccessHiring
+                ? '当前角色（普通成员）可使用「智能工作」默认工作台、文档表格分析与企业知识库；如需开通「智筛 · 简历筛选工作台」，请联系系统管理员调整角色。'
+                : canManageJobs
+                  ? '当前账号已开通「智能工作」与「智筛 · 简历筛选工作台」，拥有岗位配置、简历筛选与通知发信权限；简历送入外部大模型前均已自动脱敏。'
+                  : `当前角色（${roleLabel}）已开通「智能工作」与「智筛 · 简历筛选工作台」，可查看已分配岗位与候选人实名简历；简历送入外部大模型前均已自动脱敏。`}
             </div>
+
+            {activeWorkbench !== 'general' && (
+              <div className="grid gap-1.5">
+                <button
+                  type="button"
+                  className="flex w-full items-center gap-2 rounded-xl border border-[#e4e5e9] bg-white px-3.5 py-2 text-left text-xs font-medium text-[#18181b] hover:bg-[#f4f4f5]"
+                  onClick={() => {
+                    setAuthOpen(false)
+                    handleSwitchWorkbench('general', { targetView: 'knowledge' })
+                  }}
+                >
+                  <BookOpen size={14} className="text-[#52525b]" aria-hidden />
+                  <span>前往平台知识库与办公习惯</span>
+                </button>
+                {isSysAdmin && (
+                  <button
+                    type="button"
+                    className="flex w-full items-center gap-2 rounded-xl border border-[#e4e5e9] bg-white px-3.5 py-2 text-left text-xs font-medium text-[#18181b] hover:bg-[#f4f4f5]"
+                    onClick={() => {
+                      setAuthOpen(false)
+                      handleSwitchWorkbench('general', { targetView: 'users' })
+                    }}
+                  >
+                    <UserCog size={14} className="text-[#52525b]" aria-hidden />
+                    <span>前往平台账号与权限管理</span>
+                  </button>
+                )}
+                {canViewGovernance && (
+                  <button
+                    type="button"
+                    className="flex w-full items-center gap-2 rounded-xl border border-[#e4e5e9] bg-white px-3.5 py-2 text-left text-xs font-medium text-[#18181b] hover:bg-[#f4f4f5]"
+                    onClick={() => {
+                      setAuthOpen(false)
+                      handleSwitchWorkbench('general', { targetView: 'governance' })
+                    }}
+                  >
+                    <Shield size={14} className="text-[#52525b]" aria-hidden />
+                    <span>前往平台安全与合规中心</span>
+                  </button>
+                )}
+              </div>
+            )}
+
+            <a
+              href="/landing"
+              className="flex w-full items-center justify-between rounded-xl border border-[#e4e5e9] bg-white px-3.5 py-2 text-xs font-medium text-[#3f3f46] hover:bg-[#f4f4f5] hover:text-[#18181b]"
+            >
+              <span>查看智筛 HireJudge 产品介绍页</span>
+              <ExternalLink size={13} className="text-[#71717a]" aria-hidden />
+            </a>
+
             <button
               type="button"
               className="flex w-full items-center gap-2 rounded-xl border border-[#fecaca] bg-[#fef2f2] px-3.5 py-2.5 text-left text-xs font-medium text-[#b91c1c] hover:bg-[#fee2e2]"
@@ -1726,6 +1927,28 @@ function WorkbenchShell() {
           </div>
         </DialogContent>
       </Dialog>
+
+      {/* 「+ 更多工作台」目录弹窗 */}
+      <WorkbenchCatalogDialog
+        open={catalogOpen}
+        onOpenChange={setCatalogOpen}
+        catalog={
+          workbenchesQuery.data?.catalog ??
+          (['general', 'hiring'] as WorkbenchId[]).map((id) => ({
+            ...WORKBENCH_REGISTRY[id],
+            icon: id === 'general' ? 'sparkles' : 'briefcase',
+            accessible: canRoleAccessWorkbench(systemRole, id),
+            pinned: pinnedWorkbenches.includes(id),
+          }))
+        }
+        upcoming={workbenchesQuery.data?.upcoming ?? []}
+        activeWorkbench={activeWorkbench}
+        pinnedWorkbenches={pinnedWorkbenches}
+        busy={workbenchBusy}
+        onOpenWorkbench={(id) => handleSwitchWorkbench(id)}
+        onPinAndOpen={(id) => handleSwitchWorkbench(id)}
+        onUnpinWorkbench={handleUnpinWorkbench}
+      />
 
       {/* 面试官/审批主管只读查看岗位标准弹窗（替代冗余 JdWeightSidebar） */}
       <Dialog open={rulesViewOpen} onOpenChange={setRulesViewOpen}>
@@ -1799,23 +2022,25 @@ function WorkbenchShell() {
         />
       )}
 
-      {/* 双栏证据核验抽屉 */}
-      <VerifyDrawer
-        jobId={viewingJobId}
-        jobTitle={viewingJob?.title ?? ''}
-        candidateDetail={detailQuery.data}
-        isLoading={detailQuery.isLoading}
-        isError={detailQuery.isError}
-        errorMessage={(detailQuery.error as Error | undefined)?.message ?? null}
-        candidateOrder={candidateOrder}
-        presetTierRequest={presetTierRequest}
-        externalCloseSeq={externalCloseSeq}
-        onRetryDetail={() => void detailQuery.refetch()}
-        onOverrideSuccess={refreshFeedAndDetail}
-      />
+      {/* 双栏证据核验抽屉（仅招聘工作台） */}
+      {isHiringWorkbench && (
+        <VerifyDrawer
+          jobId={viewingJobId}
+          jobTitle={viewingJob?.title ?? ''}
+          candidateDetail={detailQuery.data}
+          isLoading={detailQuery.isLoading}
+          isError={detailQuery.isError}
+          errorMessage={(detailQuery.error as Error | undefined)?.message ?? null}
+          candidateOrder={candidateOrder}
+          presetTierRequest={presetTierRequest}
+          externalCloseSeq={externalCloseSeq}
+          onRetryDetail={() => void detailQuery.refetch()}
+          onOverrideSuccess={refreshFeedAndDetail}
+        />
+      )}
 
-      {/* 新建/编辑招聘岗位与评估规则（唯一统一入口） */}
-      <JobCreateDialog hasAnyOverrides={hasAnyOverrides} />
+      {/* 新建/编辑招聘岗位与评估规则（仅招聘管理角色挂载） */}
+      {canAccessHiring && <JobCreateDialog hasAnyOverrides={hasAnyOverrides} />}
     </div>
   )
 }

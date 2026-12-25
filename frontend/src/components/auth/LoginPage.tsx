@@ -8,33 +8,33 @@ type LoginLang = 'zh' | 'en'
 
 const LOGIN_COPY = {
   zh: {
-    backHome: '返回官网首页',
-    eyebrow: 'HIREJUDGE · WORKSPACE',
-    artLine1: '让每一次用人决策',
-    artLine2: '都有原文依据。',
-    artSub: '智能简历筛选 · 原文证据溯源 · 多角色协同审批',
-    watermark: 'AI RECRUITING PLATFORM',
-    heading: '登录智筛工作台',
-    subtitle: '使用企业分配的账号密码验证身份',
+    backHome: '智筛产品介绍',
+    eyebrow: 'OMNIWORK · 智能工作平台',
+    artLine1: '智能办公底座，',
+    artLine2: '多工作台协同。',
+    artSub: '通用 AI 办公 · 智筛招聘工作台 · 企业知识库',
+    watermark: 'OMNIWORK · MULTI-WORKBENCH',
+    heading: '登录智能工作',
+    subtitle: '使用企业分配的账号密码登录，自动匹配所属工作台',
     usernameLabel: '企业账号',
     usernamePlaceholder: '请输入企业账号',
     passwordLabel: '登录密码',
     passwordPlaceholder: '请输入账号密码',
-    submit: '立即进入招聘工作台',
+    submit: '立即进入工作台',
     submitting: '正在验证身份…',
     emptyError: '请输入企业账号与登录密码',
     fallbackError: '登录失败，请核对账号与密码',
     welcomePrefix: '欢迎回来，',
   },
   en: {
-    backHome: 'Back to Home',
-    eyebrow: 'HIREJUDGE · WORKSPACE',
-    artLine1: 'Every hiring decision,',
-    artLine2: 'backed by evidence.',
-    artSub: 'AI Screening · Source Verification · Role-Based Sync',
-    watermark: 'AI RECRUITING PLATFORM',
-    heading: 'Sign in to HireJudge',
-    subtitle: 'Authenticate with your workspace credentials',
+    backHome: 'HireJudge Showcase',
+    eyebrow: 'OMNIWORK · WORKSPACE PLATFORM',
+    artLine1: 'One AI workspace,',
+    artLine2: 'specialized workbenches.',
+    artSub: 'General AI Work · HireJudge Screening · Shared Knowledge & RBAC',
+    watermark: 'OMNIWORK · MULTI-WORKBENCH',
+    heading: 'Sign in to OmniWork',
+    subtitle: 'Authenticate with your enterprise credentials',
     usernameLabel: 'Account',
     usernamePlaceholder: 'Enter your username',
     passwordLabel: 'Password',
@@ -97,7 +97,7 @@ export function LoginPage() {
         blindView: false,
       })
       if (window.location.pathname.startsWith('/login')) {
-        window.history.replaceState(null, '', '/workbench')
+        window.history.replaceState(null, '', '/')
       }
       showToast(`${t.welcomePrefix}${res.displayName}`)
     } catch (err) {
@@ -112,7 +112,7 @@ export function LoginPage() {
       <header className="hj-login-topbar">
         <a href="/" className="hj-login-brand">
           <span className="hj-login-brand-mark" aria-hidden="true" />
-          <span>HireJudge</span>
+          <span>智能工作 · OmniWork</span>
         </a>
 
         <div className="hj-login-actions">
@@ -135,7 +135,7 @@ export function LoginPage() {
             </button>
           </div>
 
-          <a href="/" className="hj-login-back">
+          <a href="/landing" className="hj-login-back">
             <ArrowLeft size={13} aria-hidden="true" />
             <span>{t.backHome}</span>
           </a>

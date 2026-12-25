@@ -2,7 +2,24 @@ import { create } from 'zustand'
 import type { QueryClient } from '@tanstack/react-query'
 import { getMemoryAdminToken, setMemoryAdminToken } from '@/api/auth-token'
 import { logoutHrAdmin } from '@/api/hirejudge'
-import type { AuthUser, ExecutionMode, JobProfile, RecommendationTier, RoleMode, SystemRole } from '@/types/hirejudge'
+import type {
+  AuthUser,
+  ExecutionMode,
+  JobProfile,
+  RecommendationTier,
+  RoleMode,
+  SystemRole,
+  WorkbenchId,
+} from '@/types/hirejudge'
+import {
+  canRoleAccessWorkbench,
+  getDefaultPinnedForRole,
+  getDefaultViewForWorkbench,
+  getDefaultWorkbenchForRole,
+  getWorkbenchPath,
+  isViewValidForWorkbench,
+  parseWorkbenchFromPath,
+} from '@/workbenches/registry'
 
 export type WorkspaceView =
   | 'agent'
@@ -120,6 +137,9 @@ export interface WorkbenchState {
   executionMode: ExecutionMode
   turboExpiresAt: number | null
   darkMode: boolean
+  activeWorkbench: WorkbenchId
+  pinnedWorkbenches: WorkbenchId[]
+  workbenchReady: boolean
   activeWorkspaceView: WorkspaceView
   offerCenterTab: OfferCenterTab
   governanceTab: GovernanceTab
@@ -166,6 +186,11 @@ export interface WorkbenchState {
   activeObjectUrls: string[]
 
   setDarkMode: (dark: boolean) => void
+  setActiveWorkbench: (
+    workbench: WorkbenchId,
+    options?: { targetView?: WorkspaceView; syncUrl?: boolean }
+  ) => void
+  setWorkbenchPrefs: (pinned: WorkbenchId[], preferred?: WorkbenchId) => void
   setActiveWorkspaceView: (view: WorkspaceView) => void
   setOfferCenterTab: (tab: OfferCenterTab) => void
   setGovernanceTab: (tab: GovernanceTab) => void
@@ -255,6 +280,9 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   executionMode: 'review',
   turboExpiresAt: null,
   darkMode: readInitialDarkMode(),
+  activeWorkbench: 'general',
+  pinnedWorkbenches: ['general'],
+  workbenchReady: false,
   activeWorkspaceView: 'agent',
   offerCenterTab: 'offers',
   governanceTab: 'audit',
@@ -296,6 +324,73 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     }
     set({ darkMode: dark })
   },
+
+  setActiveWorkbench: (workbench, options) =>
+    set((s) => {
+      const targetWb: WorkbenchId = canRoleAccessWorkbench(s.systemRole, workbench)
+        ? workbench
+        : 'general'
+      const nextPinned = s.pinnedWorkbenches.includes(targetWb)
+        ? s.pinnedWorkbenches
+        : [...s.pinnedWorkbenches, targetWb]
+      const desiredView =
+        options?.targetView && isViewValidForWorkbench(targetWb, options.targetView)
+          ? options.targetView
+          : getDefaultViewForWorkbench(targetWb, s.systemRole)
+      if (options?.syncUrl !== false && typeof window !== 'undefined') {
+        const nextPath = getWorkbenchPath(targetWb)
+        if (window.location.pathname !== nextPath) {
+          window.history.pushState(null, '', nextPath)
+        }
+      }
+      return {
+        activeWorkbench: targetWb,
+        pinnedWorkbenches: nextPinned,
+        activeWorkspaceView: desiredView,
+        activeCandidateId: null,
+        overrideDirty: false,
+        islandOpen: false,
+        offerDraftTarget: null,
+        returnToCandidate: null,
+      }
+    }),
+
+  setWorkbenchPrefs: (pinned, preferred) =>
+    set((s) => {
+      const safePinned: WorkbenchId[] = pinned.includes('general')
+        ? pinned
+        : ['general', ...pinned]
+      const urlWb =
+        typeof window !== 'undefined' ? parseWorkbenchFromPath(window.location.pathname) : null
+      let nextActive = s.activeWorkbench
+      if (!s.workbenchReady) {
+        if (urlWb && canRoleAccessWorkbench(s.systemRole, urlWb)) {
+          nextActive = urlWb
+        } else if (preferred && canRoleAccessWorkbench(s.systemRole, preferred)) {
+          nextActive = preferred
+        } else {
+          nextActive = getDefaultWorkbenchForRole(s.systemRole)
+        }
+      } else if (!safePinned.includes(nextActive)) {
+        nextActive = 'general'
+      }
+      const finalPinned = safePinned.includes(nextActive) ? safePinned : [...safePinned, nextActive]
+      const nextView = isViewValidForWorkbench(nextActive, s.activeWorkspaceView)
+        ? s.activeWorkspaceView
+        : getDefaultViewForWorkbench(nextActive, s.systemRole)
+      if (typeof window !== 'undefined') {
+        const nextPath = getWorkbenchPath(nextActive)
+        if (window.location.pathname !== nextPath) {
+          window.history.replaceState(null, '', nextPath)
+        }
+      }
+      return {
+        pinnedWorkbenches: finalPinned,
+        activeWorkbench: nextActive,
+        activeWorkspaceView: nextView,
+        workbenchReady: true,
+      }
+    }),
 
   setActiveWorkspaceView: (view) =>
     set((s) => ({
@@ -390,11 +485,18 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       }
     }),
 
-  // 兼容旧调用入口（含 Copilot Action Card）：无缝路由至新一级全屏工作视图
+  // 兼容旧调用入口（含 Copilot Action Card）：无缝路由至所属工作台目标视图
   setSafetyDialogOpen: (open) =>
     set({
       safetyDialogOpen: false,
-      ...(open ? { activeWorkspaceView: 'governance', governanceTab: 'sandbox', activeCandidateId: null } : {}),
+      ...(open
+        ? {
+            activeWorkbench: 'general' as WorkbenchId,
+            activeWorkspaceView: 'governance',
+            governanceTab: 'sandbox',
+            activeCandidateId: null,
+          }
+        : {}),
     }),
   setJobCreateDialogOpen: (open) =>
     set(open ? { jobCreateDialogOpen: true, editingJob: null } : { jobCreateDialogOpen: false, editingJob: null }),
@@ -402,29 +504,55 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   setEvalLabDialogOpen: (open) =>
     set({
       evalLabDialogOpen: false,
-      ...(open ? { activeWorkspaceView: 'governance', governanceTab: 'audit', activeCandidateId: null } : {}),
+      ...(open
+        ? {
+            activeWorkbench: 'general' as WorkbenchId,
+            activeWorkspaceView: 'governance',
+            governanceTab: 'audit',
+            activeCandidateId: null,
+          }
+        : {}),
     }),
   setEmailOutboxDialogOpen: (open) =>
     set({
       emailOutboxDialogOpen: false,
-      ...(open ? { activeWorkspaceView: 'offers', offerCenterTab: 'outbox', activeCandidateId: null } : {}),
+      ...(open
+        ? {
+            activeWorkbench: 'hiring' as WorkbenchId,
+            activeWorkspaceView: 'offers',
+            offerCenterTab: 'outbox',
+            activeCandidateId: null,
+          }
+        : {}),
     }),
   setTalentPoolDialogOpen: (open) =>
     set({
       talentPoolDialogOpen: false,
-      ...(open ? { activeWorkspaceView: 'talent_pool', activeCandidateId: null } : {}),
+      ...(open
+        ? {
+            activeWorkbench: 'hiring' as WorkbenchId,
+            activeWorkspaceView: 'talent_pool',
+            activeCandidateId: null,
+          }
+        : {}),
     }),
   setOfferCenterDialogOpen: (open) =>
     set((s) => ({
       offerCenterDialogOpen: false,
       ...(open
-        ? { activeWorkspaceView: 'offers', offerCenterTab: 'offers', activeCandidateId: null }
+        ? {
+            activeWorkbench: 'hiring' as WorkbenchId,
+            activeWorkspaceView: 'offers',
+            offerCenterTab: 'offers',
+            activeCandidateId: null,
+          }
         : { offerDraftTarget: null }),
       ...(open ? {} : { offerDraftTarget: s.activeWorkspaceView === 'offers' ? s.offerDraftTarget : null }),
     })),
   openOfferDraftForCandidate: (target) =>
     set({
       offerDraftTarget: target,
+      activeWorkbench: 'hiring',
       activeWorkspaceView: 'offers',
       offerCenterTab: 'offers',
       activeCandidateId: null,
@@ -519,15 +647,19 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     setMemoryAdminToken(token)
     const canManage = user.systemRole === 'admin' || user.systemRole === 'hr'
     const effectiveRole: RoleMode = canManage ? 'hr_admin' : 'interviewer_blind'
-    const defaultView: WorkspaceView =
-      user.systemRole === 'approver'
-        ? 'offers'
-        : user.systemRole === 'interviewer'
-          ? 'screening'
-          : 'agent'
+    const urlWb =
+      typeof window !== 'undefined' ? parseWorkbenchFromPath(window.location.pathname) : null
+    const initialWb: WorkbenchId =
+      urlWb && canRoleAccessWorkbench(user.systemRole, urlWb)
+        ? urlWb
+        : getDefaultWorkbenchForRole(user.systemRole)
+    const initialPinned = getDefaultPinnedForRole(user.systemRole)
+    const defaultView = getDefaultViewForWorkbench(initialWb, user.systemRole)
     set((s) => {
       const nextEpoch = options?.preserveEpoch ? Math.max(1, s.viewEpoch) : s.viewEpoch + 1
       writeSessionEpoch(nextEpoch)
+      const keepWb = options?.preserveEpoch && canRoleAccessWorkbench(user.systemRole, s.activeWorkbench)
+      const activeWb = keepWb ? s.activeWorkbench : initialWb
       return {
         authInitialized: true,
         isAuthenticated: true,
@@ -540,7 +672,15 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         executionMode: canManage ? 'turbo' : 'review',
         turboExpiresAt: null,
         viewEpoch: nextEpoch,
-        activeWorkspaceView: options?.preserveEpoch ? s.activeWorkspaceView : defaultView,
+        activeWorkbench: activeWb,
+        pinnedWorkbenches: initialPinned.includes(activeWb)
+          ? initialPinned
+          : [...initialPinned, activeWb],
+        workbenchReady: false,
+        activeWorkspaceView:
+          keepWb && isViewValidForWorkbench(activeWb, s.activeWorkspaceView)
+            ? s.activeWorkspaceView
+            : defaultView,
       }
     })
   },
@@ -594,6 +734,9 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       turboExpiresAt: null,
       viewEpoch: nextEpoch,
       adminAbortController: nextAbort,
+      activeWorkbench: 'general',
+      pinnedWorkbenches: ['general'],
+      workbenchReady: false,
       activeWorkspaceView: 'agent',
       activeJobId: null,
       offerCenterTab: 'offers',

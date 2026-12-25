@@ -86,6 +86,7 @@ async def ingest_kb_document_to_db(
     title: str,
     content_text: str,
     category: str = "general",
+    workspace_id: str = "global",
     source_name: str = "manual",
     uploaded_by: str = "hr_admin",
 ) -> dict[str, Any]:
@@ -93,19 +94,21 @@ async def ingest_kb_document_to_db(
     clean_text, _ = scrub_text_pii_with_flag(content_text.strip())
     chunks = _chunk_kb_text(clean_text)
     vectors = [await asyncio.to_thread(embed_text_512, ch) for ch in chunks]
+    ws_scope = workspace_id if workspace_id in ("global", "general", "hiring") else "global"
 
     pool = await get_db_pool()
     async with pool.acquire() as conn:
         async with conn.transaction():
             doc_id: UUID = await conn.fetchval(
                 """
-                INSERT INTO kb_documents (title, source_name, category, content_text, chunk_count, uploaded_by)
-                VALUES ($1, $2, $3, $4, $5, $6)
+                INSERT INTO kb_documents (title, source_name, category, workspace_id, content_text, chunk_count, uploaded_by)
+                VALUES ($1, $2, $3, $4, $5, $6, $7)
                 RETURNING id
                 """,
                 title.strip(),
                 source_name,
                 category,
+                ws_scope,
                 clean_text,
                 len(chunks),
                 uploaded_by,
@@ -154,25 +157,28 @@ class SearchKbArgs(BaseModel):
     roles=ALL_ROLES,
     domain="research",
 )
-async def tool_search_kb(args: SearchKbArgs, _ctx: RunContext) -> ToolResult:
+async def tool_search_kb(args: SearchKbArgs, ctx: RunContext) -> ToolResult:
     await _ensure_default_kb_seeded()
     q_vec, _ = await asyncio.to_thread(embed_text_512, args.query)
     vec_lit = "[" + ",".join(f"{x:.6f}" for x in q_vec) + "]"
+    cur_ws = ctx.workspace_id or "hiring"
 
     pool = await get_db_pool()
     async with pool.acquire() as conn:
         rows = await conn.fetch(
             """
-            SELECT d.id::text AS doc_id, d.title, d.category, c.chunk_index, c.chunk_text,
+            SELECT d.id::text AS doc_id, d.title, d.category, d.workspace_id, c.chunk_index, c.chunk_text,
                    1 - (c.embedding <=> $1::vector) AS similarity
             FROM kb_chunks c
             JOIN kb_documents d ON d.id = c.document_id
             WHERE c.embedding IS NOT NULL
+              AND d.workspace_id IN ('global', $3)
             ORDER BY c.embedding <=> $1::vector ASC
             LIMIT $2
             """,
             vec_lit,
             args.top_k,
+            cur_ws,
         )
 
     hits = [
@@ -180,6 +186,7 @@ async def tool_search_kb(args: SearchKbArgs, _ctx: RunContext) -> ToolResult:
             "documentId": r["doc_id"],
             "title": r["title"],
             "category": r["category"],
+            "workspaceId": r["workspace_id"],
             "similarity": round(float(r["similarity"] or 0.0), 3),
             "excerpt": r["chunk_text"],
         }

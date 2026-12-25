@@ -6,7 +6,7 @@ from agents.llm_client import get_free_quota_status, is_llm_configured
 from core.config import get_settings
 from core.exceptions import AllFreeModelsExhaustedError, HireJudgeError
 from core.openapi_docs import TAG_BATCHES, build_error_responses
-from core.security import RequestContext, get_request_context, require_hr_admin
+from core.security import RequestContext, require_hiring_access, require_hr_admin
 from db.cache import cache_client
 from db.pool import get_db_pool
 from pipeline.batch_runner import (
@@ -177,7 +177,7 @@ async def get_batch_status(
         description="批处理任务 UUID（由 `POST /api/v1/batches` 返回）",
         examples=["99887766-5544-4332-8110-aabbccddeeff"],
     ),
-    ctx: RequestContext = Depends(get_request_context),
+    ctx: RequestContext = Depends(require_hiring_access),
 ) -> BatchStatusResponse:
     """查询批处理队列的微阶段进度。"""
     bid = _parse_uuid(batch_id, "batchId")

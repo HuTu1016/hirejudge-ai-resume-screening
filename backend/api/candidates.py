@@ -10,8 +10,8 @@ from core.security import (
     RequestContext,
     assert_job_accessible,
     decrypt_pii,
-    get_request_context,
     load_candidates_pii_map,
+    require_hiring_access,
     require_hr_admin,
     require_interviewer_or_hr,
 )
@@ -80,7 +80,7 @@ async def get_candidate_detail(
         description="候选人简历记录 UUID",
         examples=["a1b2c3d4-5678-4012-9abc-def012345678"],
     ),
-    ctx: RequestContext = Depends(get_request_context),
+    ctx: RequestContext = Depends(require_hiring_access),
 ) -> CandidateDetail:
     """查询候选人四维评分、原文证据引用与脱敏简历结构。"""
     jid = _parse_uuid(job_id, "jobId")
@@ -232,7 +232,7 @@ async def unlock_candidate_pii(
         description="目标候选人 UUID",
         examples=["a1b2c3d4-5678-4012-9abc-def012345678"],
     ),
-    ctx: RequestContext = Depends(get_request_context),
+    ctx: RequestContext = Depends(require_hiring_access),
 ) -> UnmaskedPiiPayload:
     """从 AES-GCM 隐私金库解密候选人实名与联系方式并落库审计（需通过岗位可见权限校验）。"""
     jid = _parse_uuid(job_id, "jobId")

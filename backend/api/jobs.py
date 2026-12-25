@@ -13,9 +13,8 @@ from core.security import (
     RequestContext,
     assert_job_accessible,
     decrypt_pii,
-    get_request_context,
     load_candidates_pii_map,
-    require_authenticated_user,
+    require_hiring_access,
     require_hr_admin,
 )
 from db.cache import cache_client
@@ -144,7 +143,7 @@ async def list_jobs(
         default="active",
         description="岗位状态筛选：active（在招/未归档）、archived（已归档）、all（全部）",
     ),
-    ctx: RequestContext = Depends(require_authenticated_user),
+    ctx: RequestContext = Depends(require_hiring_access),
 ) -> list[JobProfile]:
     """按状态与当前用户角色可见范围获取招聘岗位列表。"""
     pool = await get_db_pool()
@@ -406,7 +405,7 @@ async def get_candidate_feed(
         description="目标招聘岗位 UUID",
         examples=["7d8a3f92-2c18-4f6a-9a3b-1234567890ab"],
     ),
-    ctx: RequestContext = Depends(get_request_context),
+    ctx: RequestContext = Depends(require_hiring_access),
 ) -> CandidateFeedResponse:
     """查询指定岗位的候选人排行、漏斗统计与隔离区文档（含岗位级数据权限校验）。"""
     jid = _validate_uuid(job_id)
@@ -669,7 +668,7 @@ async def export_candidates_excel(
         examples=["7d8a3f92-2c18-4f6a-9a3b-1234567890ab"],
     ),
     body: ExportExcelRequest = ...,
-    ctx: RequestContext = Depends(get_request_context),
+    ctx: RequestContext = Depends(require_hiring_access),
 ) -> StreamingResponse:
     """导出选中候选人的评估排名 Excel 报表（含公式注入防护与导出审计留痕，永不导出身份证号）。"""
     jid = _validate_uuid(job_id)

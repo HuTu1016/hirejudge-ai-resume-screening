@@ -26,7 +26,9 @@ import {
   uploadAgentFile,
   upsertAgentMemory,
 } from '@/api/hirejudge'
+import { WORKSPACE_SCOPE_LABELS } from '@/constants/labels'
 import { useWorkbenchStore } from '@/stores/workbench-store'
+import type { WorkspaceScopeId } from '@/types/hirejudge'
 
 const CATEGORY_OPTIONS = [
   { value: 'hr_policy', label: '人事与试用期制度' },
@@ -69,10 +71,12 @@ interface KnowledgeAndMemoryViewProps {
  */
 export function KnowledgeAndMemoryView({ onRequestAdminLogin: _onRequestAdminLogin }: KnowledgeAndMemoryViewProps) {
   const queryClient = useQueryClient()
-  const { role, viewEpoch, showToast, openCopilotWithPrompt, registerObjectUrl } = useWorkbenchStore()
+  const { role, systemRole, viewEpoch, showToast, openCopilotWithPrompt, registerObjectUrl } = useWorkbenchStore()
   const hr = role === 'hr_admin'
+  const canAccessHiring = systemRole !== 'member'
 
   const [tab, setTab] = React.useState<'kb' | 'memories' | 'files'>('kb')
+  const [scopeFilter, setScopeFilter] = React.useState<'all' | WorkspaceScopeId>('all')
   const [expandedDocId, setExpandedDocId] = React.useState<string | null>(null)
 
   React.useEffect(() => {
@@ -84,7 +88,8 @@ export function KnowledgeAndMemoryView({ onRequestAdminLogin: _onRequestAdminLog
   // 制度文档新增表单
   const [kbFormOpen, setKbFormOpen] = React.useState(false)
   const [kbTitle, setKbTitle] = React.useState('')
-  const [kbCategory, setKbCategory] = React.useState('hr_policy')
+  const [kbCategory, setKbCategory] = React.useState('general')
+  const [kbWorkspaceScope, setKbWorkspaceScope] = React.useState<WorkspaceScopeId>('global')
   const [kbContent, setKbContent] = React.useState('')
   const [kbBusy, setKbBusy] = React.useState(false)
   const [kbError, setKbError] = React.useState<string | null>(null)
@@ -104,8 +109,12 @@ export function KnowledgeAndMemoryView({ onRequestAdminLogin: _onRequestAdminLog
   const fileUploadRef = React.useRef<HTMLInputElement>(null)
 
   const kbQuery = useQuery({
-    queryKey: ['kbDocuments', viewEpoch],
-    queryFn: ({ signal }) => fetchKbDocuments({ signal, roleMode: role, viewEpoch }),
+    queryKey: ['kbDocuments', scopeFilter, viewEpoch],
+    queryFn: ({ signal }) =>
+      fetchKbDocuments(
+        { signal, roleMode: role, viewEpoch },
+        scopeFilter === 'all' ? undefined : scopeFilter
+      ),
   })
 
   const memoriesQuery = useQuery({
@@ -131,7 +140,12 @@ export function KnowledgeAndMemoryView({ onRequestAdminLogin: _onRequestAdminLog
     setKbBusy(true)
     try {
       await createKbDocument(
-        { title: kbTitle.trim(), category: kbCategory, contentText: kbContent.trim() },
+        {
+          title: kbTitle.trim(),
+          category: kbCategory,
+          workspaceId: kbWorkspaceScope,
+          contentText: kbContent.trim(),
+        },
         { roleMode: role, viewEpoch }
       )
       setKbTitle('')
@@ -277,11 +291,11 @@ export function KnowledgeAndMemoryView({ onRequestAdminLogin: _onRequestAdminLog
     <div className="page">
       <header className="page-head">
         <div>
-          <h1>企业制度库</h1>
+          <h1>知识库与办公习惯</h1>
           <p>
             {hr
-              ? '管理公司招聘与人事规章文档、助手办公习惯以及对话上传或导出的办公文件。'
-              : '查阅公司招聘规范、试用期与薪酬福利制度，智能助手问答时也会自动引用。'}
+              ? '管理全平台共享与各工作台专属的企业制度文档、助手办公习惯以及对话上传或导出的办公文件。'
+              : '查阅企业规章制度与通用办公手册，在「智能工作」等工作台提问时系统将自动引用。'}
           </p>
         </div>
         {hr && (
@@ -323,9 +337,29 @@ export function KnowledgeAndMemoryView({ onRequestAdminLogin: _onRequestAdminLog
       {tab === 'kb' && (
         <div className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="text-xs text-[#5c616b]">
-              在智能助手中询问试用期、职级薪资或内推政策时，系统会自动检索并引用以下制度。
-            </span>
+            <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="按工作台作用域筛选">
+              {(
+                [
+                  { id: 'all', label: '全部文档' },
+                  { id: 'global', label: WORKSPACE_SCOPE_LABELS.global },
+                  { id: 'general', label: WORKSPACE_SCOPE_LABELS.general },
+                  ...(canAccessHiring ? [{ id: 'hiring', label: WORKSPACE_SCOPE_LABELS.hiring }] : []),
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setScopeFilter(opt.id as 'all' | WorkspaceScopeId)}
+                  className={`rounded-full border px-2.5 py-1 text-[11.5px] font-medium transition-colors ${
+                    scopeFilter === opt.id
+                      ? 'border-[#18181b] bg-[#18181b] text-white'
+                      : 'border-[#dcdde2] bg-white text-[#52525b] hover:bg-[#f4f4f5]'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
             <div className="actions">
               <button
                 type="button"
@@ -383,7 +417,7 @@ export function KnowledgeAndMemoryView({ onRequestAdminLogin: _onRequestAdminLog
                 </div>
               )}
 
-              <div className="grid gap-3 sm:grid-cols-3">
+              <div className="grid gap-3 sm:grid-cols-4">
                 <label className="grid gap-1 text-xs font-medium text-[#3f3f46] sm:col-span-2">
                   <span>文档标题</span>
                   <input
@@ -406,6 +440,18 @@ export function KnowledgeAndMemoryView({ onRequestAdminLogin: _onRequestAdminLog
                         {opt.label}
                       </option>
                     ))}
+                  </select>
+                </label>
+                <label className="grid gap-1 text-xs font-medium text-[#3f3f46]">
+                  <span>可见工作台范围</span>
+                  <select
+                    value={kbWorkspaceScope}
+                    onChange={(e) => setKbWorkspaceScope(e.target.value as WorkspaceScopeId)}
+                    className="rounded-lg border border-[#dcdde2] bg-white px-3 py-2 text-[13px] font-normal text-[#18181b]"
+                  >
+                    <option value="global">{WORKSPACE_SCOPE_LABELS.global}</option>
+                    <option value="general">{WORKSPACE_SCOPE_LABELS.general}</option>
+                    <option value="hiring">{WORKSPACE_SCOPE_LABELS.hiring}</option>
                   </select>
                 </label>
               </div>
@@ -460,6 +506,9 @@ export function KnowledgeAndMemoryView({ onRequestAdminLogin: _onRequestAdminLog
                               {doc.title}
                             </strong>
                             <span className="tier">{categoryLabel(doc.category)}</span>
+                            <span className="rounded-full border border-[#e4e5e9] bg-[#fafafa] px-2 py-0.5 text-[11px] text-[#52525b]">
+                              {WORKSPACE_SCOPE_LABELS[(doc.workspaceId as WorkspaceScopeId) || 'global'] ?? '全平台共享'}
+                            </span>
                           </div>
                           {doc.contentPreview && !isOpen && (
                             <p className="line-clamp-2 text-[12.5px] leading-relaxed text-[#5c616b]">

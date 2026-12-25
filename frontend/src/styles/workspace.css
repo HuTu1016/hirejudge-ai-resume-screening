@@ -49,10 +49,7 @@
   box-sizing: border-box;
 }
 
-.hj button,
-.hj textarea,
-.hj select,
-.hj input {
+:where(.hj) :where(button, textarea, select, input) {
   font: inherit;
   color: inherit;
 }
@@ -599,7 +596,59 @@
   align-items: center;
   justify-content: space-between;
   gap: 6px;
-  padding-inline: 14px 10px;
+  padding-inline: 10px 8px;
+}
+
+.hj .sidebar.is-rail-mini .sidebar-head {
+  flex-direction: column;
+  justify-content: center;
+  block-size: auto;
+  padding: 10px 6px 6px;
+  gap: 6px;
+}
+
+.hj .workbench-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-inline-size: 0;
+  max-inline-size: 164px;
+  border: 0;
+  border-radius: 9px;
+  padding: 4px 7px 4px 5px;
+  background: transparent;
+  color: var(--ink);
+  font-size: 14.5px;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+  transition: background-color 140ms ease;
+}
+
+.hj .workbench-trigger:hover,
+.hj .workbench-trigger[aria-expanded='true'] {
+  background: var(--hover);
+}
+
+.hj .workbench-trigger.is-collapsed {
+  padding: 4px;
+  max-inline-size: none;
+}
+
+.hj .workbench-trigger-name {
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hj .workbench-trigger-chevron {
+  flex: none;
+  color: var(--muted);
+  transition: transform 160ms ease;
+}
+
+.hj .workbench-trigger-chevron.is-open {
+  transform: rotate(90deg);
 }
 
 .hj .brand-trigger {
@@ -3770,6 +3819,10 @@
   text-align: start;
 }
 
+.hj .cw-table.is-compact {
+  min-inline-size: 0;
+}
+
 .hj .cw-col-check {
   inline-size: 46px;
 }
@@ -4299,7 +4352,13 @@
 
 .hj .business-view {
   display: flex;
+  min-inline-size: 0;
   min-block-size: calc(100dvh - 165px);
+}
+
+.hj .business-view > * {
+  min-inline-size: 0;
+  flex: 1;
 }
 
 .hj .queue-page .stack li {

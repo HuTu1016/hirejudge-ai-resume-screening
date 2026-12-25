@@ -50,6 +50,10 @@ import type {
   UnmaskedPiiPayload,
   UpdateUserInput,
   UserItem,
+  WorkbenchesResponse,
+  WorkbenchHandoffEvent,
+  WorkbenchId,
+  WorkspaceScopeId,
 } from '@/types/hirejudge'
 
 interface AuthContext {
@@ -902,6 +906,7 @@ export interface AgentStreamHandlers {
   onToolResult?: (res: AgentToolResultEvent) => void
   onApprovalRequired?: (req: AgentApprovalRequest) => void
   onActionExecuted?: (act: AgentActionExecuted) => void
+  onWorkbenchHandoff?: (handoff: WorkbenchHandoffEvent) => void
   onDelta?: (text: string) => void
   onCitations?: (items: CopilotCitationItem[]) => void
   onDone?: (meta: AgentDoneMeta) => void
@@ -965,6 +970,8 @@ async function consumeAgentSseResponse(res: Response, handlers: AgentStreamHandl
         handlers.onApprovalRequired?.(parsed as unknown as AgentApprovalRequest)
       } else if (eventName === 'action_executed') {
         handlers.onActionExecuted?.(parsed as unknown as AgentActionExecuted)
+      } else if (eventName === 'workbench_handoff') {
+        handlers.onWorkbenchHandoff?.(parsed as unknown as WorkbenchHandoffEvent)
       } else if (eventName === 'delta') {
         handlers.onDelta?.(String(parsed.text ?? ''))
       } else if (eventName === 'citations') {
@@ -998,6 +1005,7 @@ async function consumeAgentSseResponse(res: Response, handlers: AgentStreamHandl
 export async function streamAgentChat(
   body: {
     threadId?: string | null
+    workspaceId?: WorkbenchId
     message: string
     jobId?: string | null
     candidateId?: string | null
@@ -1095,15 +1103,34 @@ export function uploadAgentFile(file: File, ctx: AuthContext) {
   })
 }
 
-export function fetchKbDocuments(ctx: AuthContext) {
-  return apiRequest<KbDocumentItem[]>('/api/v1/kb/documents', {
+export function fetchWorkbenches(ctx: AuthContext) {
+  return apiRequest<WorkbenchesResponse>('/api/v1/workbenches', {
+    method: 'GET',
+    ...ctx,
+  })
+}
+
+export function updateWorkbenchPreferences(
+  body: { pinnedWorkbenches?: WorkbenchId[]; lastWorkbench?: WorkbenchId },
+  ctx: AuthContext
+) {
+  return apiRequest<WorkbenchesResponse>('/api/v1/workbenches/preferences', {
+    method: 'PUT',
+    body: JSON.stringify(body),
+    ...ctx,
+  })
+}
+
+export function fetchKbDocuments(ctx: AuthContext, workspaceId?: WorkspaceScopeId) {
+  const qs = workspaceId ? `?workspace_id=${encodeURIComponent(workspaceId)}` : ''
+  return apiRequest<KbDocumentItem[]>(`/api/v1/kb/documents${qs}`, {
     method: 'GET',
     ...ctx,
   })
 }
 
 export function createKbDocument(
-  body: { title: string; contentText: string; category?: string },
+  body: { title: string; contentText: string; category?: string; workspaceId?: WorkspaceScopeId },
   ctx: AuthContext
 ) {
   return apiRequest<KbDocumentItem>('/api/v1/kb/documents', {
@@ -1122,8 +1149,10 @@ export function deleteKbDocument(docId: string, ctx: AuthContext) {
   })
 }
 
-export function fetchAgentThreads(ctx: AuthContext, limit = 30) {
-  return apiRequest<AgentThreadSummary[]>(`/api/v1/agent/threads?limit=${encodeURIComponent(String(limit))}`, {
+export function fetchAgentThreads(ctx: AuthContext, limit = 30, workspaceId?: WorkbenchId) {
+  const params = new URLSearchParams({ limit: String(limit) })
+  if (workspaceId) params.set('workspace_id', workspaceId)
+  return apiRequest<AgentThreadSummary[]>(`/api/v1/agent/threads?${params.toString()}`, {
     method: 'GET',
     adminOnly: ctx.roleMode === 'hr_admin',
     ...ctx,
@@ -1198,21 +1227,27 @@ export async function downloadAgentFileBlob(fileId: string, ctx: AuthContext): P
   return res.blob()
 }
 
-export function fetchAgentMemories(ctx: AuthContext) {
-  return apiRequest<AgentMemoryItem[]>('/api/v1/agent/memories', {
+export function fetchAgentMemories(ctx: AuthContext, workspaceId?: WorkspaceScopeId) {
+  const qs = workspaceId ? `?workspace_id=${encodeURIComponent(workspaceId)}` : ''
+  return apiRequest<AgentMemoryItem[]>(`/api/v1/agent/memories${qs}`, {
     method: 'GET',
     ...ctx,
   })
 }
 
 export function upsertAgentMemory(
-  body: { scope?: string; memKey: string; memValue: string },
+  body: { scope?: string; workspaceId?: WorkspaceScopeId; memKey: string; memValue: string },
   ctx: AuthContext
 ) {
   return apiRequest<AgentMemoryItem>('/api/v1/agent/memories', {
     method: 'PUT',
     adminOnly: true,
-    body: JSON.stringify({ scope: body.scope || 'global', memKey: body.memKey, memValue: body.memValue }),
+    body: JSON.stringify({
+      scope: body.scope || 'global',
+      workspaceId: body.workspaceId || 'global',
+      memKey: body.memKey,
+      memValue: body.memValue,
+    }),
     ...ctx,
   })
 }

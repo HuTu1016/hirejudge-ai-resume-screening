@@ -11,7 +11,7 @@ from fastapi.responses import StreamingResponse
 from agents.copilot_agent import clear_copilot_session, run_copilot_stream
 from core.exceptions import HireJudgeError
 from core.openapi_docs import TAG_COPILOT, build_error_responses
-from core.security import RequestContext, get_request_context
+from core.security import RequestContext, require_hiring_access
 from db.cache import cache_client
 from schemas.hirejudge import CopilotChatRequest, CopilotSessionClearResponse
 
@@ -58,7 +58,7 @@ async def _enforce_copilot_rate_limit(client_key: str) -> None:
 async def copilot_chat_stream(
     body: CopilotChatRequest,
     request: Request,
-    ctx: RequestContext = Depends(get_request_context),
+    ctx: RequestContext = Depends(require_hiring_access),
 ) -> StreamingResponse:
     """流式执行 LangGraph 招聘智能体问答并返回标准 SSE 响应流。"""
     client_ip = request.client.host if request.client else "unknown"
@@ -98,7 +98,7 @@ async def copilot_chat_stream(
 )
 async def delete_copilot_session(
     session_id: str = ApiPath(..., min_length=1, max_length=64, description="要清空的智能体会话 ID"),
-    ctx: RequestContext = Depends(get_request_context),
+    ctx: RequestContext = Depends(require_hiring_access),
 ) -> CopilotSessionClearResponse:
     """销毁当前视角下的指定 Copilot 短期会话记忆。"""
     effective_role = "hr_admin" if ctx.is_admin else "interviewer_blind"

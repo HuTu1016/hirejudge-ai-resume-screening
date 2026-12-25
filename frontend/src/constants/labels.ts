@@ -1,4 +1,4 @@
-import type { DimensionWeights, PipelineStage, SystemRole } from '@/types/hirejudge'
+import type { DimensionWeights, PipelineStage, SystemRole, WorkspaceScopeId } from '@/types/hirejudge'
 
 /** 全站唯一四维评估维度名称 */
 export const DIMENSION_LABELS: Record<keyof DimensionWeights, string> = {
@@ -27,12 +27,20 @@ export const PIPELINE_STAGE_LABELS: Record<PipelineStage, string> = {
   offer_sent: 'Offer 已发送',
 }
 
-/** 系统四角色中文标签 */
+/** 系统五角色中文标签 */
 export const SYSTEM_ROLE_LABELS: Record<SystemRole, string> = {
   admin: '系统管理员',
   hr: '招聘 HR',
   interviewer: '业务面试官',
   approver: '审批主管',
+  member: '普通成员',
+}
+
+/** 知识库与办公习惯作用域中文标签 */
+export const WORKSPACE_SCOPE_LABELS: Record<WorkspaceScopeId, string> = {
+  global: '全平台共享',
+  general: '智能工作',
+  hiring: '智筛招聘',
 }
 
 /** 动作风险分级的人类可读文案 */

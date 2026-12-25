@@ -20,9 +20,9 @@ from db.cache import cache_client
 logger = logging.getLogger(__name__)
 
 RoleMode = Literal["interviewer_blind", "hr_admin"]
-SystemRole = Literal["admin", "hr", "interviewer", "approver"]
+SystemRole = Literal["admin", "hr", "interviewer", "approver", "member"]
 
-VALID_SYSTEM_ROLES: frozenset[str] = frozenset({"admin", "hr", "interviewer", "approver"})
+VALID_SYSTEM_ROLES: frozenset[str] = frozenset({"admin", "hr", "interviewer", "approver", "member"})
 _PBKDF2_ITERATIONS = 260_000
 
 # 进程级 JWT 吊销黑名单（与 Redis 双写，保障登出/停用/降级后 Token 立即失效）
@@ -105,6 +105,7 @@ async def ensure_default_users(pool: Any) -> None:
                 ("hr_recruiter", "招聘 HR", "人力资源部", "hr"),
                 ("interviewer_tech", "技术面试官", "技术研发部", "interviewer"),
                 ("approver_lead", "部门审批主管", "业务管理部", "approver"),
+                ("member_staff", "普通办公成员", "综合业务部", "member"),
             ]
             for uname, dname, dept, srole in starter_accounts:
                 if uname.lower() == admin_user.lower():
@@ -366,6 +367,10 @@ class RequestContext:
         return self.system_role in ("admin", "hr", "interviewer")
 
     @property
+    def can_access_hiring(self) -> bool:
+        return self.system_role in ("admin", "hr", "interviewer", "approver")
+
+    @property
     def operator_uuid(self) -> UUID | None:
         if not self.user_id:
             return None
@@ -434,12 +439,12 @@ async def require_authenticated_user(
         description="管理员显式操作域声明。",
     ),
 ) -> RequestContext:
-    """所有工作台业务接口的统一强制登录守卫（方案 B：取消未登录访问内部招聘数据）。"""
+    """所有工作台业务接口的统一强制登录守卫。"""
     token = extract_bearer_token(authorization)
     if not token:
         raise HireJudgeError(
             status_code=401,
-            detail="请先登录智筛 HireJudge 账号",
+            detail="请先登录智能工作台账号",
             code="AUTH_REQUIRED",
         )
     payload = await verify_access_token(token)
@@ -449,6 +454,41 @@ async def require_authenticated_user(
         x_view_epoch=x_view_epoch,
         x_admin_scope=x_admin_scope,
     )
+
+
+async def require_hiring_access(
+    authorization: str | None = Header(
+        default=None,
+        alias="Authorization",
+        description="必填，格式 Bearer {HS256_JWT}。通过 POST /api/v1/auth/login 获取。",
+    ),
+    x_role_mode: str = Header(
+        default="hr_admin",
+        alias="X-Role-Mode",
+    ),
+    x_view_epoch: int = Header(
+        default=1,
+        alias="X-View-Epoch",
+    ),
+    x_admin_scope: str | None = Header(
+        default=None,
+        alias="X-Admin-Scope",
+    ),
+) -> RequestContext:
+    """招聘工作台业务接口守卫：仅允许拥有招聘权限的角色（admin / hr / interviewer / approver），物理拦截普通成员 member。"""
+    ctx = await require_authenticated_user(
+        authorization=authorization,
+        x_role_mode=x_role_mode,
+        x_view_epoch=x_view_epoch,
+        x_admin_scope=x_admin_scope,
+    )
+    if not ctx.can_access_hiring:
+        raise HireJudgeError(
+            status_code=403,
+            detail="当前账号未开通「智筛 · 简历筛选工作台」访问权限，请联系系统管理员配置",
+            code="FORBIDDEN_WORKBENCH_ACCESS",
+        )
+    return ctx
 
 
 # 所有历史路由注入 get_request_context 均升级为强制登录态
