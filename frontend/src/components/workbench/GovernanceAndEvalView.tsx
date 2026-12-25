@@ -67,17 +67,8 @@ export function GovernanceAndEvalView() {
   const [isAddingRule, setIsAddingRule] = React.useState(false)
   const [ruleErrorMsg, setRuleErrorMsg] = React.useState<string | null>(null)
 
-  // 延迟可撤销删除词条状态
+  // 延迟可撤销删除词条状态（与全局撤销 Toast 悬停暂停联动）
   const [hiddenRuleIds, setHiddenRuleIds] = React.useState<string[]>([])
-  const pendingRuleTimers = React.useRef<Map<string, number>>(new Map())
-
-  React.useEffect(() => {
-    const timers = pendingRuleTimers.current
-    return () => {
-      for (const t of timers.values()) window.clearTimeout(t)
-      timers.clear()
-    }
-  }, [])
 
   const rulesQuery = useQuery({
     queryKey: ['safetyRules'],
@@ -161,29 +152,24 @@ export function GovernanceAndEvalView() {
   }
 
   const handleDeleteRule = (ruleId: string, keyword: string) => {
-    if (pendingRuleTimers.current.has(ruleId)) return
-    setHiddenRuleIds((prev) => (prev.includes(ruleId) ? prev : [...prev, ruleId]))
-    const timer = window.setTimeout(async () => {
-      pendingRuleTimers.current.delete(ruleId)
-      try {
-        await deleteSafetyRule(ruleId, { roleMode: role, viewEpoch })
-        await queryClient.invalidateQueries({ queryKey: ['safetyRules'] })
-      } catch (err) {
-        setHiddenRuleIds((prev) => prev.filter((id) => id !== ruleId))
-        showToast(err instanceof Error ? err.message : '删除规则失败')
-      }
-    }, 6000)
-    pendingRuleTimers.current.set(ruleId, timer)
+    if (hiddenRuleIds.includes(ruleId)) return
+    setHiddenRuleIds((prev) => [...prev, ruleId])
+    let cancelled = false
     showToast(`已移除词条「${keyword}」`, {
       durationMs: 6000,
+      onExpire: () => {
+        if (cancelled) return
+        void deleteSafetyRule(ruleId, { roleMode: role, viewEpoch })
+          .then(() => queryClient.invalidateQueries({ queryKey: ['safetyRules'] }))
+          .catch((err) => {
+            setHiddenRuleIds((prev) => prev.filter((id) => id !== ruleId))
+            showToast(err instanceof Error ? err.message : '删除规则失败')
+          })
+      },
       action: {
         label: '撤销',
         onAction: () => {
-          const t = pendingRuleTimers.current.get(ruleId)
-          if (t) {
-            window.clearTimeout(t)
-            pendingRuleTimers.current.delete(ruleId)
-          }
+          cancelled = true
           setHiddenRuleIds((prev) => prev.filter((id) => id !== ruleId))
           showToast(`已恢复词条「${keyword}」`)
         },

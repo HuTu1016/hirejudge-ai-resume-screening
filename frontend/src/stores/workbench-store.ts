@@ -54,6 +54,13 @@ export interface ToastAction {
   onAction: () => void
 }
 
+export interface ShowToastOptions {
+  action?: ToastAction
+  durationMs?: number
+  /** Toast 自然超时结束（未被点击 action 撤回）时触发，用于延迟删除与悬停暂停同步 */
+  onExpire?: () => void
+}
+
 function readInitialDarkMode(): boolean {
   try {
     return window.localStorage.getItem(THEME_STORAGE_KEY) === 'dark'
@@ -204,8 +211,10 @@ export interface WorkbenchState {
   clearBatchEmailDraftRequest: () => void
   setJdDrawerMobileOpen: (open: boolean) => void
   setOverrideDirty: (dirty: boolean) => void
-  showToast: (msg: string, options?: { action?: ToastAction; durationMs?: number }) => void
-  dismissToast: () => void
+  showToast: (msg: string, options?: ShowToastOptions) => void
+  pauseToast: () => void
+  resumeToast: () => void
+  dismissToast: (options?: { commitPending?: boolean }) => void
   setReturnToCandidate: (target: { jobId: string; candidateId: string; name: string } | null) => void
   registerObjectUrl: (url: string) => void
   setExecutionModeState: (mode: ExecutionMode, expiresAt: number | null) => void
@@ -217,6 +226,17 @@ export interface WorkbenchState {
 }
 
 let toastTimer: number | null = null
+let toastExpireCallback: (() => void) | null = null
+let toastDeadlineMs = 0
+let toastRemainingMs = 0
+let toastPaused = false
+
+function clearToastTimerOnly() {
+  if (toastTimer) {
+    window.clearTimeout(toastTimer)
+    toastTimer = null
+  }
+}
 
 /**
  * 全局工作台状态树：
@@ -433,18 +453,58 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   setOverrideDirty: (overrideDirty) => set({ overrideDirty }),
 
   showToast: (msg, options) => {
-    if (toastTimer) window.clearTimeout(toastTimer)
+    clearToastTimerOnly()
+    // 若上一条带延迟提交的撤销提示尚未到期就被新提示替换，立即提交上一条待办避免孤儿悬挂
+    const prevExpire = toastExpireCallback
+    toastExpireCallback = null
+    if (prevExpire) prevExpire()
+
     const action = options?.action ?? null
     const duration = options?.durationMs ?? (action ? 6000 : 3200)
+    const onExpire = options?.onExpire ?? null
+    toastExpireCallback = onExpire
+    toastRemainingMs = duration
+    toastDeadlineMs = Date.now() + duration
+    toastPaused = false
+
     set({ toastMessage: msg, toastAction: action })
     toastTimer = window.setTimeout(() => {
+      const cb = toastExpireCallback
+      toastExpireCallback = null
+      toastTimer = null
       set({ toastMessage: null, toastAction: null })
+      if (cb) cb()
     }, duration)
   },
 
-  dismissToast: () => {
-    if (toastTimer) window.clearTimeout(toastTimer)
+  pauseToast: () => {
+    if (toastPaused || !toastTimer) return
+    toastPaused = true
+    toastRemainingMs = Math.max(800, toastDeadlineMs - Date.now())
+    clearToastTimerOnly()
+  },
+
+  resumeToast: () => {
+    if (!toastPaused || !get().toastMessage) return
+    toastPaused = false
+    const delay = Math.max(800, toastRemainingMs)
+    toastDeadlineMs = Date.now() + delay
+    toastTimer = window.setTimeout(() => {
+      const cb = toastExpireCallback
+      toastExpireCallback = null
+      toastTimer = null
+      set({ toastMessage: null, toastAction: null })
+      if (cb) cb()
+    }, delay)
+  },
+
+  dismissToast: (options) => {
+    clearToastTimerOnly()
+    toastPaused = false
+    const cb = toastExpireCallback
+    toastExpireCallback = null
     set({ toastMessage: null, toastAction: null })
+    if (options?.commitPending && cb) cb()
   },
 
   setReturnToCandidate: (returnToCandidate) => set({ returnToCandidate }),

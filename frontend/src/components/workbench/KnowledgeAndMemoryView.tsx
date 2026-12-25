@@ -95,18 +95,9 @@ export function KnowledgeAndMemoryView({ onRequestAdminLogin: _onRequestAdminLog
   const [memBusy, setMemBusy] = React.useState(false)
   const [memError, setMemError] = React.useState<string | null>(null)
 
-  // 延迟可撤销删除状态（6 秒窗口内点击「撤销」直接取消真实删除请求）
+  // 延迟可撤销删除状态（与全局撤销 Toast 悬停暂停联动）
   const [hiddenDocIds, setHiddenDocIds] = React.useState<string[]>([])
   const [hiddenMemIds, setHiddenMemIds] = React.useState<string[]>([])
-  const pendingDeleteTimers = React.useRef<Map<string, number>>(new Map())
-
-  React.useEffect(() => {
-    const timers = pendingDeleteTimers.current
-    return () => {
-      for (const timer of timers.values()) window.clearTimeout(timer)
-      timers.clear()
-    }
-  }, [])
 
   // 文件上传
   const [uploadingFile, setUploadingFile] = React.useState(false)
@@ -156,30 +147,24 @@ export function KnowledgeAndMemoryView({ onRequestAdminLogin: _onRequestAdminLog
   }
 
   function handleDeleteKb(id: string, title: string) {
-    if (!hr) return
-    if (pendingDeleteTimers.current.has(`kb:${id}`)) return
-    setHiddenDocIds((prev) => (prev.includes(id) ? prev : [...prev, id]))
-    const timer = window.setTimeout(async () => {
-      pendingDeleteTimers.current.delete(`kb:${id}`)
-      try {
-        await deleteKbDocument(id, { roleMode: role, viewEpoch })
-        await queryClient.invalidateQueries({ queryKey: ['kbDocuments'] })
-      } catch (err) {
-        setHiddenDocIds((prev) => prev.filter((item) => item !== id))
-        showToast(err instanceof Error ? err.message : '删除文档失败')
-      }
-    }, 6000)
-    pendingDeleteTimers.current.set(`kb:${id}`, timer)
+    if (!hr || hiddenDocIds.includes(id)) return
+    setHiddenDocIds((prev) => [...prev, id])
+    let cancelled = false
     showToast(`已移除制度文档「${title}」`, {
       durationMs: 6000,
+      onExpire: () => {
+        if (cancelled) return
+        void deleteKbDocument(id, { roleMode: role, viewEpoch })
+          .then(() => queryClient.invalidateQueries({ queryKey: ['kbDocuments'] }))
+          .catch((err) => {
+            setHiddenDocIds((prev) => prev.filter((item) => item !== id))
+            showToast(err instanceof Error ? err.message : '删除文档失败')
+          })
+      },
       action: {
         label: '撤销',
         onAction: () => {
-          const t = pendingDeleteTimers.current.get(`kb:${id}`)
-          if (t) {
-            window.clearTimeout(t)
-            pendingDeleteTimers.current.delete(`kb:${id}`)
-          }
+          cancelled = true
           setHiddenDocIds((prev) => prev.filter((item) => item !== id))
           showToast(`已恢复制度文档「${title}」`)
         },
@@ -228,30 +213,24 @@ export function KnowledgeAndMemoryView({ onRequestAdminLogin: _onRequestAdminLog
   }
 
   function handleDeleteMemory(id: string) {
-    if (!hr) return
-    if (pendingDeleteTimers.current.has(`mem:${id}`)) return
-    setHiddenMemIds((prev) => (prev.includes(id) ? prev : [...prev, id]))
-    const timer = window.setTimeout(async () => {
-      pendingDeleteTimers.current.delete(`mem:${id}`)
-      try {
-        await deleteAgentMemory(id, { roleMode: role, viewEpoch })
-        await queryClient.invalidateQueries({ queryKey: ['agentMemories'] })
-      } catch (err) {
-        setHiddenMemIds((prev) => prev.filter((item) => item !== id))
-        showToast(err instanceof Error ? err.message : '删除偏好失败')
-      }
-    }, 6000)
-    pendingDeleteTimers.current.set(`mem:${id}`, timer)
+    if (!hr || hiddenMemIds.includes(id)) return
+    setHiddenMemIds((prev) => [...prev, id])
+    let cancelled = false
     showToast('已移除该条办公习惯偏好', {
       durationMs: 6000,
+      onExpire: () => {
+        if (cancelled) return
+        void deleteAgentMemory(id, { roleMode: role, viewEpoch })
+          .then(() => queryClient.invalidateQueries({ queryKey: ['agentMemories'] }))
+          .catch((err) => {
+            setHiddenMemIds((prev) => prev.filter((item) => item !== id))
+            showToast(err instanceof Error ? err.message : '删除偏好失败')
+          })
+      },
       action: {
         label: '撤销',
         onAction: () => {
-          const t = pendingDeleteTimers.current.get(`mem:${id}`)
-          if (t) {
-            window.clearTimeout(t)
-            pendingDeleteTimers.current.delete(`mem:${id}`)
-          }
+          cancelled = true
           setHiddenMemIds((prev) => prev.filter((item) => item !== id))
           showToast('已恢复该条办公习惯偏好')
         },

@@ -26,6 +26,7 @@ import {
   SquarePen,
   Trash2,
   UserCog,
+  X,
 } from 'lucide-react'
 import {
   deleteArchivedJob,
@@ -165,9 +166,9 @@ export default function App() {
           <div
             role="status"
             aria-live="polite"
-            className="pointer-events-none fixed bottom-6 left-1/2 z-[60] -translate-x-1/2 px-4"
+            className="pointer-events-none fixed left-1/2 top-4 z-[60] -translate-x-1/2 px-4"
           >
-            <div className="glass-dock dock-motion rounded-full px-5 py-2.5 text-xs font-medium text-ink-primary">
+            <div className="hj-toast-card toast-drop-motion rounded-full px-4 py-2 text-xs font-medium text-[#18181b]">
               {toastMessage}
             </div>
           </div>
@@ -207,6 +208,8 @@ function WorkbenchShell() {
     setActiveEvidenceIndex,
     toggleIsland,
     showToast,
+    pauseToast,
+    resumeToast,
     dismissToast,
     setReturnToCandidate,
     addBatchId,
@@ -1089,6 +1092,48 @@ function WorkbenchShell() {
 
       {/* 主工作区 + 可折叠右侧上下文检视分栏 */}
       <div className="workspace">
+        {/* 主工作区顶部居中悬浮通知（不遮挡底部输入框、不遮挡表格底栏，悬停或聚焦自动暂停倒计时） */}
+        {toastMessage && (
+          <div
+            role="region"
+            aria-label="系统通知"
+            className="pointer-events-none absolute left-1/2 top-2.5 z-[60] max-w-[min(92%,560px)] -translate-x-1/2 px-2"
+          >
+            <div
+              role="status"
+              aria-live="polite"
+              onMouseEnter={pauseToast}
+              onMouseLeave={resumeToast}
+              onFocus={pauseToast}
+              onBlur={resumeToast}
+              className="hj-toast-card toast-drop-motion pointer-events-auto flex items-center gap-2.5 rounded-full px-4 py-2 text-[12.5px] font-medium text-[#18181b]"
+            >
+              <span className="truncate">{toastMessage}</span>
+              {toastAction && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const fn = toastAction.onAction
+                    dismissToast({ commitPending: false })
+                    fn()
+                  }}
+                  className="shrink-0 rounded-full bg-[#18181b] px-2.5 py-0.5 text-[11.5px] font-semibold text-white transition-colors hover:bg-[#27272a]"
+                >
+                  {toastAction.label}
+                </button>
+              )}
+              <button
+                type="button"
+                aria-label="关闭通知"
+                onClick={() => dismissToast({ commitPending: true })}
+                className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[#71717a] transition-colors hover:bg-[#f4f4f5] hover:text-[#18181b]"
+              >
+                <X size={12} aria-hidden />
+              </button>
+            </div>
+          </div>
+        )}
+
         <header className={isAgentHome ? 'top is-home' : 'top'}>
           <div className="top-left">
             <button
@@ -1771,36 +1816,6 @@ function WorkbenchShell() {
 
       {/* 新建/编辑招聘岗位与评估规则（唯一统一入口） */}
       <JobCreateDialog hasAnyOverrides={hasAnyOverrides} />
-
-      {/* 全局悬浮通知胶囊（支持可点击「撤销」或「查看进度」，不抢夺焦点） */}
-      {toastMessage && (
-        <div
-          role="region"
-          aria-label="系统通知"
-          className="pointer-events-none fixed bottom-6 left-1/2 z-[60] -translate-x-1/2 px-4"
-        >
-          <div
-            role="status"
-            aria-live="polite"
-            className="glass-dock dock-motion pointer-events-auto flex items-center gap-3 rounded-full px-5 py-2.5 text-xs font-medium text-ink-primary"
-          >
-            <span>{toastMessage}</span>
-            {toastAction && (
-              <button
-                type="button"
-                onClick={() => {
-                  const fn = toastAction.onAction
-                  dismissToast()
-                  fn()
-                }}
-                className="rounded-full bg-[#18181b] px-2.5 py-0.5 text-[11px] font-semibold text-white transition-colors hover:bg-[#27272a]"
-              >
-                {toastAction.label}
-              </button>
-            )}
-          </div>
-        </div>
-      )}
     </div>
   )
 }

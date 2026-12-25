@@ -1169,7 +1169,6 @@ export function CopilotPanel({
   const [resumeTargetJobId, setResumeTargetJobId] = React.useState<string | null>(null)
   const [previewImage, setPreviewImage] = React.useState<{ url: string; name: string } | null>(null)
   const [uploadingAttachment, setUploadingAttachment] = React.useState(false)
-  const pendingThreadDeleteTimers = React.useRef<Map<string, number>>(new Map())
   const [streamingIds, setStreamingIds] = React.useState<string[]>([])
   const [dragging, setDragging] = React.useState(false)
   const [nowMs, setNowMs] = React.useState(() => Date.now())
@@ -1434,7 +1433,7 @@ export function CopilotPanel({
     }
   }, [requestedThread, threads, loadPersistedThreadDetail])
 
-  // 响应侧栏删除历史会话请求（6 秒可撤销软删，避免误删对话记录）
+  // 响应侧栏删除历史会话请求（6 秒可撤销软删；悬停或聚焦顶部提示条时同步暂停倒计时与真实删除）
   React.useEffect(() => {
     if (!deleteThreadRequest || deleteThreadRequest.seq === lastDeleteSeq.current) return
     lastDeleteSeq.current = deleteThreadRequest.seq
@@ -1453,29 +1452,21 @@ export function CopilotPanel({
       saveActiveThreadPointer(null)
     }
 
-    const existingTimer = pendingThreadDeleteTimers.current.get(targetId)
-    if (existingTimer) window.clearTimeout(existingTimer)
-
-    const timer = window.setTimeout(() => {
-      pendingThreadDeleteTimers.current.delete(targetId)
-      if (target.backendThreadId) {
-        void deleteAgentThread(target.backendThreadId, { roleMode: storeRole, viewEpoch: storeViewEpoch }).catch(
-          (err) => showToast(err instanceof Error ? err.message : '删除历史会话失败')
-        )
-      }
-    }, 6000)
-    pendingThreadDeleteTimers.current.set(targetId, timer)
-
+    let cancelled = false
     showToast(`已删除对话「${target.title}」`, {
       durationMs: 6000,
+      onExpire: () => {
+        if (cancelled) return
+        if (target.backendThreadId) {
+          void deleteAgentThread(target.backendThreadId, { roleMode: storeRole, viewEpoch: storeViewEpoch }).catch(
+            (err) => showToast(err instanceof Error ? err.message : '删除历史会话失败')
+          )
+        }
+      },
       action: {
         label: '撤销',
         onAction: () => {
-          const t = pendingThreadDeleteTimers.current.get(targetId)
-          if (t) {
-            window.clearTimeout(t)
-            pendingThreadDeleteTimers.current.delete(targetId)
-          }
+          cancelled = true
           setThreads((prev) => {
             if (prev.some((x) => x.id === target.id)) return prev
             const next = [...prev]
@@ -1492,14 +1483,6 @@ export function CopilotPanel({
       },
     })
   }, [deleteThreadRequest, threads, active, removeStreamingId, storeRole, storeViewEpoch, showToast])
-
-  React.useEffect(() => {
-    const timers = pendingThreadDeleteTimers.current
-    return () => {
-      for (const timer of timers.values()) window.clearTimeout(timer)
-      timers.clear()
-    }
-  }, [])
 
   // 响应侧栏置顶 / 取消置顶历史会话请求
   React.useEffect(() => {
