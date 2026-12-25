@@ -1122,3 +1122,56 @@ async def analyze_image_with_vision_llm(
             continue
     return None
 
+
+async def call_llm_json_for_artifact_patch(
+    system_prompt: str,
+    user_prompt: str,
+) -> dict[str, Any] | None:
+    """
+    面向交互式办公作品「局部精修」与「运行期自愈」的 JSON 调用封装：
+    复用跨平台免费模型槽位轮换、额度耗尽自动熔断及出网 PII 清洗中间件。
+    """
+    slots = get_settings().ordered_model_slots
+    if not slots:
+        return None
+    exhausted_map = await _sync_exhausted_from_redis()
+    candidates = [s for s in slots if s.slot_id not in exhausted_map]
+    if not candidates:
+        return None
+
+    safe_messages = scrub_outbound_llm_messages(
+        [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_prompt},
+        ]
+    )
+
+    for slot in candidates:
+        client = _get_openai_client(slot, timeout_seconds=45.0)
+        kwargs: dict[str, Any] = {
+            "model": slot.model,
+            "temperature": 0.1,
+            "max_tokens": 4800,
+            "messages": safe_messages,
+        }
+        if slot.thinking_extra_body:
+            kwargs["extra_body"] = dict(slot.thinking_extra_body)
+        try:
+            resp = await asyncio.wait_for(client.chat.completions.create(**kwargs), timeout=48.0)
+            msg = resp.choices[0].message
+            content = msg.content or ""
+            parsed = _extract_json_object(content)
+            if parsed is None:
+                reasoning_text = getattr(msg, "reasoning_content", None) or ""
+                if reasoning_text:
+                    parsed = _extract_json_object(reasoning_text)
+            if parsed is not None:
+                return parsed
+        except Exception as exc:
+            if is_quota_exhausted_error(exc):
+                await mark_model_exhausted(slot.slot_id, str(exc))
+            logger.warning("Artifact patch LLM call failed on %s: %s", slot.slot_id, exc)
+            continue
+    return None
+
+
