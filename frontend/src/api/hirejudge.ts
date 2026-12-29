@@ -772,6 +772,7 @@ export interface CopilotStreamHandlers {
   onStatus?: (phase: string, message: string) => void
   onToolTrace?: (trace: CopilotToolTraceItem) => void
   onDelta?: (text: string) => void
+  onReplaceAnswer?: (text: string) => void
   onCitations?: (items: CopilotCitationItem[]) => void
   onActionCard?: (card: CopilotActionCard) => void
   onDone?: (meta: CopilotDoneMeta) => void
@@ -851,6 +852,8 @@ export async function streamCopilotChat(
         handlers.onToolTrace?.(parsed as unknown as CopilotToolTraceItem)
       } else if (eventName === 'delta') {
         handlers.onDelta?.(String(parsed.text ?? ''))
+      } else if (eventName === 'replace_answer') {
+        handlers.onReplaceAnswer?.(String(parsed.text ?? ''))
       } else if (eventName === 'citations') {
         const items = Array.isArray(parsed.items) ? (parsed.items as CopilotCitationItem[]) : []
         handlers.onCitations?.(items)
@@ -911,6 +914,7 @@ export interface AgentStreamHandlers {
   onActiveRules?: (summary: Record<string, unknown>) => void
   onHabitSuggestion?: (suggestion: string) => void
   onDelta?: (text: string) => void
+  onReplaceAnswer?: (text: string) => void
   onCitations?: (items: CopilotCitationItem[]) => void
   onDone?: (meta: AgentDoneMeta) => void
 }
@@ -982,6 +986,8 @@ async function consumeAgentSseResponse(res: Response, handlers: AgentStreamHandl
         if (s) handlers.onHabitSuggestion?.(s)
       } else if (eventName === 'delta') {
         handlers.onDelta?.(String(parsed.text ?? ''))
+      } else if (eventName === 'replace_answer') {
+        handlers.onReplaceAnswer?.(String(parsed.text ?? ''))
       } else if (eventName === 'citations') {
         const items = Array.isArray(parsed.items) ? (parsed.items as CopilotCitationItem[]) : []
         handlers.onCitations?.(items)

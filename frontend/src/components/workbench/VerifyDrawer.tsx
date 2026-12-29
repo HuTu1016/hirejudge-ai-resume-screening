@@ -1120,11 +1120,13 @@ export function VerifyDrawer({
                                   ? [m.model.split('/')[0], m.model.split('/').slice(1).join('/')]
                                   : ['', m.model]
                                 const providerTag =
-                                  provider === 'teleai'
-                                    ? '天翼AI'
-                                    : provider === 'dashscope'
-                                      ? '阿里云百炼'
-                                      : provider || '云端模型'
+                                  provider === 'modelscope'
+                                    ? '魔搭社区'
+                                    : provider === 'teleai'
+                                      ? '天翼AI'
+                                      : provider === 'dashscope'
+                                        ? '阿里云百炼'
+                                        : provider || '云端模型'
                                 return (
                                   <div
                                     key={m.model}

@@ -7,6 +7,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+import httpx
 from openai import AsyncOpenAI
 from agents.runtime.guards import TaintState, scrub_outbound_llm_messages, scrub_output_pii
 from core.config import ModelSlot, get_settings
@@ -55,13 +56,14 @@ _QUOTA_MESSAGE_MARKERS: tuple[str, ...] = (
     "额度已用完",
     "额度已耗尽",
     "额度不足",
+    "魔粒不足",
     "余额不足",
     "欠费",
 )
 
 
 def is_llm_configured() -> bool:
-    """检查当前环境是否配置了至少一个有效的跨平台 API Key（天翼 AI 或阿里云百炼）。"""
+    """检查当前环境是否配置了至少一个有效的跨平台 API Key（魔搭 / 天翼 AI / 阿里云百炼）。"""
     return len(get_settings().ordered_model_slots) > 0
 
 
@@ -200,7 +202,13 @@ def _get_openai_client(slot: ModelSlot, timeout_seconds: float | None = None) ->
         client = AsyncOpenAI(
             api_key=slot.api_key,
             base_url=slot.base_url,
-            timeout=timeout,
+            timeout=httpx.Timeout(
+                timeout=timeout,
+                connect=10.0,
+                read=30.0 if timeout_seconds is None else timeout,
+                write=15.0,
+                pool=10.0,
+            ),
             max_retries=0,
         )
         _CLIENT_CACHE[cache_key] = client
@@ -490,6 +498,7 @@ class AssistantTurn:
     prompt_tokens: int = 0
     completion_tokens: int = 0
     streamed: bool = False
+    finish_reason: str | None = None
 
 
 MockToolLlmHandler = Callable[
@@ -700,210 +709,268 @@ async def call_llm_with_tools(
 
     cap_map = await get_model_capabilities_map()
 
-    for slot in candidates:
-        t0 = time.perf_counter()
-        client = _get_openai_client(slot)
-        slot_cap = cap_map.get(slot.slot_id, {})
-        use_native = (not force_json_simulation) and bool(slot_cap.get("native_tools", True))
-        safe_temp = 0.0 if "kimi" in slot.model.lower() else temperature
+    for _attempt_round in range(2):
+        saw_transient_429 = False
+        active_candidates = [s for s in candidates if s.slot_id not in exhausted_map]
+        if not active_candidates:
+            break
+        for slot in active_candidates:
+            t0 = time.perf_counter()
+            client = _get_openai_client(slot)
+            slot_cap = cap_map.get(slot.slot_id, {})
+            use_native = (not force_json_simulation) and bool(slot_cap.get("native_tools", True))
+            safe_temp = 0.0 if "kimi" in slot.model.lower() else temperature
 
-        emitted_any_text = False
-        try:
-            if use_native:
-                kwargs: dict[str, Any] = {
-                    "model": slot.model,
-                    "temperature": safe_temp,
-                    "max_tokens": max_tokens,
-                    "messages": safe_messages,
-                }
-                if tool_list:
-                    kwargs["tools"] = tool_list
-                    kwargs["tool_choice"] = "auto"
-                if not enable_thinking:
-                    extra_body = slot.thinking_extra_body
-                    if extra_body:
-                        kwargs["extra_body"] = dict(extra_body)
+            emitted_any_text = False
+            try:
+                if use_native:
+                    kwargs: dict[str, Any] = {
+                        "model": slot.model,
+                        "temperature": safe_temp,
+                        "max_tokens": max_tokens,
+                        "messages": safe_messages,
+                    }
+                    if tool_list:
+                        kwargs["tools"] = tool_list
+                        kwargs["tool_choice"] = "auto"
+                    if not enable_thinking:
+                        extra_body = slot.thinking_extra_body
+                        if extra_body:
+                            kwargs["extra_body"] = dict(extra_body)
 
-                if on_text_delta is not None or on_thinking_delta is not None:
-                    kwargs["stream"] = True
-                    stream = await client.chat.completions.create(**kwargs)
-                    content_parts: list[str] = []
-                    reasoning_parts: list[str] = []
-                    tc_builders: dict[int, dict[str, str]] = {}
-                    pending_buf = ""
-                    tool_calls_notified = False
-                    p_tok = 0
-                    c_tok = 0
+                    if on_text_delta is not None or on_thinking_delta is not None:
+                        kwargs["stream"] = True
+                        stream = await client.chat.completions.create(**kwargs)
+                        content_parts: list[str] = []
+                        reasoning_parts: list[str] = []
+                        tc_builders: dict[int, dict[str, str]] = {}
+                        pending_buf = ""
+                        tool_calls_notified = False
+                        p_tok = 0
+                        c_tok = 0
+                        finish_reason: str | None = None
 
-                    async for chunk in stream:
-                        usage = getattr(chunk, "usage", None)
-                        if usage is not None:
-                            p_tok = int(getattr(usage, "prompt_tokens", 0) or p_tok)
-                            c_tok = int(getattr(usage, "completion_tokens", 0) or c_tok)
-                        if not chunk.choices:
+                        async for chunk in stream:
+                            usage = getattr(chunk, "usage", None)
+                            if usage is not None:
+                                p_tok = int(getattr(usage, "prompt_tokens", 0) or p_tok)
+                                c_tok = int(getattr(usage, "completion_tokens", 0) or c_tok)
+                            if not chunk.choices:
+                                continue
+                            choice0 = chunk.choices[0]
+                            fr = getattr(choice0, "finish_reason", None)
+                            if fr:
+                                finish_reason = str(fr)
+                            delta = choice0.delta
+
+                            r_piece = getattr(delta, "reasoning_content", None) or ""
+                            if r_piece:
+                                reasoning_parts.append(r_piece)
+                                if on_thinking_delta is not None:
+                                    safe_r = scrub_output_pii(r_piece)
+                                    if safe_r:
+                                        await on_thinking_delta(safe_r)
+
+                            delta_tcs = getattr(delta, "tool_calls", None) or []
+                            if delta_tcs:
+                                if not tool_calls_notified:
+                                    tool_calls_notified = True
+                                    if emitted_any_text and on_tool_calls_started is not None:
+                                        await on_tool_calls_started("".join(content_parts))
+                                    pending_buf = ""
+                                for dtc in delta_tcs:
+                                    tc_idx = int(getattr(dtc, "index", 0) or 0)
+                                    entry = tc_builders.setdefault(tc_idx, {"id": "", "name": "", "arguments": ""})
+                                    dtc_id = getattr(dtc, "id", None)
+                                    if dtc_id:
+                                        entry["id"] = str(dtc_id)
+                                    fn = getattr(dtc, "function", None)
+                                    if fn is not None:
+                                        fn_name = getattr(fn, "name", None)
+                                        if fn_name:
+                                            entry["name"] += str(fn_name)
+                                        fn_args = getattr(fn, "arguments", None)
+                                        if fn_args:
+                                            entry["arguments"] += str(fn_args)
+
+                            piece = getattr(delta, "content", None) or ""
+                            if piece:
+                                content_parts.append(piece)
+                                if not tc_builders and on_text_delta is not None:
+                                    pending_buf += piece
+                                    if len(pending_buf) > _STREAM_PII_GUARD_WINDOW:
+                                        safe_buf = scrub_output_pii(pending_buf)
+                                        if len(safe_buf) > _STREAM_PII_GUARD_WINDOW:
+                                            emit_part = safe_buf[:-_STREAM_PII_GUARD_WINDOW]
+                                            pending_buf = safe_buf[-_STREAM_PII_GUARD_WINDOW:]
+                                            if emit_part:
+                                                emitted_any_text = True
+                                                await on_text_delta(emit_part)
+                                        else:
+                                            pending_buf = safe_buf
+
+                        parsed_calls: list[ToolCallItem] = []
+                        for pos, tc_idx in enumerate(sorted(tc_builders.keys()), start=1):
+                            entry = tc_builders[tc_idx]
+                            fn_name = entry["name"].strip()
+                            if not fn_name:
+                                continue
+                            call_id = entry["id"] or f"call_{pos}"
+                            raw_args = entry["arguments"] or "{}"
+                            parsed_calls.append(_parse_raw_tool_call_arguments(call_id, fn_name, raw_args))
+
+                        if not parsed_calls and pending_buf and on_text_delta is not None:
+                            tail = scrub_output_pii(pending_buf)
+                            if tail:
+                                emitted_any_text = True
+                                await on_text_delta(tail)
+
+                        full_text = "".join(content_parts)
+                        full_reasoning = "".join(reasoning_parts)
+                        if p_tok == 0:
+                            p_tok = max(10, sum(len(str(m.get("content") or "")) for m in safe_messages) // 3)
+                        if c_tok == 0:
+                            c_tok = max(5, (len(full_text) + len(full_reasoning)) // 3 + len(parsed_calls) * 20)
+
+                        _LAST_ACTIVE_SLOT = slot.slot_id
+                        return (
+                            slot.slot_id,
+                            AssistantTurn(
+                                content=full_text,
+                                reasoning=full_reasoning,
+                                tool_calls=parsed_calls,
+                                prompt_tokens=p_tok,
+                                completion_tokens=c_tok,
+                                streamed=(not parsed_calls and emitted_any_text),
+                                finish_reason=finish_reason,
+                            ),
+                        )
+
+                    resp = await client.chat.completions.create(**kwargs)
+                    choice0 = resp.choices[0]
+                    msg = choice0.message
+                    resp_finish = str(getattr(choice0, "finish_reason", "") or "") or None
+                    raw_tcs = getattr(msg, "tool_calls", None) or []
+                    parsed_calls = []
+                    for idx, tc in enumerate(raw_tcs, start=1):
+                        fn = getattr(tc, "function", None)
+                        if fn is None:
                             continue
-                        delta = chunk.choices[0].delta
+                        fn_name = str(getattr(fn, "name", "") or "").strip()
+                        raw_args = getattr(fn, "arguments", "") or "{}"
+                        parsed_calls.append(
+                            _parse_raw_tool_call_arguments(
+                                str(getattr(tc, "id", None) or f"call_{idx}"),
+                                fn_name,
+                                raw_args,
+                            )
+                        )
 
-                        r_piece = getattr(delta, "reasoning_content", None) or ""
-                        if r_piece:
-                            reasoning_parts.append(r_piece)
-                            if on_thinking_delta is not None:
-                                safe_r = scrub_output_pii(r_piece)
-                                if safe_r:
-                                    await on_thinking_delta(safe_r)
-
-                        delta_tcs = getattr(delta, "tool_calls", None) or []
-                        if delta_tcs:
-                            if not tool_calls_notified:
-                                tool_calls_notified = True
-                                if emitted_any_text and on_tool_calls_started is not None:
-                                    await on_tool_calls_started("".join(content_parts))
-                                pending_buf = ""
-                            for dtc in delta_tcs:
-                                tc_idx = int(getattr(dtc, "index", 0) or 0)
-                                entry = tc_builders.setdefault(tc_idx, {"id": "", "name": "", "arguments": ""})
-                                dtc_id = getattr(dtc, "id", None)
-                                if dtc_id:
-                                    entry["id"] = str(dtc_id)
-                                fn = getattr(dtc, "function", None)
-                                if fn is not None:
-                                    fn_name = getattr(fn, "name", None)
-                                    if fn_name:
-                                        entry["name"] += str(fn_name)
-                                    fn_args = getattr(fn, "arguments", None)
-                                    if fn_args:
-                                        entry["arguments"] += str(fn_args)
-
-                        piece = getattr(delta, "content", None) or ""
-                        if piece:
-                            content_parts.append(piece)
-                            if not tc_builders and on_text_delta is not None:
-                                pending_buf += piece
-                                if len(pending_buf) > _STREAM_PII_GUARD_WINDOW:
-                                    safe_buf = scrub_output_pii(pending_buf)
-                                    if len(safe_buf) > _STREAM_PII_GUARD_WINDOW:
-                                        emit_part = safe_buf[:-_STREAM_PII_GUARD_WINDOW]
-                                        pending_buf = safe_buf[-_STREAM_PII_GUARD_WINDOW:]
-                                        if emit_part:
-                                            emitted_any_text = True
-                                            await on_text_delta(emit_part)
-                                    else:
-                                        pending_buf = safe_buf
-
-                    parsed_calls: list[ToolCallItem] = []
-                    for pos, tc_idx in enumerate(sorted(tc_builders.keys()), start=1):
-                        entry = tc_builders[tc_idx]
-                        fn_name = entry["name"].strip()
-                        if not fn_name:
-                            continue
-                        call_id = entry["id"] or f"call_{pos}"
-                        raw_args = entry["arguments"] or "{}"
-                        parsed_calls.append(_parse_raw_tool_call_arguments(call_id, fn_name, raw_args))
-
-                    if not parsed_calls and pending_buf and on_text_delta is not None:
-                        tail = scrub_output_pii(pending_buf)
-                        if tail:
-                            emitted_any_text = True
-                            await on_text_delta(tail)
-
-                    full_text = "".join(content_parts)
-                    full_reasoning = "".join(reasoning_parts)
+                    usage = getattr(resp, "usage", None)
+                    p_tok = int(getattr(usage, "prompt_tokens", 0) or 0)
+                    c_tok = int(getattr(usage, "completion_tokens", 0) or 0)
                     if p_tok == 0:
                         p_tok = max(10, sum(len(str(m.get("content") or "")) for m in safe_messages) // 3)
                     if c_tok == 0:
-                        c_tok = max(5, (len(full_text) + len(full_reasoning)) // 3 + len(parsed_calls) * 20)
+                        c_tok = max(5, len(msg.content or "") // 3 + len(parsed_calls) * 20)
 
                     _LAST_ACTIVE_SLOT = slot.slot_id
                     return (
                         slot.slot_id,
                         AssistantTurn(
-                            content=full_text,
-                            reasoning=full_reasoning,
+                            content=msg.content or "",
+                            reasoning=str(getattr(msg, "reasoning_content", None) or ""),
                             tool_calls=parsed_calls,
                             prompt_tokens=p_tok,
                             completion_tokens=c_tok,
-                            streamed=(not parsed_calls and emitted_any_text),
+                            finish_reason=resp_finish,
                         ),
                     )
-
-                resp = await client.chat.completions.create(**kwargs)
-                msg = resp.choices[0].message
-                raw_tcs = getattr(msg, "tool_calls", None) or []
-                parsed_calls = []
-                for idx, tc in enumerate(raw_tcs, start=1):
-                    fn = getattr(tc, "function", None)
-                    if fn is None:
-                        continue
-                    fn_name = str(getattr(fn, "name", "") or "").strip()
-                    raw_args = getattr(fn, "arguments", "") or "{}"
-                    parsed_calls.append(
-                        _parse_raw_tool_call_arguments(
-                            str(getattr(tc, "id", None) or f"call_{idx}"),
-                            fn_name,
-                            raw_args,
-                        )
+                else:
+                    sim_msgs = _build_simulation_messages(safe_messages, tool_list)
+                    kwargs = {
+                        "model": slot.model,
+                        "temperature": safe_temp,
+                        "max_tokens": max_tokens,
+                        "messages": sim_msgs,
+                    }
+                    extra_body = slot.thinking_extra_body
+                    if extra_body:
+                        kwargs["extra_body"] = dict(extra_body)
+                    resp = await client.chat.completions.create(**kwargs)
+                    raw_txt = resp.choices[0].message.content or ""
+                    sim_turn = _parse_json_tool_simulation(raw_txt)
+                    if sim_turn is not None:
+                        usage = getattr(resp, "usage", None)
+                        sim_turn.prompt_tokens = int(getattr(usage, "prompt_tokens", 0) or 100)
+                        sim_turn.completion_tokens = int(getattr(usage, "completion_tokens", 0) or 50)
+                        _LAST_ACTIVE_SLOT = slot.slot_id
+                        return (slot.slot_id, sim_turn)
+            except Exception as exc:
+                elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+                status_code = getattr(exc, "status_code", None)
+                err_str = str(exc)
+                # 若部分模型槽位不支持大 max_tokens（如 >8192 报 400），自动回落到 8000 重试本槽位一次
+                if (
+                    status_code == 400
+                    and max_tokens > 8000
+                    and not emitted_any_text
+                    and "max_tokens" in err_str.lower()
+                ):
+                    logger.info("Slot %s rejected max_tokens=%s, retrying with 8000", slot.slot_id, max_tokens)
+                    retry_out = await call_llm_with_tools(
+                        messages=messages,
+                        tools=tools,
+                        temperature=temperature,
+                        max_tokens=8000,
+                        preferred_model=slot.model,
+                        force_json_simulation=force_json_simulation,
+                        taint=taint,
+                        enable_thinking=enable_thinking,
+                        on_text_delta=on_text_delta,
+                        on_thinking_delta=on_thinking_delta,
+                        on_tool_calls_started=on_tool_calls_started,
                     )
-
-                usage = getattr(resp, "usage", None)
-                p_tok = int(getattr(usage, "prompt_tokens", 0) or 0)
-                c_tok = int(getattr(usage, "completion_tokens", 0) or 0)
-                if p_tok == 0:
-                    p_tok = max(10, sum(len(str(m.get("content") or "")) for m in safe_messages) // 3)
-                if c_tok == 0:
-                    c_tok = max(5, len(msg.content or "") // 3 + len(parsed_calls) * 20)
-
-                _LAST_ACTIVE_SLOT = slot.slot_id
-                return (
-                    slot.slot_id,
-                    AssistantTurn(
-                        content=msg.content or "",
-                        reasoning=str(getattr(msg, "reasoning_content", None) or ""),
-                        tool_calls=parsed_calls,
-                        prompt_tokens=p_tok,
-                        completion_tokens=c_tok,
-                    ),
-                )
-            else:
-                sim_msgs = _build_simulation_messages(safe_messages, tool_list)
-                kwargs = {
-                    "model": slot.model,
-                    "temperature": safe_temp,
-                    "max_tokens": max_tokens,
-                    "messages": sim_msgs,
-                }
-                extra_body = slot.thinking_extra_body
-                if extra_body:
-                    kwargs["extra_body"] = dict(extra_body)
-                resp = await client.chat.completions.create(**kwargs)
-                raw_txt = resp.choices[0].message.content or ""
-                sim_turn = _parse_json_tool_simulation(raw_txt)
-                if sim_turn is not None:
-                    usage = getattr(resp, "usage", None)
-                    sim_turn.prompt_tokens = int(getattr(usage, "prompt_tokens", 0) or 100)
-                    sim_turn.completion_tokens = int(getattr(usage, "completion_tokens", 0) or 50)
-                    _LAST_ACTIVE_SLOT = slot.slot_id
-                    return (slot.slot_id, sim_turn)
-        except Exception as exc:
-            elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 1)
-            if is_quota_exhausted_error(exc):
-                reason = str(exc)
-                await mark_model_exhausted(slot.slot_id, reason)
-                exhausted_map[slot.slot_id] = reason
+                    if retry_out is not None:
+                        return retry_out
+                if is_quota_exhausted_error(exc):
+                    reason = err_str
+                    await mark_model_exhausted(slot.slot_id, reason)
+                    exhausted_map[slot.slot_id] = reason
+                    logger.warning(
+                        "Tool-calling 模型 [%s] 额度已耗尽（latency_ms=%s），已自动熔断切换下一槽位: %s",
+                        slot.slot_id,
+                        elapsed_ms,
+                        reason[:160],
+                    )
+                    continue
+                if status_code == 429:
+                    saw_transient_429 = True
+                if status_code == 403 and ("无模型" in err_str or "访问权限" in err_str or "permission" in err_str.lower()):
+                    # 仅当池内存在其他可用槽位时才熔断该 403 无权槽位；若是唯一配置槽位，不永久锁死 24h 以便权限恢复后即时可用
+                    if len(active_candidates) > 1:
+                        await mark_model_exhausted(slot.slot_id, err_str)
+                        exhausted_map[slot.slot_id] = err_str
+                    logger.warning(
+                        "Tool-calling 模型 [%s] 返回 HTTP 403 无模型访问权限（latency_ms=%s）: %s",
+                        slot.slot_id,
+                        elapsed_ms,
+                        err_str[:160],
+                    )
+                    continue
                 logger.warning(
-                    "Tool-calling 模型 [%s] 额度已耗尽（latency_ms=%s），切换下一槽位",
+                    "Tool-calling failed on slot [%s, latency_ms=%s]: %s",
                     slot.slot_id,
                     elapsed_ms,
+                    exc,
                 )
+                if emitted_any_text:
+                    return None
                 continue
-            logger.warning(
-                "Tool-calling failed on slot [%s, latency_ms=%s]: %s",
-                slot.slot_id,
-                elapsed_ms,
-                exc,
-            )
-            if emitted_any_text:
-                return None
+        if saw_transient_429 and _attempt_round == 0:
+            await asyncio.sleep(2.0)
             continue
+        break
 
     if all(sid in exhausted_map for sid in pool_ids):
         raise AllFreeModelsExhaustedError(pool_ids)
@@ -1059,7 +1126,7 @@ async def analyze_image_with_vision_llm(
 
     def _vision_rank(s: ModelSlot) -> int:
         m = s.model.lower()
-        if any(k in m for k in ("omni", "-vl", "vision", "gpt-4o", "gemini")):
+        if any(k in m for k in ("omni", "-vl", "vision", "gpt-4o", "gemini", "deepseek-v4")):
             return 0
         return 1
 
@@ -1147,17 +1214,17 @@ async def call_llm_json_for_artifact_patch(
     )
 
     for slot in candidates:
-        client = _get_openai_client(slot, timeout_seconds=45.0)
+        client = _get_openai_client(slot, timeout_seconds=55.0)
         kwargs: dict[str, Any] = {
             "model": slot.model,
             "temperature": 0.1,
-            "max_tokens": 4800,
+            "max_tokens": 8000,
             "messages": safe_messages,
         }
         if slot.thinking_extra_body:
             kwargs["extra_body"] = dict(slot.thinking_extra_body)
         try:
-            resp = await asyncio.wait_for(client.chat.completions.create(**kwargs), timeout=48.0)
+            resp = await asyncio.wait_for(client.chat.completions.create(**kwargs), timeout=60.0)
             msg = resp.choices[0].message
             content = msg.content or ""
             parsed = _extract_json_object(content)

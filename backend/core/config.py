@@ -9,7 +9,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 class ModelSlot:
     """单个多厂商免费模型槽位（唯一键为 provider/model）。"""
 
-    provider: str  # "teleai" | "dashscope"
+    provider: str  # "modelscope" | "teleai" | "dashscope"
     model: str
     api_key: str
     base_url: str
@@ -25,14 +25,20 @@ class ModelSlot:
             return None
         if self.provider == "teleai":
             return {"thinking": {"type": "disabled"}}
-        if self.provider == "dashscope":
+        if self.provider in ("dashscope", "modelscope"):
             return {"enable_thinking": False}
         return None
 
 
 def _is_valid_api_key(key: str) -> bool:
     cleaned = (key or "").strip()
-    return bool(cleaned) and not cleaned.startswith("sk-your-") and not cleaned.startswith("sk-replace-")
+    return (
+        bool(cleaned)
+        and not cleaned.startswith("sk-your-")
+        and not cleaned.startswith("sk-replace-")
+        and not cleaned.startswith("ms-your-")
+        and not cleaned.startswith("ms-replace-")
+    )
 
 
 class Settings(BaseSettings):
@@ -59,7 +65,12 @@ class Settings(BaseSettings):
     frontend_dist_dir: str = ""
     allow_iframe_embed: bool = False
 
-    # 第一优先：天翼 AI 开放平台（星辰大模型）
+    # 第一优先（如配置）：魔搭社区 ModelScope API-Inference（OpenAI 兼容接口）
+    modelscope_api_key: str = ""
+    modelscope_base_url: str = "https://api-inference.modelscope.cn/v1"
+    modelscope_models: str = "deepseek-ai/DeepSeek-V4.1-Flash-1214:auto"
+
+    # 第二优先：天翼 AI 开放平台（星辰大模型）
     teleai_api_key: str = ""
     teleai_base_url: str = "https://api-maas.teleai.com.cn/v1"
     teleai_models: str = "Xing4.1-Preview"
@@ -167,6 +178,10 @@ class Settings(BaseSettings):
         return [o.strip().rstrip("/") for o in self.cors_allow_origins.split(",") if o.strip()]
 
     @property
+    def modelscope_model_list(self) -> list[str]:
+        return [m.strip() for m in self.modelscope_models.split(",") if m.strip()]
+
+    @property
     def teleai_model_list(self) -> list[str]:
         return [m.strip() for m in self.teleai_models.split(",") if m.strip()]
 
@@ -189,11 +204,27 @@ class Settings(BaseSettings):
     def ordered_model_slots(self) -> list[ModelSlot]:
         """
         返回跨平台全局有序免费模型槽位：
-        1. 天翼 AI 开放平台（Xing4.1-Preview，自动关闭冗余思维链以节省免费额度并提速）；
-        2. 阿里云百炼免费模型池（按到期日优先顺序）。
+        1. 魔搭社区 ModelScope API-Inference（若已配置有效 Token）；
+        2. 天翼 AI 开放平台（Xing4.1-Preview，自动关闭冗余思维链以节省免费额度并提速）；
+        3. 阿里云百炼免费模型池（按到期日优先顺序）。
         """
         slots: list[ModelSlot] = []
         seen: set[str] = set()
+
+        if _is_valid_api_key(self.modelscope_api_key):
+            for m in self.modelscope_model_list:
+                sid = f"modelscope/{m}"
+                if sid not in seen:
+                    seen.add(sid)
+                    slots.append(
+                        ModelSlot(
+                            provider="modelscope",
+                            model=m,
+                            api_key=self.modelscope_api_key.strip(),
+                            base_url=self.modelscope_base_url.strip(),
+                            disable_thinking=True,
+                        )
+                    )
 
         if _is_valid_api_key(self.teleai_api_key):
             for m in self.teleai_model_list:

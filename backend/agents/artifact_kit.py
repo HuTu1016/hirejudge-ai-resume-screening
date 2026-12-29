@@ -16,6 +16,8 @@ from datetime import datetime, timezone
 import json
 import logging
 import re
+import shutil
+import subprocess
 from typing import Any, Literal
 
 from agents.runtime.guards import scrub_output_pii
@@ -97,6 +99,7 @@ INTERACTIVE_OFFICE_ARTIFACT_PROMPT = (
     "   - 交互式 SOP/流程图（`sop`）：顶部提供实时关键词搜索过滤框、点击阶段展开详情说明、`<input type=\"checkbox\">` 勾选联动顶部完成率进度条，分支节点支持点击高亮对应处置路径；\n"
     "   - 分支表单与雷达报告（`assessment`）：根据前置选项动态显隐后续分支问题，提交后立即基于确定性公式计算多维得分并绘制清晰标注分值的原生 SVG 雷达图与分档改进建议（打印时隐藏答题表单只留干净评估报告）。\n"
     "5. 完整闭合与零报错：脚本使用 `DOMContentLoaded` 或放于 `</body>` 前，所有 DOM 查询做好空值判空，状态保存在内存变量中（严禁调用 `localStorage` / `sessionStorage` / `document.cookie` 以适配无同源安全沙盒），严禁遗留截断代码或占位注释（如 `// TODO`、`...其余省略`）。\n"
+    "6. 极简思考、拒绝重复草稿：若当前模型开启思考过程，思考内容只列 3~6 行简洁结构提纲（绝不要在思考链中预先编写 HTML/CSS/JS 代码草稿！），将全部输出篇幅留给最终正文，一次性完整输出可运行代码直到 `</html>` 与闭合代码块标记。\n"
 )
 
 
@@ -204,14 +207,76 @@ def extract_artifact_title(html: str, fallback: str = "交互办公作品") -> s
     return cleaned[:48]
 
 
+_NODE_BIN: str | None = shutil.which("node")
+
+
+def _check_js_syntax_with_node(scripts: list[str]) -> list[str] | None:
+    """
+    若宿主环境安装有 Node.js，利用 `vm.Script` 对所有内联 JS 做零执行纯编译期语法检查（<40ms），
+    100% 精准检出 SyntaxError / Unexpected token / Unterminated string；无 Node 时返回 None 回退 Python 词法检查。
+    """
+    if not _NODE_BIN or not scripts:
+        return None
+    checker_js = (
+        "const vm = require('node:vm');"
+        "let raw = '';"
+        "process.stdin.setEncoding('utf8');"
+        "process.stdin.on('data', c => raw += c);"
+        "process.stdin.on('end', () => {"
+        "  const list = JSON.parse(raw);"
+        "  const errs = [];"
+        "  list.forEach((code, idx) => {"
+        "    try { new vm.Script(code, { filename: 'script_' + (idx + 1) + '.js' }); }"
+        "    catch (e) { errs.push('脚本块 #' + (idx + 1) + ' 存在语法错误：' + String(e && e.message ? e.message : e)); }"
+        "  });"
+        "  process.stdout.write(JSON.stringify(errs));"
+        "});"
+    )
+    try:
+        proc = subprocess.run(
+            [_NODE_BIN, "-e", checker_js],
+            input=json.dumps(scripts, ensure_ascii=False),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=3.0,
+            check=False,
+        )
+        if proc.returncode == 0 and proc.stdout.strip():
+            parsed = json.loads(proc.stdout.strip())
+            if isinstance(parsed, list):
+                return [str(x) for x in parsed]
+    except Exception as exc:
+        logger.debug("Node JS syntax check skipped: %s", exc)
+    return None
+
+
 def _check_js_brace_balance(html: str) -> list[str]:
-    """对内联 `<script>` 做轻量词法配对校验，及时发现模型截断或括号漏闭合导致的语法死机。"""
+    """对内联 `<script>` 做完整语法与闭合校验，及时发现模型截断、漏闭合或 SyntaxError 导致的页面失效。"""
     issues: list[str] = []
-    scripts = re.findall(r"<script\b[^>]*>(.*?)</script>", html, re.IGNORECASE | re.DOTALL)
-    for idx, code in enumerate(scripts, start=1):
-        if not code.strip():
-            continue
-        # 跳过非 JS 脚本块（如 application/json 数据集）
+
+    # 1. 先检查未闭合的 <script> / <style> 标签（防止模型被 max_tokens 截断在脚本或样式中途）
+    open_scripts = len(re.findall(r"<script\b", html, re.IGNORECASE))
+    close_scripts = len(re.findall(r"</script\s*>", html, re.IGNORECASE))
+    if open_scripts > close_scripts:
+        issues.append("检测到未闭合的 <script> 标签（输出可能被截断）")
+
+    open_styles = len(re.findall(r"<style\b", html, re.IGNORECASE))
+    close_styles = len(re.findall(r"</style\s*>", html, re.IGNORECASE))
+    if open_styles > close_styles:
+        issues.append("检测到未闭合的 <style> 标签（输出可能被截断）")
+
+    scripts = re.findall(r"<script\b[^>]*>(.*?)</script\s*>", html, re.IGNORECASE | re.DOTALL)
+    non_empty_scripts = [s for s in scripts if s.strip()]
+
+    # 2. 优先走 Node vm.Script 精确语法编译检查（零执行，只做静态语法树编译）
+    node_errs = _check_js_syntax_with_node(non_empty_scripts)
+    if node_errs is not None:
+        issues.extend(node_errs)
+        return issues
+
+    # 3. 无 Node 环境回退纯 Python 括号/字符串词法配对检查
+    for idx, code in enumerate(non_empty_scripts, start=1):
         brace_stack: list[str] = []
         in_single = False
         in_double = False
@@ -252,7 +317,6 @@ def _check_js_brace_balance(html: str) -> list[str]:
                 elif in_template and ch == "`":
                     in_template = False
                 elif (in_single or in_double) and ch == "\n":
-                    # 单双引号未闭合就换行通常是截断或非法字符串
                     in_single = False
                     in_double = False
                 i += 1
@@ -292,12 +356,6 @@ def _check_js_brace_balance(html: str) -> list[str]:
             issues.append(f"脚本块 #{idx} 模板字符串反引号未闭合（可能被截断）")
         elif brace_stack:
             issues.append(f"脚本块 #{idx} 存在 {len(brace_stack)} 处未闭合括号（可能被截断）")
-
-    # 检查是否有未闭合的 <script> 开始标签
-    open_scripts = len(re.findall(r"<script\b", html, re.IGNORECASE))
-    close_scripts = len(re.findall(r"</script\s*>", html, re.IGNORECASE))
-    if open_scripts > close_scripts:
-        issues.append("检测到未闭合的 <script> 标签（输出可能被截断）")
 
     return issues
 
@@ -395,13 +453,22 @@ def sanitize_and_validate_artifact_html(raw_html: str) -> ArtifactValidationRepo
                     flags=re.IGNORECASE,
                 )
 
-        # 补齐因 Token 上限偶发截断导致的尾部闭合缺失
-        if not re.search(r"</body\s*>", html, re.IGNORECASE):
-            warnings.append("已自动补全缺失的 </body> 结束标签")
-            html = html.rstrip() + "\n</body>"
-        if not re.search(r"</html\s*>", html, re.IGNORECASE):
-            warnings.append("已自动补全缺失的 </html> 结束标签")
-            html = html.rstrip() + "\n</html>"
+        # 先检测是否存在未闭合的 <script>/<style>（严禁在截断脚本内部硬拼 </body></html> 把结束标签吞进 JS！）
+        has_unclosed_script = len(re.findall(r"<script\b", html, re.IGNORECASE)) > len(
+            re.findall(r"</script\s*>", html, re.IGNORECASE)
+        )
+        has_unclosed_style = len(re.findall(r"<style\b", html, re.IGNORECASE)) > len(
+            re.findall(r"</style\s*>", html, re.IGNORECASE)
+        )
+
+        # 仅在不存在未闭合脚本/样式块时，才安全补齐缺失的尾部 </body></html> 标签
+        if not has_unclosed_script and not has_unclosed_style:
+            if not re.search(r"</body\s*>", html, re.IGNORECASE):
+                warnings.append("已自动补全缺失的 </body> 结束标签")
+                html = html.rstrip() + "\n</body>"
+            if not re.search(r"</html\s*>", html, re.IGNORECASE):
+                warnings.append("已自动补全缺失的 </html> 结束标签")
+                html = html.rstrip() + "\n</html>"
 
     # 3. 轻量 PII 输出脱敏（跳过 <script>/<style> 避免误改代码标识，仅扫描可见文本与标题）
     html = scrub_output_pii(html)
@@ -709,17 +776,17 @@ async def patch_artifact_with_llm(
     clean_inst = (instruction or "").strip()
     if mode == "heal":
         sys_prompt = (
-            "你是前端沙盒运行异常静默修复专家。当前交互式办公 HTML 在无外网沙盒运行时抛出异常。\n"
+            "你是前端沙盒运行异常与截断修复专家。当前交互式 HTML 在无外网沙盒运行时发生语法错误、脚本被截断或交互失效。\n"
             "请精准定位根因并输出严格 JSON：\n"
             '{"summary": "一句简明中文修复说明（不超过24字，禁止技术黑话）", '
             '"edits": [{"target": "原文中精确连续片段", "replacement": "修复后的片段"}]}\n'
             "规则：\n"
-            "1. 优先用最少、最精准的 `edits` 局部替换修复问题（`target` 必须与原 HTML 逐字匹配）；\n"
-            "2. 严禁引入任何外部 CDN 链接，严禁破坏原有业务数据与页面视觉风格；\n"
-            "3. 若原 HTML 被严重截断无法局部修复，可额外返回 `fullHtml` 字段提供完整可运行 HTML。"
+            "1. 若是局部语法/空值错误，用最少、最精准的 `edits` 局部替换修复（`target` 必须与原 HTML 逐字匹配）；\n"
+            "2. 若原 HTML 末尾脚本被截断（如缺少 `</script>` / 括号未闭合 / 半截函数），请用 `edits` 将末尾截断片段替换为完整补全后的剩余 JS 逻辑与 `</script>\\n</body>\\n</html>`，或直接返回 `fullHtml` 字段输出完整可运行 HTML；\n"
+            "3. 严禁引入任何外部 CDN 链接，严禁使用 localStorage/sessionStorage/cookie，保留原有业务数据与纸面视觉风格，确保所有按钮与交互 100% 真实可用。"
         )
         user_prompt = (
-            f"【沙盒运行时报错】\n{(error_message or clean_inst)[:800]}\n\n"
+            f"【报错或截断诊断】\n{(error_message or clean_inst)[:1000]}\n\n"
             f"【当前完整 HTML】\n```html\n{current_html[:28000]}\n```"
         )
     else:
@@ -777,6 +844,12 @@ async def patch_artifact_with_llm(
         }
 
     report = sanitize_and_validate_artifact_html(candidate_html)
+    if not report.ok:
+        return {
+            "ok": False,
+            "error": f"自动修复后的页面脚本仍存在结构异常（{'；'.join(report.issues[:2])}），请点击重试校准或重新生成。",
+            "validation": report.to_dict(),
+        }
     return {
         "ok": True,
         "html": report.sanitized_html,
@@ -784,3 +857,82 @@ async def patch_artifact_with_llm(
         "strategy": patch_strategy,
         "validation": report.to_dict(),
     }
+
+
+def detect_truncated_html_in_markdown(markdown_text: str, finish_reason: str | None = None) -> tuple[bool, str]:
+    """
+    检测本轮回复中的 HTML 代码块是否发生输出截断（用于触发自动无感续写）：
+    1. 存在未闭合的 ```html 代码围栏；
+    2. finish_reason == 'length' 且包含 HTML 代码；
+    3. 最后一个 HTML 块存在未闭合的 <script> / <style> 或缺少 </html>。
+    """
+    text = (markdown_text or "").strip()
+    if not text:
+        return False, ""
+    blocks = extract_html_blocks_from_markdown(text)
+    if not blocks:
+        if finish_reason == "length" and ("<html" in text.lower() or "<!doctype" in text.lower()):
+            return True, "finish_reason=length 且 HTML 正文未闭合"
+        return False, ""
+
+    last_blk = blocks[-1]
+    if last_blk.lang == "svg":
+        return (not last_blk.closed), ("SVG 围栏未闭合" if not last_blk.closed else "")
+    if not last_blk.closed:
+        return True, "HTML 代码块围栏未闭合"
+    if finish_reason == "length":
+        return True, "finish_reason=length 触发长度截断"
+
+    rep = sanitize_and_validate_artifact_html(last_blk.code)
+    if not rep.ok and any("截断" in iss or "未闭合" in iss for iss in rep.issues):
+        return True, "；".join(rep.issues[:2])
+    return False, ""
+
+
+async def heal_broken_markdown_artifacts(markdown_text: str) -> tuple[str, list[dict[str, Any]], bool]:
+    """
+    在最终落盘前对回复中的所有 HTML 交互作品执行强制门禁校验：
+    - 若全部通过校验，直接返回净化后的正文；
+    - 若任一 HTML 作品检出截断、未闭合 <script> 或 JS 语法错误（report.ok == False），
+      自动触发 1 次后端静默自愈修复（mode='heal'），确保交付给用户的作品 100% 语法完整可运行。
+    返回 `(最终正文, 各作品校验报告列表, 是否触发了修复或正文变动)`。
+    """
+    cleaned, reports = sanitize_markdown_html_artifacts(markdown_text)
+    if not reports:
+        return cleaned, reports, cleaned != markdown_text
+
+    changed = cleaned != markdown_text
+    updated_md = cleaned
+    final_reports: list[dict[str, Any]] = []
+
+    for rep in reports:
+        if rep.get("ok"):
+            final_reports.append(rep)
+            continue
+
+        blk_idx = int(rep.get("blockIndex", 0))
+        issues_txt = "；".join(str(x) for x in (rep.get("issues") or []))
+        logger.warning("HTML artifact #%d failed validation gate (%s); attempting auto-heal", blk_idx, issues_txt)
+        blocks = extract_html_blocks_from_markdown(updated_md)
+        cur_blk = next((b for b in blocks if b.index == blk_idx), None)
+        if cur_blk is None:
+            final_reports.append(rep)
+            continue
+
+        heal_res = await patch_artifact_with_llm(
+            current_html=cur_blk.code,
+            instruction=f"修复以下静态质检发现的严重问题，补全被截断的脚本并确保所有按钮和交互真实可用：{issues_txt}",
+            mode="heal",
+            error_message=issues_txt,
+        )
+        if heal_res.get("ok") and heal_res.get("html"):
+            updated_md = replace_html_block_in_markdown(updated_md, blk_idx, str(heal_res["html"]))
+            healed_val = dict(heal_res.get("validation") or {})
+            final_reports.append({"blockIndex": blk_idx, "healed": True, **healed_val})
+            changed = True
+            logger.info("HTML artifact #%d auto-healed successfully before persistence", blk_idx)
+        else:
+            final_reports.append(rep)
+            logger.warning("HTML artifact #%d auto-heal failed: %s", blk_idx, heal_res.get("error"))
+
+    return updated_md, final_reports, changed

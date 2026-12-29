@@ -25,7 +25,8 @@ from pydantic import BaseModel, Field
 from agents.action_executor import ACTION_CATALOG, build_action_preview, execute_approved_action
 from agents.artifact_kit import (
     INTERACTIVE_OFFICE_ARTIFACT_PROMPT,
-    sanitize_markdown_html_artifacts,
+    detect_truncated_html_in_markdown,
+    heal_broken_markdown_artifacts,
 )
 from agents.llm_client import call_llm_with_tools, generate_thread_title_llm
 from agents.thread_meta import load_thread_titles, sanitize_thread_title, save_thread_title
@@ -719,6 +720,7 @@ class SupervisorGraphState(TypedDict, total=False):
     turn_brief: str
     turn_thinking: str
     streamed_final_answer: bool
+    streamed_partial_before_replace: bool
     degraded: bool
 
 
@@ -967,6 +969,30 @@ async def _deterministic_supervisor_fallback(user_msg: str, ctx: RunContext) -> 
     return f"### 智能匹配检索结果\n\n{res.data.get('conclusion') or res.summary}"
 
 
+_HTML_ARTIFACT_INTENT_RE = re.compile(
+    r"(html|网页|小游戏|幻灯片|ppt|看板|测算器|流程图|sop|测评|雷达图|原型|计算器|交互页|可视化|单文件)",
+    re.IGNORECASE,
+)
+
+
+def _merge_continuation_text(existing: str, continuation: str) -> str:
+    """将模型续写片段平滑拼接到已有截断输出后，自动剔除偶发重复前缀与多余前导围栏。"""
+    cont = continuation or ""
+    if not cont.strip():
+        return existing
+    # 如果模型续写时多写了一个开头的 ```html 行，剥离它避免破坏原有围栏
+    cont_stripped = re.sub(r"^\s*```(?:html|htm|javascript|js)?\s*\r?\n", "", cont, count=1, flags=re.IGNORECASE)
+    # 去重接缝处最长不超过 80 字符的重叠子串
+    tail = existing[-80:]
+    max_ov = min(len(tail), len(cont_stripped))
+    overlap = 0
+    for k in range(max_ov, 4, -1):
+        if tail.endswith(cont_stripped[:k]):
+            overlap = k
+            break
+    return existing + cont_stripped[overlap:]
+
+
 async def _supervisor_turn_node(state: SupervisorGraphState) -> dict[str, Any]:
     binding = _ACTIVE_RUNTIME_BINDING.get() or {}
     emit: EventEmitter | None = binding.get("emit")
@@ -1042,14 +1068,20 @@ async def _supervisor_turn_node(state: SupervisorGraphState) -> dict[str, Any]:
         allowed_map = {s.name: s for s in allowed_specs}
         tool_schemas = [openai_tool_schema(s) for s in allowed_specs]
 
+        user_msg_text = str(state.get("user_message") or "")
+        is_html_task = bool(_HTML_ARTIFACT_INTENT_RE.search(user_msg_text))
+        turn_max_tokens = 12000 if is_html_task else 6000
+        # 交互式 HTML 作品生成直接关闭冗长思考链，避免在 reasoning_content 中草拟整份代码导致耗时 >60s 或截断 </script>
+        turn_enable_thinking = not is_html_task
+
         try:
             llm_out = await call_llm_with_tools(
                 messages=messages,
                 tools=tool_schemas,
                 temperature=0.0,
-                max_tokens=6000,
+                max_tokens=turn_max_tokens,
                 taint=ctx.taint,
-                enable_thinking=True,
+                enable_thinking=turn_enable_thinking,
                 on_text_delta=delta_cb,
                 on_thinking_delta=thinking_cb,
                 on_tool_calls_started=_on_tool_calls_started,
@@ -1091,6 +1123,67 @@ async def _supervisor_turn_node(state: SupervisorGraphState) -> dict[str, Any]:
 
         if not turn.tool_calls:
             final_txt = (turn.content or "").strip()
+            was_streamed = bool(turn.streamed)
+            cur_finish = turn.finish_reason
+
+            # 续写触发时标记 needs_replace，确保前端无缝切换为续写合并后的完整正文
+            continued_any = False
+            for cont_round in range(1, 3):
+                need_cont, cont_reason = detect_truncated_html_in_markdown(final_txt, cur_finish)
+                if not need_cont or ctx.budget.exceeded:
+                    break
+                logger.warning(
+                    "Detected truncated HTML output (round=%d, reason=%s), triggering auto-continuation",
+                    cont_round,
+                    cont_reason,
+                )
+                await record_stage_step(
+                    ctx,
+                    emit,
+                    stage="reflection",
+                    agent="OmniSupervisor",
+                    name="html_continuation",
+                    summary=f"检测到交互页面代码被截断，自动触发第 {cont_round} 轮无缝续写补全",
+                    detail=cont_reason,
+                )
+                cont_messages = [
+                    *messages,
+                    {"role": "assistant", "content": final_txt},
+                    {
+                        "role": "user",
+                        "content": (
+                            "你刚才输出的 HTML 代码在末尾被长度限制截断了（尚未闭合 </script>、</body>、</html> 或 ```）。"
+                            "请直接紧接着最后一个字符原样无缝续写剩余代码直到完整的 </script>、</body>、</html> 和闭合的 ``` 结束；"
+                            "严禁重复前面已输出的内容，严禁输出任何解释性文字。"
+                        ),
+                    },
+                ]
+                try:
+                    cont_out = await call_llm_with_tools(
+                        messages=cont_messages,
+                        tools=[],
+                        temperature=0.0,
+                        max_tokens=6000,
+                        preferred_model=slot_id.split("/", 1)[-1] if "/" in slot_id else None,
+                        taint=ctx.taint,
+                        enable_thinking=False,
+                    )
+                except AllFreeModelsExhaustedError:
+                    cont_out = None
+                if cont_out is None:
+                    break
+                _, cont_turn = cont_out
+                ctx.budget.record(cont_turn.prompt_tokens, cont_turn.completion_tokens)
+                cont_piece = cont_turn.content or ""
+                if not cont_piece.strip():
+                    break
+                merged_txt = _merge_continuation_text(final_txt, cont_piece)
+                if merged_txt == final_txt:
+                    break
+                final_txt = merged_txt
+                cur_finish = cont_turn.finish_reason
+                continued_any = True
+
             if not turn_brief:
                 await _emit_brief_once(_synthesize_direct_brief(state["user_message"], final_txt))
             return {
@@ -1102,7 +1195,8 @@ async def _supervisor_turn_node(state: SupervisorGraphState) -> dict[str, Any]:
                 "final_answer": final_txt,
                 "turn_brief": turn_brief,
                 "turn_thinking": "".join(thinking_chunks)[:4000],
-                "streamed_final_answer": bool(turn.streamed),
+                "streamed_final_answer": was_streamed and (not continued_any),
+                "streamed_partial_before_replace": was_streamed and continued_any,
                 "degraded": False,
             }
 
@@ -1730,7 +1824,22 @@ async def stream_supervisor_run(
             habit_suggestion_txt = m_hab.group(1).strip()[:280]
             raw_ans = _HABIT_SUGGESTION_RE.sub("", raw_ans).strip()
     clean_ans = scrub_output_pii(raw_ans) or "任务已处理完成。"
-    clean_ans, _artifact_reports = sanitize_markdown_html_artifacts(clean_ans)
+    clean_ans, artifact_reports, artifact_changed = await heal_broken_markdown_artifacts(clean_ans)
+    healed_count = sum(1 for r in artifact_reports if r.get("healed"))
+    if healed_count > 0:
+        heal_step = {
+            "kind": "stage",
+            "stage": "reflection",
+            "agent": "OmniSupervisor",
+            "tool": "artifact_self_heal",
+            "name": "artifact_self_heal",
+            "argsPreview": "",
+            "ok": True,
+            "summary": f"质检拦截到交互脚本截断或语法缺陷，已自动静默修复 {healed_count} 份交互作品",
+        }
+        steps_list.append(heal_step)
+        persisted_steps.insert(len(steps_list) - 1, heal_step)
+        yield _sse("stage", heal_step)
     ev_map = final_state_holder.get("evidence_map") or {}
     valid_citations = filter_valid_citations(clean_ans, ev_map)
 
@@ -1774,8 +1883,13 @@ async def stream_supervisor_run(
     persisted_steps.insert(len(steps_list) - 1, synth_step)
     yield _sse("stage", synth_step)
 
-    # 若本轮回复尚未在模型生成阶段实时逐词流式输出（如降级兜底或测试桩），此处补发最终正文
-    if not final_state_holder.get("streamed_final_answer"):
+    # 若之前流式输出过残缺版且经过续写/自愈覆写，则发原子 replace_answer 同步最终完整正文；
+    # 若完全未流式输出过（如降级兜底或测试桩），仍发 delta 块保证所有客户端兼容。
+    if final_state_holder.get("streamed_partial_before_replace") or (
+        final_state_holder.get("streamed_final_answer") and artifact_changed
+    ):
+        yield _sse("replace_answer", {"text": clean_ans})
+    elif not final_state_holder.get("streamed_final_answer"):
         chunk_size = 120
         for start in range(0, len(clean_ans), chunk_size):
             yield _sse("delta", {"text": clean_ans[start : start + chunk_size]})

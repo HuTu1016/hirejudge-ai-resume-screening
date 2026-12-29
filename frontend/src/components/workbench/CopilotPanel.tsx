@@ -2431,6 +2431,8 @@ export function CopilotPanel({
             })),
           onDelta: (chunk) =>
             updateTurn((turn) => ({ ...turn, status: undefined, content: turn.content + chunk })),
+          onReplaceAnswer: (fullText) =>
+            updateTurn((turn) => ({ ...turn, status: undefined, content: fullText })),
           onCitations: (citations) => updateTurn((turn) => ({ ...turn, citations })),
           onDone: (meta) => {
             if (meta.threadId) {
@@ -2643,6 +2645,8 @@ export function CopilotPanel({
             })),
           onDelta: (chunk) =>
             updateTurn((turn) => ({ ...turn, status: undefined, content: turn.content + chunk })),
+          onReplaceAnswer: (fullText) =>
+            updateTurn((turn) => ({ ...turn, status: undefined, content: fullText })),
           onCitations: (citations) => updateTurn((turn) => ({ ...turn, citations })),
           onDone: (meta) =>
             updateTurn((turn) => ({

@@ -648,22 +648,126 @@ function buildBridgeScript(channelId: string, kind: ArtifactKind, initialSlideIn
 <\/script>`
 }
 
-/** 构造注入强安全 CSP + 双向编辑/放映/自愈探针的沙盒 `srcDoc`。 */
+/** 静态诊断 HTML 是否存在截断或未闭合标签（防止损坏脚本吞噬后置探针形成静默僵尸页）。 */
+export function inspectArtifactHtmlHealth(rawHtml: string, lang = 'html'): string[] {
+  const src = (rawHtml || '').trim()
+  if (!src) return ['页面内容为空']
+  if (lang === 'svg') return []
+
+  const issues: string[] = []
+  const openScripts = (src.match(/<script\b/gi) ?? []).length
+  const closeScripts = (src.match(/<\/script\s*>/gi) ?? []).length
+  if (openScripts > closeScripts) {
+    issues.push('检测到页面脚本标签未闭合（生成时可能被截断）')
+  }
+
+  const openStyles = (src.match(/<style\b/gi) ?? []).length
+  const closeStyles = (src.match(/<\/style\s*>/gi) ?? []).length
+  if (openStyles > closeStyles) {
+    issues.push('检测到页面样式标签未闭合（生成时可能被截断）')
+  }
+
+  // 检查是否把 </body> 或 </html> 错嵌在未闭合的 <script> 之后（老版本静态补齐遗留特征）
+  const lastScriptOpen = src.toLowerCase().lastIndexOf('<script')
+  const lastScriptClose = src.toLowerCase().lastIndexOf('</script')
+  if (lastScriptOpen !== -1 && lastScriptOpen > lastScriptClose) {
+    if (!issues.some((i) => i.includes('脚本标签未闭合'))) {
+      issues.push('页面脚本在末尾被截断，导致交互逻辑无法运行')
+    }
+  }
+
+  // 对最后一个脚本块做快速截断尾行校验
+  if (openScripts > 0 && closeScripts >= openScripts) {
+    const scriptMatches = Array.from(src.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script\s*>/gi))
+    for (let idx = 0; idx < scriptMatches.length; idx += 1) {
+      const tagHead = scriptMatches[idx][0].slice(0, 80).toLowerCase()
+      if (tagHead.includes('application/json')) continue
+      const jsBody = scriptMatches[idx][1] || ''
+      if (!jsBody.trim()) continue
+      try {
+        // 仅用 Function 构造器做纯语法解析校验（绝不调用执行！）
+        new Function(jsBody)
+      } catch (err) {
+        if (err instanceof SyntaxError) {
+          issues.push(`页面脚本存在语法错误（${err.message.slice(0, 80)}）`)
+          break
+        }
+      }
+    }
+  }
+
+  return issues
+}
+
+/** 构造置顶错误探针脚本（置于 <head> 最顶部，确保远在作者脚本之前注册，绝不被截断脚本吞噬）。 */
+function buildHeadProbeScript(channelId: string): string {
+  const safeChannel = JSON.stringify(channelId)
+  return `<script data-omni-bridge="1">
+(function () {
+  var CH = ${safeChannel};
+  var reported = false;
+  function sendErr(msg, line, col) {
+    if (reported) return;
+    reported = true;
+    try {
+      window.parent.postMessage({
+        source: 'omni-artifact',
+        channelId: CH,
+        type: 'RUNTIME_ERROR',
+        payload: { message: String(msg || '页面脚本运行异常'), line: line || 0, col: col || 0 }
+      }, '*');
+    } catch (_) {}
+  }
+  window.addEventListener('error', function (ev) {
+    sendErr(ev && ev.message ? ev.message : '页面脚本运行异常', ev && ev.lineno, ev && ev.colno);
+  }, true);
+  window.addEventListener('unhandledrejection', function (ev) {
+    var r = ev && ev.reason ? (ev.reason.message || String(ev.reason)) : '异步交互执行异常';
+    sendErr(r, 0, 0);
+  });
+})();
+<\/script>`
+}
+
+/** 构造注入强安全 CSP + 置顶错误探针 + 双向编辑/放映桥接的沙盒 `srcDoc`。 */
 export function buildSandboxedSrcDoc(
   rawHtml: string,
   channelId: string,
   lang = 'html',
   initialSlideIndex = 0
-): { srcDoc: string; meta: ArtifactMetaInfo } {
+): { srcDoc: string; meta: ArtifactMetaInfo; staticIssues: string[] } {
+  const staticIssues = inspectArtifactHtmlHealth(rawHtml, lang)
   const cleanOffline = buildOfflineDownloadHtml(rawHtml, lang)
   const meta = detectArtifactMeta(cleanOffline)
+  const headProbe = buildHeadProbeScript(channelId)
   const bridgeScript = buildBridgeScript(channelId, meta.kind, initialSlideIndex)
 
   let srcDoc = cleanOffline
+
+  // 若作者存在未闭合的 <script> 或 <style>，强制先补隔离结束标签，防止吃掉后置桥接脚本
+  const openScripts = (srcDoc.match(/<script\b/gi) ?? []).length
+  const closeScripts = (srcDoc.match(/<\/script\s*>/gi) ?? []).length
+  if (openScripts > closeScripts) {
+    if (/<\/body\s*>/i.test(srcDoc)) {
+      srcDoc = srcDoc.replace(/(<\/body\s*>)/i, '\n<\/script>\n$1')
+    } else {
+      srcDoc += '\n<\/script>'
+    }
+  }
+  const openStyles = (srcDoc.match(/<style\b/gi) ?? []).length
+  const closeStyles = (srcDoc.match(/<\/style\s*>/gi) ?? []).length
+  if (openStyles > closeStyles) {
+    if (/<\/head\s*>/i.test(srcDoc)) {
+      srcDoc = srcDoc.replace(/(<\/head\s*>)/i, '\n<\/style>\n$1')
+    } else {
+      srcDoc += '\n<\/style>'
+    }
+  }
+
   if (/<head\b[^>]*>/i.test(srcDoc)) {
-    srcDoc = srcDoc.replace(/(<head\b[^>]*>)/i, `$1\n${STRICT_SANDBOX_CSP}\n${BRIDGE_STYLE}`)
+    srcDoc = srcDoc.replace(/(<head\b[^>]*>)/i, `$1\n${STRICT_SANDBOX_CSP}\n${headProbe}\n${BRIDGE_STYLE}`)
   } else {
-    srcDoc = `${STRICT_SANDBOX_CSP}\n${BRIDGE_STYLE}\n${srcDoc}`
+    srcDoc = `${STRICT_SANDBOX_CSP}\n${headProbe}\n${BRIDGE_STYLE}\n${srcDoc}`
   }
 
   if (/<\/body\s*>/i.test(srcDoc)) {
@@ -671,5 +775,5 @@ export function buildSandboxedSrcDoc(
   } else {
     srcDoc = `${srcDoc}\n${bridgeScript}`
   }
-  return { srcDoc, meta }
+  return { srcDoc, meta, staticIssues }
 }

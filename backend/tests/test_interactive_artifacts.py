@@ -19,12 +19,15 @@ import pytest
 from agents.artifact_kit import (
     apply_search_replace_edits,
     detect_artifact_kind,
+    detect_truncated_html_in_markdown,
     extract_artifact_title,
     extract_html_blocks_from_markdown,
+    heal_broken_markdown_artifacts,
     replace_html_block_in_markdown,
     sanitize_and_validate_artifact_html,
     sanitize_markdown_html_artifacts,
 )
+from agents.supervisor import _merge_continuation_text
 from core.security import create_access_token, hash_password
 from db.pool import get_db_pool
 from main import app
@@ -123,7 +126,78 @@ def test_sanitize_strips_external_cdn_injects_print_guard_and_catches_broken_js(
     assert 'id="omni-base-guard"' in rep.sanitized_html
     assert "</body>" in rep.sanitized_html and "</html>" in rep.sanitized_html
     assert "13812345678" not in rep.sanitized_html
-    assert any("未闭合括号" in iss for iss in rep.issues)
+    assert any("未闭合" in iss or "语法错误" in iss for iss in rep.issues)
+
+
+def test_truncated_script_never_injects_body_inside_script_and_triggers_continuation():
+    """回归真实故障：打地鼠脚本在末尾被 max_tokens 截断且无 </script> 时，门禁绝不可错拼 </body></html> 吞掉闭合边界。"""
+    truncated_mole = (
+        "<!DOCTYPE html><html lang='zh-CN'><head><meta charset='utf-8'><title>打地鼠小游戏</title></head>"
+        "<body><div id='grid'></div><button id='startBtn'>开始游戏</button>"
+        "<script>(function(){ function startGame(){ const p = (30 - t) / GAME"
+    )
+    rep = sanitize_and_validate_artifact_html(truncated_mole)
+    assert rep.ok is False
+    assert any("未闭合的 <script>" in iss for iss in rep.issues)
+    # 严禁在未闭合的 <script> 内部硬拼 </body></html>
+    assert "</body>" not in rep.sanitized_html
+    assert "</html>" not in rep.sanitized_html
+
+    md_unclosed = f"```html\n{truncated_mole}"
+    need_cont, reason = detect_truncated_html_in_markdown(md_unclosed, finish_reason="length")
+    assert need_cont is True
+    assert reason
+
+    merged = _merge_continuation_text(
+        md_unclosed,
+        "```html\n(30 - t) / GAME_TIME; } startBtn.onclick = startGame; })();</script></body></html>\n```",
+    )
+    assert merged.count("```html") == 1
+    assert "</script></body></html>" in merged
+    need_cont_after, _ = detect_truncated_html_in_markdown(merged, finish_reason="stop")
+    assert need_cont_after is False
+
+
+@pytest.mark.asyncio
+async def test_heal_broken_markdown_artifacts_auto_repairs_and_rejects_broken_patch(monkeypatch):
+    """验证落盘前强制门禁：检出截断坏 HTML 自动静默自愈，且拒绝将同样有语法错误的假补丁放行。"""
+    broken_md = (
+        "为您生成小游戏：\n\n```html\n"
+        "<!DOCTYPE html><html><head><title>打地鼠</title></head>"
+        "<body><div id='grid'></div><script>const x = (1 + 2;</body></html>\n"
+        "```"
+    )
+
+    # 1. 先模拟模型返回了一个依然有语法错误的烂补丁：必须拒绝采纳，不伪造成功
+    async def _bad_heal(_sys: str, _usr: str):
+        return {
+            "summary": "错误修复",
+            "fullHtml": "<!DOCTYPE html><html><head><title>打地鼠</title></head><body><script>function broken( {</script></body></html>",
+        }
+
+    monkeypatch.setattr("agents.llm_client.call_llm_json_for_artifact_patch", _bad_heal)
+    _, bad_reports, _ = await heal_broken_markdown_artifacts(broken_md)
+    assert bad_reports[0]["ok"] is False
+    assert not bad_reports[0].get("healed")
+
+    # 2. 再模拟模型返回完整有效修复补丁：门禁通过并回写完好 HTML
+    async def _good_heal(_sys: str, _usr: str):
+        return {
+            "summary": "已补全截断脚本并确保点击开始可正常游玩",
+            "fullHtml": (
+                "<!DOCTYPE html><html lang='zh-CN'><head><meta charset='utf-8'><title>打地鼠</title></head>"
+                "<body><div id='grid'></div><button id='startBtn'>开始游戏</button>"
+                "<script>document.getElementById('startBtn').addEventListener('click',function(){document.getElementById('grid').textContent='ok';});</script>"
+                "</body></html>"
+            ),
+        }
+
+    monkeypatch.setattr("agents.llm_client.call_llm_json_for_artifact_patch", _good_heal)
+    healed_md, good_reports, changed = await heal_broken_markdown_artifacts(broken_md)
+    assert changed is True
+    assert good_reports[0]["ok"] is True
+    assert good_reports[0].get("healed") is True
+    assert "addEventListener" in healed_md
 
 
 def test_markdown_block_extraction_sanitization_and_replacement():

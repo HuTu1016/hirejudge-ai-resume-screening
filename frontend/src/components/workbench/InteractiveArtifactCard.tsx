@@ -159,6 +159,7 @@ export function InteractiveArtifactCard({
   const activeSlideIndexRef = React.useRef<number>(0)
   const [runtimeError, setRuntimeError] = React.useState<string | null>(null)
   const [healing, setHealing] = React.useState(false)
+  const sandboxReadyRef = React.useRef<boolean>(false)
   const autoHealedKeysRef = React.useRef<Set<string>>(new Set())
 
   // 气泡内 16:9 幻灯片缩放容器
@@ -564,6 +565,7 @@ export function InteractiveArtifactCard({
           }
         }
       } else if (data.type === 'READY') {
+        sandboxReadyRef.current = true
         if (editMode !== 'view') {
           postToSandboxes('SET_MODE', { mode: editMode })
         }
@@ -603,6 +605,31 @@ export function InteractiveArtifactCard({
     window.addEventListener('message', onMessage)
     return () => window.removeEventListener('message', onMessage)
   }, [closed, editMode, fullscreenOpen, isSlides, runId, postToSandboxes, commitInlineEdit, triggerSelfHeal])
+
+  // 静态预检 + 3.5 秒 READY 看门狗：彻底杜绝截断或语法错误导致“静默无反应僵尸页面”
+  React.useEffect(() => {
+    if (!closed || viewMode !== 'preview' || isSvg || !inlineSandbox) return
+    sandboxReadyRef.current = false
+
+    if (inlineSandbox.staticIssues.length > 0) {
+      const reason = inlineSandbox.staticIssues.join('；')
+      if (runId) {
+        void triggerSelfHeal(reason, false)
+      } else {
+        setRuntimeError('检测到该页面脚本未完整闭合，交互功能可能暂不可用，请重新生成或点击重试校准。')
+      }
+      return
+    }
+
+    const watchdog = window.setTimeout(() => {
+      if (!sandboxReadyRef.current) {
+        setRuntimeError((prev) =>
+          prev || '交互组件未能按预期完成初始化，你可以点击「重试校准」自动修复。'
+        )
+      }
+    }, 3500)
+    return () => window.clearTimeout(watchdog)
+  }, [closed, viewMode, isSvg, inlineSandbox, runId, triggerSelfHeal])
 
   // 全屏放映模式下的键盘翻页支持（不抢占输入框与改字焦点）
   React.useEffect(() => {

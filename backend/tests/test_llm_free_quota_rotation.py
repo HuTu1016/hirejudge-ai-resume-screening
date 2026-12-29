@@ -56,7 +56,7 @@ class FakeTransientRateLimitError(Exception):
 
 
 def _make_fake_client_factory(handlers: dict[str, object], call_log: list[str]):
-    def _factory(slot: ModelSlot):
+    def _factory(slot: ModelSlot, **_factory_kwargs):
         class _Completions:
             async def create(self, *, model: str, **_kwargs):
                 call_log.append(slot.slot_id)
@@ -81,6 +81,7 @@ def _make_fake_client_factory(handlers: dict[str, object], call_log: list[str]):
 
 @pytest.fixture(autouse=True)
 async def _isolate_llm_state(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("MODELSCOPE_API_KEY", "")
     monkeypatch.setenv("TELEAI_API_KEY", "sk-test-teleai-key-123456")
     monkeypatch.setenv("TELEAI_MODELS", "Xing4.1-Preview")
     monkeypatch.setenv("DASHSCOPE_API_KEY", "sk-test-dashscope-key-123456")
@@ -242,3 +243,57 @@ async def test_transient_rate_limit_does_not_permanently_block_teleai(
     s2, d2 = await llm_client.call_llm_json_with_model("sys", "usr")
     assert s2 == "teleai/Xing4.1-Preview"
     assert d2 == {"recovered": "teleai"}
+
+
+@pytest.mark.asyncio
+async def test_modelscope_slot_takes_priority_and_rotates_on_429(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """配置 MODELSCOPE_API_KEY 时优先生效，关闭思考链使用 enable_thinking=False，且 429 临时限流无缝切下一模型不永久拉黑。"""
+    monkeypatch.setenv("MODELSCOPE_API_KEY", "ms-test-token-123456")
+    monkeypatch.setenv(
+        "MODELSCOPE_MODELS",
+        "deepseek-ai/DeepSeek-V4.1-Flash-1214:auto,Qwen/Qwen3.8-Flash-Next:auto",
+    )
+    get_settings.cache_clear()
+    await llm_client.reset_exhausted_free_models()
+
+    slots = get_settings().ordered_model_slots
+    assert slots[0].slot_id == "modelscope/deepseek-ai/DeepSeek-V4.1-Flash-1214:auto"
+    assert slots[0].thinking_extra_body == {"enable_thinking": False}
+    assert slots[1].slot_id == "modelscope/Qwen/Qwen3.8-Flash-Next:auto"
+
+    attempts = {"primary": 0}
+    call_log: list[str] = []
+
+    def primary_behavior():
+        attempts["primary"] += 1
+        if attempts["primary"] == 1:
+            return FakeTransientRateLimitError()
+        return '{"ok": "deepseek"}'
+
+    monkeypatch.setattr(
+        llm_client,
+        "_get_openai_client",
+        _make_fake_client_factory(
+            {
+                "modelscope/deepseek-ai/DeepSeek-V4.1-Flash-1214:auto": primary_behavior,
+                "modelscope/Qwen/Qwen3.8-Flash-Next:auto": '{"ok": "qwen_backup"}',
+                "teleai/Xing4.1-Preview": '{"unused": true}',
+                "dashscope/qwen3.8-omni-flash": '{"unused": true}',
+                "dashscope/kimi-k3.1-pro": '{"unused": true}',
+                "dashscope/qwen4-max": '{"unused": true}',
+            },
+            call_log,
+        ),
+    )
+
+    r1 = await llm_client.call_llm_json_with_model("sys", "u1")
+    assert r1 is not None
+    assert r1[0] == "modelscope/Qwen/Qwen3.8-Flash-Next:auto"
+
+    r2 = await llm_client.call_llm_json_with_model("sys", "u2")
+    assert r2 is not None
+    assert r2[0] == "modelscope/deepseek-ai/DeepSeek-V4.1-Flash-1214:auto"
+    assert r2[1] == {"ok": "deepseek"}
+
