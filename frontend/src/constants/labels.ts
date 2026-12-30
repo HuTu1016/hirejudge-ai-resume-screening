@@ -136,7 +136,9 @@ export const APPROVAL_FIELD_META: Record<string, ApprovalFieldMeta> = {
   },
   value: { label: '办公习惯说明', kind: 'textarea' },
   contentMd: { label: '个人习惯内容', kind: 'textarea' },
-  args: { label: '飞书命令参数', kind: 'text' },
+  args: { label: '协同命令参数', kind: 'text' },
+  intentSummary: { label: '操作说明', kind: 'textarea' },
+  timeoutSeconds: { label: '执行超时（秒）', kind: 'number', min: 5, max: 60, step: 5 },
 }
 
 /** 预览卡片中偶发英文键名的中文兜底翻译 */
@@ -160,6 +162,7 @@ export const PREVIEW_KEY_LABELS: Record<string, string> = {
   probationMonths: '试用期（月）',
   probationSalaryRatio: '试用期薪资比例（%）',
   remarks: '补充约定',
+  commandPreview: '执行预览',
 }
 
 export function getApprovalFieldMeta(field: string): ApprovalFieldMeta {

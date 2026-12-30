@@ -28,16 +28,22 @@ logger = logging.getLogger(__name__)
 _EXEC_MODE_REDIS_PREFIX = "hirejudge:agent:exec_mode:"
 _MEM_EXEC_MODES: dict[str, tuple[ExecutionMode, float]] = {}
 
+# 严格绑定当前登录用户个人隔离沙箱的外部写动作（任意已登录企业角色均可操作本人空间，但一律强制本人审批确认）
+SELF_SCOPED_USER_ACTIONS: frozenset[str] = frozenset({"lark_cli_exec", "dingtalk_cli_exec", "wecom_cli_exec"})
+
 
 def decide_action_policy(
     risk: Risk,
     ctx: RunContext,
+    action_name: str = "",
 ) -> Literal["execute", "interrupt", "deny"]:
     """核心权限矩阵裁决函数（纯确定性，模型无法干预）。"""
     if risk in (Risk.READ, Risk.COMPUTE):
         return "execute"
 
     if ctx.role_mode != "hr_admin" or not ctx.is_admin:
+        if action_name in SELF_SCOPED_USER_ACTIONS and bool(ctx.operator_user_id) and bool(ctx.token_jti):
+            return "interrupt"
         return "deny"
 
     if risk == Risk.PRIVILEGED:
@@ -234,8 +240,24 @@ async def verify_and_resolve_pending_action(
 
         bound_jti = row["bound_jti"]
         bound_epoch = int(row["bound_view_epoch"])
+        is_self_scoped = str(row["action_name"] or "") in SELF_SCOPED_USER_ACTIONS
+        role_ok = (
+            (req_ctx.is_authenticated and req_ctx.operator_uuid is not None)
+            if is_self_scoped
+            else req_ctx.is_admin
+        )
+        owner_ok = True
+        if is_self_scoped:
+            run_owner = await conn.fetchval(
+                "SELECT user_id FROM agent_runs WHERE id = $1",
+                row["run_id"],
+            )
+            if run_owner is None or req_ctx.operator_uuid is None or run_owner != req_ctx.operator_uuid:
+                owner_ok = False
+
         if (
-            not req_ctx.is_admin
+            not role_ok
+            or not owner_ok
             or not req_ctx.token_jti
             or req_ctx.token_jti != bound_jti
             or req_ctx.view_epoch != bound_epoch

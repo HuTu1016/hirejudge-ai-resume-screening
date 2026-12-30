@@ -33,6 +33,7 @@ import {
   X,
   Zap,
 } from 'lucide-react'
+import { resolveApiUrl } from '@/api/client'
 import {
   deleteAgentThread,
   fetchAgentThreadDetail,
@@ -617,15 +618,20 @@ function CopilotMarkdown({
     }
 
     const imgMatch = /^!\[([^\]]*)\]\(([^)\s]+)\)$/.exec(trimmed)
-    if (imgMatch && /^\/api\/v1\/agent\/lark-qr\/[a-f0-9-]+\.png$/i.test(imgMatch[2])) {
+    if (imgMatch && /^\/api\/v1\/agent\/(lark|dingtalk|wecom)-qr\/[a-zA-Z0-9_-]+\.png$/i.test(imgMatch[2])) {
+      const defaultAlt = imgMatch[2].includes('/dingtalk-qr/')
+        ? '钉钉扫码授权二维码'
+        : imgMatch[2].includes('/wecom-qr/')
+          ? '企业微信扫码授权二维码'
+          : '飞书扫码授权二维码'
       blocks.push(
         <div
           key={`qr-${i}`}
           className="my-3 inline-flex flex-col items-center rounded-xl border border-[#e5e7eb] bg-white p-3.5 shadow-sm"
         >
           <img
-            src={imgMatch[2]}
-            alt={imgMatch[1] || '飞书扫码授权二维码'}
+            src={resolveApiUrl(imgMatch[2])}
+            alt={imgMatch[1] || defaultAlt}
             className="h-56 w-56 rounded-lg object-contain"
           />
           {imgMatch[1] ? (

@@ -26,6 +26,8 @@ import type {
   CreateJobInput,
   CreateUserInput,
   DimensionWeights,
+  DingTalkBindingStatus,
+  DingTalkLoginStartResponse,
   EmailOutboxItem,
   EvalRunSnapshot,
   ExecutionMode,
@@ -57,7 +59,7 @@ import type {
   WorkspaceScopeId,
 } from '@/types/hirejudge'
 
-interface AuthContext {
+export interface AuthContext {
   viewEpoch: number
   roleMode: RoleMode
   signal?: AbortSignal
@@ -1325,3 +1327,73 @@ export function deleteAgentMemory(memoryId: string, ctx: AuthContext) {
     }
   )
 }
+
+export function fetchLarkStatus(ctx: AuthContext, sessionId = '') {
+  const qs = sessionId ? `?session_id=${encodeURIComponent(sessionId)}` : ''
+  return apiRequest<DingTalkBindingStatus>(`/api/v1/agent/lark/status${qs}`, {
+    method: 'GET',
+    ...ctx,
+  })
+}
+
+export function startLarkLogin(ctx: AuthContext, domains = 'all') {
+  return apiRequest<DingTalkLoginStartResponse>('/api/v1/agent/lark/login/start', {
+    method: 'POST',
+    body: JSON.stringify({ domains }),
+    ...ctx,
+  })
+}
+
+export function logoutLark(ctx: AuthContext) {
+  return apiRequest<{ ok: boolean; disconnected: boolean; message: string }>('/api/v1/agent/lark/logout', {
+    method: 'POST',
+    ...ctx,
+  })
+}
+
+export function fetchDingTalkStatus(ctx: AuthContext, sessionId = '') {
+  const qs = sessionId ? `?session_id=${encodeURIComponent(sessionId)}` : ''
+  return apiRequest<DingTalkBindingStatus>(`/api/v1/agent/dingtalk/status${qs}`, {
+    method: 'GET',
+    ...ctx,
+  })
+}
+
+export function startDingTalkLogin(ctx: AuthContext, intl = false) {
+  return apiRequest<DingTalkLoginStartResponse>('/api/v1/agent/dingtalk/login/start', {
+    method: 'POST',
+    body: JSON.stringify({ intl }),
+    ...ctx,
+  })
+}
+
+export function logoutDingTalk(ctx: AuthContext) {
+  return apiRequest<{ ok: boolean; disconnected: boolean; message: string }>('/api/v1/agent/dingtalk/logout', {
+    method: 'POST',
+    ...ctx,
+  })
+}
+
+export function fetchWeComStatus(ctx: AuthContext, sessionId = '') {
+  const qs = sessionId ? `?session_id=${encodeURIComponent(sessionId)}` : ''
+  return apiRequest<DingTalkBindingStatus>(`/api/v1/agent/wecom/status${qs}`, {
+    method: 'GET',
+    ...ctx,
+  })
+}
+
+export function startWeComLogin(ctx: AuthContext) {
+  return apiRequest<DingTalkLoginStartResponse>('/api/v1/agent/wecom/login/start', {
+    method: 'POST',
+    body: JSON.stringify({}),
+    ...ctx,
+  })
+}
+
+export function logoutWeCom(ctx: AuthContext) {
+  return apiRequest<{ ok: boolean; disconnected: boolean; message: string }>('/api/v1/agent/wecom/logout', {
+    method: 'POST',
+    ...ctx,
+  })
+}
+

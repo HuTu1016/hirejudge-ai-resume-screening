@@ -782,3 +782,45 @@ export interface KbDocumentItem {
   createdAt: string
 }
 
+export interface DingTalkPendingLogin {
+  sessionId: string
+  mode?: string | null
+  status: string
+  stepHint?: string | null
+  verificationUrl?: string | null
+  userCode?: string | null
+  expiresIn?: number
+  qrImageUrl?: string | null
+  markdownQr?: string | null
+  startedAt?: number
+  error?: string | null
+}
+
+export interface DingTalkBindingStatus {
+  ok: boolean
+  installed: boolean
+  connected: boolean
+  status: 'connected' | 'pending' | 'disconnected' | 'cli_not_installed' | string
+  accountLabel: string
+  orgName: string
+  corpId: string
+  externalUserId: string
+  lastVerifiedAt?: string | null
+  pendingLogin?: DingTalkPendingLogin | null
+}
+
+export interface DingTalkLoginStartResponse {
+  ok: boolean
+  mode: string
+  sessionId: string
+  stepHint?: string | null
+  verificationUrl: string
+  userCode?: string | null
+  expiresIn: number
+  qrId?: string
+  qrImageUrl?: string
+  markdownQr?: string
+  instructions?: string
+}
+
+

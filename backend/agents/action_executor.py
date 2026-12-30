@@ -18,7 +18,17 @@ from agents.runtime.guards import validate_memory_bias_free
 from agents.runtime.internal_api import call_internal_api
 from agents.runtime.registry import Risk
 from agents.runtime.undo import record_action_to_ledger
+from agents.tools.dingtalk_tools import (
+    normalize_dingtalk_argv,
+    run_dingtalk_cli_subprocess,
+    validate_dingtalk_cli_args,
+)
 from agents.tools.lark_tools import normalize_lark_argv, run_lark_cli_subprocess, validate_lark_cli_args
+from agents.tools.wecom_tools import (
+    normalize_wecom_argv,
+    run_wecom_cli_subprocess,
+    validate_wecom_cli_args,
+)
 from agents.tools.research_tools import ingest_kb_document_to_db
 from core.config import get_settings
 from db.pool import get_db_pool
@@ -56,7 +66,9 @@ ACTION_CATALOG: dict[str, ActionDefinition] = {
     "personal_todo_complete": ActionDefinition("personal_todo_complete", "标记个人待办完成", Risk.WRITE_INTERNAL, []),
     "personal_habit_save": ActionDefinition("personal_habit_save", "记住个人工作与学习习惯", Risk.WRITE_INTERNAL, ["contentMd"]),
     "personal_rule_toggle": ActionDefinition("personal_rule_toggle", "开关个人规则包", Risk.WRITE_INTERNAL, []),
-    "lark_cli_exec": ActionDefinition("lark_cli_exec", "执行飞书 CLI 写入操作", Risk.WRITE_EXTERNAL, ["args", "summary"]),
+    "lark_cli_exec": ActionDefinition("lark_cli_exec", "执行飞书写入操作", Risk.WRITE_EXTERNAL, ["args", "intentSummary"]),
+    "dingtalk_cli_exec": ActionDefinition("dingtalk_cli_exec", "执行钉钉写入操作", Risk.WRITE_EXTERNAL, ["args", "intentSummary"]),
+    "wecom_cli_exec": ActionDefinition("wecom_cli_exec", "执行企业微信写入操作", Risk.WRITE_EXTERNAL, ["args", "intentSummary"]),
 }
 
 
@@ -545,6 +557,8 @@ async def execute_approved_action(
         result = {"ruleId": str(rid), "enabled": enabled}
 
     elif action_name == "lark_cli_exec":
+        if not ctx.operator_user_id:
+            return {"ok": False, "error": "缺少已登录用户身份，拒绝执行飞书个人隔离写入操作"}
         raw_args = args.get("args")
         raw_cmd = args.get("command")
         argv = normalize_lark_argv(
@@ -554,9 +568,57 @@ async def execute_approved_action(
         ok_args, err_msg = validate_lark_cli_args(argv)
         if not ok_args:
             return {"ok": False, "error": err_msg}
-        cli_res = await run_lark_cli_subprocess(argv, timeout_seconds=args.get("timeoutSeconds"))
+        cli_res = await run_lark_cli_subprocess(
+            ctx.operator_user_id,
+            argv,
+            timeout_seconds=args.get("timeoutSeconds"),
+        )
         if not cli_res.get("ok"):
             return {"ok": False, "error": cli_res.get("error") or "飞书命令执行失败", "details": cli_res}
+        result = cli_res
+
+    elif action_name == "dingtalk_cli_exec":
+        if not ctx.operator_user_id:
+            return {"ok": False, "error": "缺少已登录用户身份，拒绝执行钉钉个人隔离写入操作"}
+        raw_args = args.get("args")
+        raw_cmd = args.get("command")
+        argv = normalize_dingtalk_argv(
+            args=raw_args if isinstance(raw_args, list) else None,
+            command=str(raw_cmd) if raw_cmd else None,
+        )
+        ok_args, err_msg = validate_dingtalk_cli_args(argv, allow_yes=False)
+        if not ok_args:
+            return {"ok": False, "error": err_msg}
+        cli_res = await run_dingtalk_cli_subprocess(
+            ctx.operator_user_id,
+            argv,
+            timeout_seconds=args.get("timeoutSeconds"),
+            allow_yes=True,
+            auto_inject_yes=True,
+        )
+        if not cli_res.get("ok"):
+            return {"ok": False, "error": cli_res.get("error") or "钉钉命令执行失败", "details": cli_res}
+        result = cli_res
+
+    elif action_name == "wecom_cli_exec":
+        if not ctx.operator_user_id:
+            return {"ok": False, "error": "缺少已登录用户身份，拒绝执行企业微信个人隔离写入操作"}
+        raw_args = args.get("args")
+        raw_cmd = args.get("command")
+        argv = normalize_wecom_argv(
+            args=raw_args if isinstance(raw_args, list) else None,
+            command=str(raw_cmd) if raw_cmd else None,
+        )
+        ok_args, err_msg = validate_wecom_cli_args(argv)
+        if not ok_args:
+            return {"ok": False, "error": err_msg}
+        cli_res = await run_wecom_cli_subprocess(
+            ctx.operator_user_id,
+            argv,
+            timeout_seconds=args.get("timeoutSeconds"),
+        )
+        if not cli_res.get("ok"):
+            return {"ok": False, "error": cli_res.get("error") or "企业微信命令执行失败", "details": cli_res}
         result = cli_res
 
     else:

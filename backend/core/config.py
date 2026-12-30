@@ -105,6 +105,11 @@ class Settings(BaseSettings):
     lark_app_id: str = ""
     lark_app_secret: str = ""
     lark_brand: str = "feishu"
+    dingtalk_cli_bin: str = ""
+    dingtalk_cli_timeout_seconds: float = 30.0
+    wecom_cli_bin: str = ""
+    wecom_cli_timeout_seconds: float = 30.0
+    cli_vault_dir: str = ""
     deep_review_score_band: str = "75,85"
     deep_review_min_page_chars: int = 80
 

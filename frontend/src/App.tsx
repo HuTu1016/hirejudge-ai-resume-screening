@@ -69,6 +69,7 @@ import { QueueIsland } from '@/components/workbench/QueueIsland'
 import { VerifyDrawer } from '@/components/workbench/VerifyDrawer'
 import { JobCreateDialog } from '@/components/workbench/JobCreateDialog'
 import { CopilotPanel } from '@/components/workbench/CopilotPanel'
+import { DingTalkAccountCard } from '@/components/workbench/DingTalkAccountCard'
 import { ContextInspectorPane } from '@/components/workbench/ContextInspectorPane'
 import { KnowledgeAndMemoryView } from '@/components/workbench/KnowledgeAndMemoryView'
 import { TalentPoolView } from '@/components/workbench/TalentPoolView'
@@ -260,6 +261,7 @@ function WorkbenchShell() {
   const canViewGovernance = systemRole === 'admin'
   const canViewKnowledge = Boolean(systemRole)
   const roleLabel = systemRole ? SYSTEM_ROLE_LABELS[systemRole] : '访客'
+  const dingtalkAuthCtx = React.useMemo(() => ({ roleMode: role, viewEpoch }), [role, viewEpoch])
 
   const searchInputRef = React.useRef<HTMLInputElement>(null)
   const fileInputRef = React.useRef<HTMLInputElement>(null)
@@ -2007,7 +2009,7 @@ function WorkbenchShell() {
       </Dialog>
 
       <Dialog open={authOpen} onOpenChange={setAuthOpen}>
-        <DialogContent className="max-w-[400px]">
+        <DialogContent className="max-h-[85vh] max-w-[440px] overflow-y-auto">
           <DialogHeader>
             <DialogTitle>当前账号信息</DialogTitle>
             <DialogDescription>
@@ -2023,6 +2025,12 @@ function WorkbenchShell() {
                   ? '当前账号已开通「智能工作」与「智筛 · 简历筛选工作台」，拥有岗位配置、简历筛选与通知发信权限；简历送入外部大模型前均已自动脱敏。'
                   : `当前角色（${roleLabel}）已开通「智能工作」与「智筛 · 简历筛选工作台」，可查看已分配岗位与候选人实名简历；简历送入外部大模型前均已自动脱敏。`}
             </div>
+
+            <DingTalkAccountCard
+              authCtx={dingtalkAuthCtx}
+              active={authOpen}
+              onNotify={showToast}
+            />
 
             {activeWorkbench !== 'general' && (
               <div className="grid gap-1.5">

@@ -23,6 +23,8 @@ GENERAL_ALLOWED_ACTIONS: frozenset[str] = frozenset(
         "ingest_kb_doc",
         "memory_write",
         "lark_cli_exec",
+        "dingtalk_cli_exec",
+        "wecom_cli_exec",
     }
 )
 
@@ -34,6 +36,8 @@ PERSONAL_ALLOWED_ACTIONS: frozenset[str] = frozenset(
         "personal_habit_save",
         "personal_rule_toggle",
         "lark_cli_exec",
+        "dingtalk_cli_exec",
+        "wecom_cli_exec",
     }
 )
 
@@ -70,7 +74,7 @@ WORKBENCH_CATALOG: dict[WorkbenchId, WorkbenchSpec] = {
         name="智能工作",
         short_name="智能工作",
         subtitle="OmniWork",
-        description="日常通用 AI 办公工作台：自由问答、文档与表格分析、企业知识库检索、联网调研与飞书协同。",
+        description="日常通用 AI 办公工作台：自由问答、文档与表格分析、企业知识库检索、联网调研、飞书/钉钉/企业微信协同。",
         icon="sparkles",
         is_default=True,
         removable=False,

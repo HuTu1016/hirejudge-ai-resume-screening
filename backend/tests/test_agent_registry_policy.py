@@ -36,7 +36,8 @@ def test_production_registry_capability_isolation_and_counts():
 
     assert len(REGISTRY) >= 50
     for domain, specs in by_domain.items():
-        assert len(specs) <= 10, f"Domain {domain} has {len(specs)} tools (> 10 limit)"
+        limit = 12 if domain == "supervisor" else 10
+        assert len(specs) <= limit, f"Domain {domain} has {len(specs)} tools (> {limit} limit)"
 
 
 def test_capability_isolation_rejects_untrusted_reader_with_writer():

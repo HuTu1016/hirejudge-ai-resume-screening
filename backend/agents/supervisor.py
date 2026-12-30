@@ -56,15 +56,35 @@ from agents.runtime.registry import (
 )
 from agents.runtime.undo import execute_undo_action
 from agents.specialists import SPECIALISTS
+from agents.tools.dingtalk_tools import (
+    get_dingtalk_user_status,
+    is_dingtalk_cli_readonly_verified,
+    logout_dingtalk_user,
+    normalize_dingtalk_argv,
+    run_dingtalk_cli_subprocess,
+    start_dingtalk_user_login,
+    validate_dingtalk_cli_args,
+)
 from agents.tools.lark_tools import (
     complete_lark_user_login,
     get_lark_init_status,
+    get_lark_user_status,
     is_lark_cli_readonly,
+    logout_lark_user,
     normalize_lark_argv,
     run_lark_cli_subprocess,
     start_lark_init_new,
     start_lark_user_login,
     validate_lark_cli_args,
+)
+from agents.tools.wecom_tools import (
+    get_wecom_user_status,
+    is_wecom_cli_readonly,
+    logout_wecom_user,
+    normalize_wecom_argv,
+    run_wecom_cli_subprocess,
+    start_wecom_user_login,
+    validate_wecom_cli_args,
 )
 from core.config import get_settings
 from core.exceptions import AllFreeModelsExhaustedError
@@ -337,7 +357,7 @@ async def tool_submit_action(args: SubmitActionArgs, ctx: RunContext) -> ToolRes
             hint="请引导用户切换至「智筛 · 简历筛选工作台」后再执行该招聘操作。",
         )
 
-    decision = decide_action_policy(defn.risk, ctx)
+    decision = decide_action_policy(defn.risk, ctx, action_name=act_name)
     if decision == "deny":
         return ToolResult(
             ok=False,
@@ -502,14 +522,17 @@ async def tool_undo_action(args: UndoActionArgs, ctx: RunContext) -> ToolResult:
 
 
 class LarkCliArgs(BaseModel):
-    auth_action: Literal["", "init_new", "init_status", "login_start", "login_complete"] = Field(
+    auth_action: Literal["", "status", "init_new", "init_status", "login_start", "login_status", "login_complete", "logout"] = Field(
         default="",
         description=(
-            "可选的飞书会话内扫码授权动作："
-            "init_new(无应用凭证或报错20002时扫码创建并绑定新飞书应用)、"
-            "init_status(查询扫码建应用状态)、"
-            "login_start(发起个人飞书账号扫码登录并生成二维码)、"
-            "login_complete(用户回复已扫码后完成登录)。普通业务操作留空即可。"
+            "可选的飞书个人隔离账号授权动作（严格绑定当前登录用户）："
+            "status(检查当前用户飞书连接状态)、"
+            "login_start(一键发起个人飞书扫码连接并生成二维码；无应用时自动引导 2 步完成)、"
+            "login_status(查询个人扫码授权进度)、"
+            "init_new(显式重新扫码创建个人飞书应用)、"
+            "init_status(查询扫码建应用进度)、"
+            "login_complete(用户回复已扫码后立即核验连接结果)、"
+            "logout(断开当前用户的飞书绑定并清空个人凭据)。普通业务操作留空即可。"
         ),
     )
     args: list[str] = Field(
@@ -526,11 +549,11 @@ class LarkCliArgs(BaseModel):
     )
     device_code: str = Field(
         default="",
-        description="仅 auth_action='login_complete' 时可选传入（不传则自动读取本会话最近一次 login_start 的 device_code）",
+        description="仅 auth_action='login_complete' 时可选传入",
     )
     session_id: str = Field(
         default="",
-        description="仅 auth_action='init_status' 时可选传入",
+        description="仅 auth_action='status'/'init_status'/'login_status' 时可选传入",
     )
     intent_summary: str = Field(
         default="",
@@ -542,107 +565,146 @@ class LarkCliArgs(BaseModel):
 @register_tool(
     name="lark_cli",
     description=(
-        "通过飞书命令行工具（lark-cli）连接并操作飞书：支持会话内扫码建应用与扫码登录个人账号（auth_action: init_new/init_status/login_start/login_complete），"
+        "通过飞书命令行工具（lark-cli）在当前登录用户的专属隔离沙箱中连接并操作飞书："
+        "支持个人扫码授权与解绑（auth_action: status/login_start/login_status/init_new/login_complete/logout），"
         "以及查询认证状态（auth status）、日程与会议室（calendar）、群聊与消息（im）、云文档（docs）、云盘（drive）、多维表格（base）、"
         "电子表格（sheets）、任务待办（task）、通讯录（contact）、邮箱（mail）、审批（approval）、知识库（wiki）与视频会议（vc）。"
-        "只读查询直接返回结果；发送消息、创建日程、编辑文档等写操作自动经权限闸门执行或弹出审批卡片。仅限 HR 管理员视角。"
+        "每个平台账号严格隔离各自的飞书凭据与数据；只读查询直接返回结果，所有写入/外发操作强制弹出本人审批确认卡片。"
     ),
     args_model=LarkCliArgs,
     risk=Risk.COMPUTE,
-    roles=ADMIN_ONLY,
+    roles=ALL_ROLES,
     domain="supervisor",
+    touches_external_network=True,
 )
 async def tool_lark_cli(args: LarkCliArgs, ctx: RunContext) -> ToolResult:
-    # 0. 受控的对话内扫码授权流程（生成二维码/授权链接，无需用户手动复制 App Secret）
+    if not ctx.operator_user_id:
+        return ToolResult(
+            ok=False,
+            summary="未识别到已登录用户身份，无法访问个人隔离的飞书连接空间。",
+            error="MISSING_OPERATOR_USER_ID",
+            hint="请引导用户重新登录平台账号后再连接飞书。",
+        )
+
+    uid = ctx.operator_user_id
+
+    # 0. 受控的个人隔离扫码授权流程（生成二维码/授权链接，零跨账号串号）
     if args.auth_action:
+        if args.auth_action in ("status", "login_status", "init_status"):
+            res = await get_lark_user_status(uid, session_id=args.session_id)
+            return ToolResult(
+                ok=True,
+                summary=(
+                    f"当前账号飞书已连接（{res.get('accountLabel') or '已授权'}）"
+                    if res.get("connected")
+                    else "当前账号尚未完成飞书绑定，可调用 login_start 发起个人扫码授权。"
+                ),
+                data=res,
+            )
+
         if args.auth_action == "init_new":
-            res = await start_lark_init_new()
+            res = await start_lark_init_new(uid)
             await write_agent_audit_log(
                 action="lark_cli_auth_init_new",
                 role_mode=ctx.role_mode,
                 view_epoch=ctx.view_epoch,
-                reason="发起飞书对话内扫码创建并绑定应用",
-                details={"ok": bool(res.get("ok")), "sessionId": res.get("sessionId")},
+                reason="用户发起个人隔离飞书扫码创建并绑定应用",
+                details={"userId": uid, "ok": bool(res.get("ok")), "sessionId": res.get("sessionId")},
                 job_id=ctx.active_job_id,
             )
             if not res.get("ok"):
-                return ToolResult(ok=False, summary=f"发起扫码建应用失败：{res.get('error')}", data=res, error=str(res.get("error")))
+                return ToolResult(ok=False, summary=f"发起飞书扫码建应用失败：{res.get('error')}", data=res, error=str(res.get("error")))
             return ToolResult(
                 ok=True,
-                summary="已生成飞书扫码创建应用二维码与链接，请在回复中原样展示 markdownQr 和 verificationUrl 引导用户扫码。",
+                summary="已生成当前账号专属的飞书扫码二维码与链接，请在回复中原样展示 markdownQr 和 verificationUrl 引导用户扫码。",
                 data=res,
             )
 
-        if args.auth_action == "init_status":
-            res = await get_lark_init_status(args.session_id)
-            return ToolResult(ok=True, summary="已查询飞书应用扫码初始化状态", data=res)
-
         if args.auth_action == "login_start":
-            res = await start_lark_user_login(ctx.thread_id, domains=args.domains)
+            res = await start_lark_user_login(uid, domains=args.domains)
             await write_agent_audit_log(
                 action="lark_cli_auth_login_start",
                 role_mode=ctx.role_mode,
                 view_epoch=ctx.view_epoch,
-                reason=f"发起飞书个人账号扫码登录（domains={args.domains}）",
-                details={"ok": bool(res.get("ok")), "needsInitNew": bool(res.get("needsInitNew"))},
+                reason=f"用户发起个人隔离飞书扫码登录（domains={args.domains}）",
+                details={"userId": uid, "ok": bool(res.get("ok")), "mode": res.get("mode")},
                 job_id=ctx.active_job_id,
             )
             if not res.get("ok"):
                 return ToolResult(
                     ok=False,
-                    summary=f"发起扫码登录失败：{res.get('error')}",
+                    summary=f"发起飞书扫码登录失败：{res.get('error')}",
                     data=res,
                     error=str(res.get("error")),
                     hint=str(res.get("hint") or ""),
                 )
             return ToolResult(
                 ok=True,
-                summary="已生成飞书个人账号扫码登录二维码与链接，请在回复中原样展示 markdownQr 和 verificationUrl 引导用户扫码。",
+                summary="已生成当前账号专属的飞书扫码二维码与链接，请在回复中原样展示 markdownQr、stepHint 和 verificationUrl 引导用户扫码。",
                 data=res,
             )
 
         if args.auth_action == "login_complete":
-            res = await complete_lark_user_login(ctx.thread_id, device_code=args.device_code)
+            res = await complete_lark_user_login(uid, device_code=args.device_code)
             await write_agent_audit_log(
                 action="lark_cli_auth_login_complete",
                 role_mode=ctx.role_mode,
                 view_epoch=ctx.view_epoch,
-                reason="完成飞书个人账号扫码登录确认",
-                details={"ok": bool(res.get("ok"))},
+                reason="用户核验个人飞书扫码登录结果",
+                details={"userId": uid, "ok": bool(res.get("ok")), "connected": bool(res.get("connected"))},
                 job_id=ctx.active_job_id,
             )
             if not res.get("ok"):
                 return ToolResult(
                     ok=False,
-                    summary=f"完成扫码登录失败：{res.get('error')}",
+                    summary=f"完成飞书扫码登录失败：{res.get('error')}",
                     data=res,
                     error=str(res.get("error")),
                     hint=str(res.get("hint") or ""),
                 )
+            if not res.get("connected") and res.get("markdownQr"):
+                return ToolResult(
+                    ok=True,
+                    summary="第 1 步已完成，已自动生成第 2 步个人账号授权二维码，请在回复中原样展示 markdownQr 与 verificationUrl 引导用户再次扫码。",
+                    data=res,
+                )
             return ToolResult(ok=True, summary="飞书个人账号扫码登录已完成！", data=res)
+
+        if args.auth_action == "logout":
+            res = await logout_lark_user(uid)
+            await write_agent_audit_log(
+                action="lark_cli_auth_logout",
+                role_mode=ctx.role_mode,
+                view_epoch=ctx.view_epoch,
+                reason="用户主动断开个人飞书绑定并清空隔离凭据",
+                details={"userId": uid, "ok": bool(res.get("ok"))},
+                job_id=ctx.active_job_id,
+            )
+            return ToolResult(ok=True, summary="已断开当前账号的飞书连接并清除个人凭据缓存。", data=res)
 
     argv = normalize_lark_argv(args=args.args, command=args.command)
     ok_args, err_msg = validate_lark_cli_args(argv)
     if not ok_args:
         return ToolResult(
             ok=False,
-            summary=err_msg or "lark_cli 参数校验失败",
+            summary=err_msg or "飞书命令参数校验失败",
             error=err_msg,
             hint="请传入合法的 lark-cli 子命令参数列表；不确定参数时可先调用 ['<模块>', '--help'] 查看帮助。",
         )
 
     cmd_preview = "lark-cli " + " ".join(argv)
-    intent_label = (args.intent_summary or "").strip() or f"执行飞书命令：{cmd_preview[:80]}"
+    intent_label = (args.intent_summary or "").strip() or f"执行飞书操作：{cmd_preview[:80]}"
 
     # 1. 只读命令直接执行，并落审计日志
     if is_lark_cli_readonly(argv):
-        res = await run_lark_cli_subprocess(argv, timeout_seconds=args.timeout_seconds)
+        res = await run_lark_cli_subprocess(uid, argv, timeout_seconds=args.timeout_seconds)
         await write_agent_audit_log(
             action="lark_cli_read",
             role_mode=ctx.role_mode,
             view_epoch=ctx.view_epoch,
             reason=intent_label[:200],
             details={
+                "userId": uid,
                 "argv": argv[:16],
                 "ok": bool(res.get("ok")),
                 "exitCode": res.get("exitCode"),
@@ -651,12 +713,17 @@ async def tool_lark_cli(args: LarkCliArgs, ctx: RunContext) -> ToolResult:
             job_id=ctx.active_job_id,
         )
         if not res.get("ok"):
+            hint_msg = (
+                "检测到当前账号尚未绑定飞书或登录态已失效，请立即调用 lark_cli(auth_action='login_start') 生成当前账号专属的飞书扫码二维码。"
+                if res.get("needsLogin")
+                else "如遇参数错误，可先执行 ['<模块>', '--help'] 或 ['<模块>', '<子命令>', '--help'] 确认准确参数名。"
+            )
             return ToolResult(
                 ok=False,
                 summary=f"飞书查询失败：{res.get('error') or '未知错误'}",
                 data=res,
-                error=str(res.get("error") or "lark-cli 执行失败"),
-                hint="如遇参数错误，可先执行 ['<模块>', '--help'] 或 ['<模块>', '<子命令>', '--help'] 确认准确参数名。",
+                error=str(res.get("error") or "飞书命令执行失败"),
+                hint=hint_msg,
             )
         return ToolResult(
             ok=True,
@@ -664,13 +731,360 @@ async def tool_lark_cli(args: LarkCliArgs, ctx: RunContext) -> ToolResult:
             data=res,
         )
 
-    # 2. 写操作统一交由 submit_action 走 WRITE_EXTERNAL 权限闸门（Review 挂起审批 / Turbo 自动执行并记账）
+    # 2. 写操作统一交由 submit_action 走 WRITE_EXTERNAL 权限闸门（强制弹出本人审批确认卡）
     return await tool_submit_action(
         SubmitActionArgs(
             action_name="lark_cli_exec",
             args={
                 "args": argv,
-                "summary": intent_label,
+                "intentSummary": intent_label,
+                "commandPreview": cmd_preview,
+                "timeoutSeconds": args.timeout_seconds,
+            },
+        ),
+        ctx,
+    )
+
+
+class DingTalkCliArgs(BaseModel):
+    auth_action: Literal["", "status", "login_start", "login_status", "logout"] = Field(
+        default="",
+        description=(
+            "可选的钉钉个人隔离账号授权动作（严格绑定当前登录用户）："
+            "status(检查当前用户钉钉连接状态)、"
+            "login_start(发起钉钉个人扫码授权并生成二维码与授权链接)、"
+            "login_status(用户扫码确认后核验绑定结果)、"
+            "logout(断开当前用户的钉钉绑定并清空个人凭据)。普通业务操作留空即可。"
+        ),
+    )
+    args: list[str] = Field(
+        default_factory=list,
+        description=(
+            "传给 dws 的参数数组（不含 dws 本身），如 ['auth', 'status', '--readonly']、"
+            "['calendar', 'event', 'list']、['drive', 'search', '--keyword', '报销']、"
+            "['contact', 'user', 'get-self']、['todo', 'task', 'list']、['chat', 'message', 'send', ...]"
+        ),
+    )
+    command: str = Field(
+        default="",
+        description="可选：当未传 args 数组时，传入完整子命令字符串（如 \"calendar event list\"），工具会自动安全拆词",
+    )
+    intl: bool = Field(
+        default=False,
+        description="仅 auth_action='login_start' 时生效：是否使用钉钉国际版 (.io) 登录入口，默认 false（国内版）",
+    )
+    session_id: str = Field(
+        default="",
+        description="仅 auth_action='login_status' 时可选传入",
+    )
+    intent_summary: str = Field(
+        default="",
+        description="简短中文操作意图说明（如“查询今日钉钉日程”或“向项目群发送周报提醒”，用于写操作审批预览）",
+    )
+    timeout_seconds: int = Field(default=30, ge=5, le=60, description="命令执行超时秒数（5~60）")
+
+
+@register_tool(
+    name="dingtalk_cli",
+    description=(
+        "通过钉钉工作台命令行工具（dws）在当前登录用户的专属隔离沙箱中连接并操作钉钉："
+        "支持个人扫码授权与解绑（auth_action: status/login_start/login_status/logout），"
+        "以及日程与会议室（calendar）、钉钉文档（doc）、AI 表格（aitable）、群聊消息（chat）、"
+        "通讯录（contact）、待办任务（todo）、OA 审批（oa）、考勤（attendance）、钉盘（drive）、"
+        "知识库（wiki）、会议纪要（minutes）与日志（report）等。"
+        "每个平台账号严格隔离各自的钉钉凭据与数据；只读查询直接返回结构化结果，所有写入/外发操作强制弹出审批确认卡片。"
+    ),
+    args_model=DingTalkCliArgs,
+    risk=Risk.COMPUTE,
+    roles=ALL_ROLES,
+    domain="supervisor",
+    touches_external_network=True,
+)
+async def tool_dingtalk_cli(args: DingTalkCliArgs, ctx: RunContext) -> ToolResult:
+    if not ctx.operator_user_id:
+        return ToolResult(
+            ok=False,
+            summary="未识别到已登录用户身份，无法访问个人隔离的钉钉连接空间。",
+            error="MISSING_OPERATOR_USER_ID",
+            hint="请引导用户重新登录平台账号后再连接钉钉。",
+        )
+
+    uid = ctx.operator_user_id
+
+    if args.auth_action:
+        if args.auth_action in ("status", "login_status"):
+            res = await get_dingtalk_user_status(uid, session_id=args.session_id)
+            return ToolResult(
+                ok=True,
+                summary=(
+                    f"当前账号钉钉已连接（{res.get('accountLabel') or '已授权'}）"
+                    if res.get("connected")
+                    else "当前账号尚未完成钉钉绑定，可调用 login_start 发起个人扫码授权。"
+                ),
+                data=res,
+            )
+
+        if args.auth_action == "login_start":
+            res = await start_dingtalk_user_login(uid, intl=bool(args.intl))
+            await write_agent_audit_log(
+                action="dingtalk_cli_auth_login_start",
+                role_mode=ctx.role_mode,
+                view_epoch=ctx.view_epoch,
+                reason=f"用户发起个人隔离钉钉扫码授权（intl={bool(args.intl)}）",
+                details={"userId": uid, "ok": bool(res.get("ok")), "sessionId": res.get("sessionId")},
+                job_id=ctx.active_job_id,
+            )
+            if not res.get("ok"):
+                return ToolResult(
+                    ok=False,
+                    summary=f"发起钉钉扫码授权失败：{res.get('error')}",
+                    data=res,
+                    error=str(res.get("error")),
+                )
+            return ToolResult(
+                ok=True,
+                summary="已生成当前账号专属的钉钉扫码授权二维码与链接，请在回复中原样展示 markdownQr、授权码 userCode 与可点击链接 verificationUrl。",
+                data=res,
+            )
+
+        if args.auth_action == "logout":
+            res = await logout_dingtalk_user(uid)
+            await write_agent_audit_log(
+                action="dingtalk_cli_auth_logout",
+                role_mode=ctx.role_mode,
+                view_epoch=ctx.view_epoch,
+                reason="用户主动断开个人钉钉绑定并清空隔离凭据",
+                details={"userId": uid, "ok": bool(res.get("ok"))},
+                job_id=ctx.active_job_id,
+            )
+            return ToolResult(ok=True, summary="已断开当前账号的钉钉连接并清除个人凭据缓存。", data=res)
+
+    argv = normalize_dingtalk_argv(args=args.args, command=args.command)
+    ok_args, err_msg = validate_dingtalk_cli_args(argv, allow_yes=False)
+    if not ok_args:
+        return ToolResult(
+            ok=False,
+            summary=err_msg or "钉钉命令参数校验失败",
+            error=err_msg,
+            hint="不确定子命令参数时，可先调用 ['schema', '--cli-path', '<模块 子命令>', '--compact'] 或 ['<模块>', '--help'] 查询准确契约。",
+        )
+
+    cmd_preview = "dws " + " ".join(argv)
+    intent_label = (args.intent_summary or "").strip() or f"执行钉钉操作：{cmd_preview[:80]}"
+
+    if await is_dingtalk_cli_readonly_verified(argv, uid):
+        res = await run_dingtalk_cli_subprocess(uid, argv, timeout_seconds=args.timeout_seconds)
+        await write_agent_audit_log(
+            action="dingtalk_cli_read",
+            role_mode=ctx.role_mode,
+            view_epoch=ctx.view_epoch,
+            reason=intent_label[:200],
+            details={
+                "userId": uid,
+                "argv": argv[:16],
+                "ok": bool(res.get("ok")),
+                "exitCode": res.get("exitCode"),
+                "latencyMs": res.get("latencyMs"),
+            },
+            job_id=ctx.active_job_id,
+        )
+        if not res.get("ok"):
+            hint_msg = (
+                "检测到当前账号尚未绑定钉钉或登录态已失效，请立即调用 dingtalk_cli(auth_action='login_start') 生成当前账号专属的钉钉扫码二维码。"
+                if res.get("needsLogin")
+                else "如遇参数错误，可先调用 ['schema', '--cli-path', '<服务 子命令>', '--compact'] 或 ['<服务>', '--help'] 确认准确参数。"
+            )
+            return ToolResult(
+                ok=False,
+                summary=f"钉钉查询失败：{res.get('error') or '未知错误'}",
+                data=res,
+                error=str(res.get("error") or "钉钉命令执行失败"),
+                hint=hint_msg,
+            )
+        return ToolResult(
+            ok=True,
+            summary=f"钉钉查询成功（{res.get('latencyMs', 0)}ms）：{intent_label}",
+            data=res,
+        )
+
+    # 写/外发操作一律提交 WRITE_EXTERNAL 权限闸门（强制弹出本人审批确认卡）
+    return await tool_submit_action(
+        SubmitActionArgs(
+            action_name="dingtalk_cli_exec",
+            args={
+                "args": argv,
+                "intentSummary": intent_label,
+                "commandPreview": cmd_preview,
+                "timeoutSeconds": args.timeout_seconds,
+            },
+        ),
+        ctx,
+    )
+
+
+class WeComCliArgs(BaseModel):
+    auth_action: Literal["", "status", "login_start", "login_status", "logout"] = Field(
+        default="",
+        description=(
+            "可选的企业微信个人隔离账号授权动作（严格绑定当前登录用户）："
+            "status(检查当前用户企业微信连接状态)、"
+            "login_start(发起企业微信扫码绑定并生成二维码与授权链接)、"
+            "login_status(用户扫码确认后核验绑定结果)、"
+            "logout(断开当前用户的企业微信绑定并清空个人凭据)。普通业务操作留空即可。"
+        ),
+    )
+    args: list[str] = Field(
+        default_factory=list,
+        description=(
+            "传给 wecom-cli 的参数数组（不含 wecom-cli 本身），如 ['auth', 'show']、"
+            "['calendar', 'schedules', 'list']、['todo', 'list']、"
+            "['message', 'aibot', 'sessions', 'list']、['contact', '--schema']、['doc', '--schema']、['message', 'send', ...]"
+        ),
+    )
+    command: str = Field(
+        default="",
+        description="可选：当未传 args 数组时，传入完整子命令字符串（如 \"calendar --schema\"），工具会自动安全拆词",
+    )
+    session_id: str = Field(
+        default="",
+        description="仅 auth_action='login_status' 时可选传入",
+    )
+    intent_summary: str = Field(
+        default="",
+        description="简短中文操作意图说明（如“查询今日企业微信日程”或“向项目群发送周报提醒”，用于写操作审批预览）",
+    )
+    timeout_seconds: int = Field(default=30, ge=5, le=60, description="命令执行超时秒数（5~60）")
+
+
+@register_tool(
+    name="wecom_cli",
+    description=(
+        "通过企业微信官方命令行工具（wecom-cli）在当前登录用户的专属隔离沙箱中连接并操作企业微信："
+        "支持个人扫码授权与解绑（auth_action: status/login_start/login_status/logout），"
+        "以及日程（calendar）、会议（meeting）、消息与群聊（chat/message）、邮件（mail）、文档与表格（doc/sheet/smartsheet/smartpage/slide）、"
+        "微盘（disk）、待办（todo）与通讯录（contact）。"
+        "每个平台账号严格隔离各自的企业微信凭据与数据；只读查询直接返回结果，所有写入/发送操作强制弹出审批确认卡片。"
+    ),
+    args_model=WeComCliArgs,
+    risk=Risk.COMPUTE,
+    roles=ALL_ROLES,
+    domain="supervisor",
+    touches_external_network=True,
+)
+async def tool_wecom_cli(args: WeComCliArgs, ctx: RunContext) -> ToolResult:
+    if not ctx.operator_user_id:
+        return ToolResult(
+            ok=False,
+            summary="未识别到已登录用户身份，无法访问个人隔离的企业微信连接空间。",
+            error="MISSING_OPERATOR_USER_ID",
+            hint="请引导用户重新登录平台账号后再连接企业微信。",
+        )
+
+    uid = ctx.operator_user_id
+
+    if args.auth_action:
+        if args.auth_action in ("status", "login_status"):
+            res = await get_wecom_user_status(uid, session_id=args.session_id)
+            return ToolResult(
+                ok=True,
+                summary=(
+                    f"当前账号企业微信已连接（{res.get('accountLabel') or '已授权'}）"
+                    if res.get("connected")
+                    else "当前账号尚未完成企业微信绑定，可调用 login_start 发起个人扫码授权。"
+                ),
+                data=res,
+            )
+
+        if args.auth_action == "login_start":
+            res = await start_wecom_user_login(uid)
+            await write_agent_audit_log(
+                action="wecom_cli_auth_login_start",
+                role_mode=ctx.role_mode,
+                view_epoch=ctx.view_epoch,
+                reason="用户发起个人隔离企业微信扫码授权",
+                details={"userId": uid, "ok": bool(res.get("ok")), "sessionId": res.get("sessionId")},
+                job_id=ctx.active_job_id,
+            )
+            if not res.get("ok"):
+                return ToolResult(
+                    ok=False,
+                    summary=f"发起企业微信扫码授权失败：{res.get('error')}",
+                    data=res,
+                    error=str(res.get("error")),
+                )
+            return ToolResult(
+                ok=True,
+                summary="已生成当前账号专属的企业微信扫码授权二维码与链接，请在回复中原样展示 markdownQr 与可点击链接 verificationUrl。",
+                data=res,
+            )
+
+        if args.auth_action == "logout":
+            res = await logout_wecom_user(uid)
+            await write_agent_audit_log(
+                action="wecom_cli_auth_logout",
+                role_mode=ctx.role_mode,
+                view_epoch=ctx.view_epoch,
+                reason="用户主动断开个人企业微信绑定并清空隔离凭据",
+                details={"userId": uid, "ok": bool(res.get("ok"))},
+                job_id=ctx.active_job_id,
+            )
+            return ToolResult(ok=True, summary="已断开当前账号的企业微信连接并清除个人凭据缓存。", data=res)
+
+    argv = normalize_wecom_argv(args=args.args, command=args.command)
+    ok_args, err_msg = validate_wecom_cli_args(argv)
+    if not ok_args:
+        return ToolResult(
+            ok=False,
+            summary=err_msg or "企业微信命令参数校验失败",
+            error=err_msg,
+            hint="不确定子命令参数时，可先调用 ['<服务>', '--schema'] 或 ['<服务>', '--help'] 查询精确方法名与参数。",
+        )
+
+    cmd_preview = "wecom-cli " + " ".join(argv)
+    intent_label = (args.intent_summary or "").strip() or f"执行企业微信操作：{cmd_preview[:80]}"
+
+    if is_wecom_cli_readonly(argv):
+        res = await run_wecom_cli_subprocess(uid, argv, timeout_seconds=args.timeout_seconds)
+        await write_agent_audit_log(
+            action="wecom_cli_read",
+            role_mode=ctx.role_mode,
+            view_epoch=ctx.view_epoch,
+            reason=intent_label[:200],
+            details={
+                "userId": uid,
+                "argv": argv[:16],
+                "ok": bool(res.get("ok")),
+                "exitCode": res.get("exitCode"),
+                "latencyMs": res.get("latencyMs"),
+            },
+            job_id=ctx.active_job_id,
+        )
+        if not res.get("ok"):
+            hint_msg = (
+                "检测到当前账号尚未绑定企业微信或登录态已失效，请立即调用 wecom_cli(auth_action='login_start') 生成当前账号专属的企业微信扫码二维码。"
+                if res.get("needsLogin")
+                else "如遇参数错误，可先调用 ['<服务>', '--schema'] 或 ['<服务>', '--help'] 确认准确参数。"
+            )
+            return ToolResult(
+                ok=False,
+                summary=f"企业微信查询失败：{res.get('error') or '未知错误'}",
+                data=res,
+                error=str(res.get("error") or "企业微信命令执行失败"),
+                hint=hint_msg,
+            )
+        return ToolResult(
+            ok=True,
+            summary=f"企业微信查询成功（{res.get('latencyMs', 0)}ms）：{intent_label}",
+            data=res,
+        )
+
+    # 写/外发操作一律提交 WRITE_EXTERNAL 权限闸门（强制弹出本人审批确认卡）
+    return await tool_submit_action(
+        SubmitActionArgs(
+            action_name="wecom_cli_exec",
+            args={
+                "args": argv,
+                "intentSummary": intent_label,
                 "commandPreview": cmd_preview,
                 "timeoutSeconds": args.timeout_seconds,
             },
@@ -766,6 +1180,10 @@ def _synthesize_tool_brief(user_message: str, tool_calls: list[Any]) -> str:
 
     if "lark_cli" in tool_names:
         return "我将通过飞书工具（lark_cli）连接飞书查询或执行您指定的操作，并为您整理清晰结果。"
+    if "dingtalk_cli" in tool_names:
+        return "我将通过您个人专属的钉钉连接查询或执行指定操作，并为您整理清晰结果。"
+    if "wecom_cli" in tool_names:
+        return "我将通过您个人专属的企业微信连接查询或执行指定操作，并为您整理清晰结果。"
     if "submit_action" in tool_names:
         return "我将提交对应写操作至权限审批闸门校验，并为您展示执行结果或审批确认卡片。"
     if "ask_user" in tool_names:
@@ -797,17 +1215,40 @@ def _synthesize_direct_brief(user_message: str, final_text: str) -> str:
 
 
 _LARK_CLI_GUIDE = (
-    "   - 连接操作飞书（查日程/任务/群聊/云盘/文档/知识库/多维表格/审批/邮件，仅限已授权管理账号）-> 直接调用 `lark_cli`：\n"
+    "   - 连接操作飞书（查日程/任务/群聊/云盘/文档/知识库/多维表格/审批/考勤/会议，按当前登录账号严格数据隔离）-> 直接调用 `lark_cli`：\n"
     "     【高频准确语法速查（避免盲猜报错消耗轮次）】\n"
     "     * 访问个人多维表格/知识库/云盘/文档时统一加 `--as user`；\n"
     "     * 遇到 `/wiki/<token>` 或 `/base/<token>` 链接，先调 `['base', '+url-resolve', '--url', '<链接>', '--as', 'user']` 或 `['wiki', '+node-get', '--token', '<token>', '--as', 'user']` 解析出真实 `base_token`/`obj_token`（严禁把 wiki 节点 token 直接当多维表格 token）；\n"
     "     * 多维表格查表与记录：`['base', '+table-list', '--base-token', '<base_token>', '--as', 'user']`、`['base', '+record-list', '--base-token', '<base_token>', '--table-id', '<table_id>', '--as', 'user']`（或 `+record-search` 按关键字筛选；注意子命令是单数 `+record-list`，参数名是 `--base-token`，切勿误写成 `+records-list` 或 `--app-token`）；\n"
-    "     * 常用快捷查询：`['auth', 'status']`、`['calendar', '+agenda']`、`['task', '+get-my-tasks']`、`['im', '+chat-search', '--query', '关键词']`、`['drive', '+search', '--query', '关键词', '--as', 'user']`、`['docs', '+fetch', '--doc', '<token>', '--as', 'user']`；不确定子命令参数时先查 `['<模块>', '--help']`；写操作自动进入审批闸门。\n"
-    "     【飞书会话扫码授权流程】当用户要求扫码授权飞书、或调用飞书报错未初始化/`20002 (invalid_client)`/未登录个人账号时：\n"
-    "     1) 若应用尚未配置或报 `20002 (invalid_client)`，调用 `lark_cli(auth_action='init_new')` 生成扫码建应用二维码；\n"
-    "     2) 若应用有效但个人账号未登录，调用 `lark_cli(auth_action='login_start')` 生成个人扫码登录二维码；\n"
-    "     3) 工具返回 `markdownQr`（如 `![飞书扫码授权二维码](/api/v1/agent/lark-qr/xxx.png)`）和 `verificationUrl` 时，务必将 `markdownQr` 单独占一行原样输出给用户（前端会自动渲染二维码图片），并附上可点击的授权链接；\n"
-    "     4) 用户回复“已扫码/已授权”后，调用 `lark_cli(auth_action='login_complete')`（若是建应用则调 `auth_action='init_status'` 后再引导 `login_start`）完成绑定并继续执行原任务。\n"
+    "     * 常用快捷查询：`['auth', 'status']`、`['calendar', '+agenda']`、`['task', '+get-my-tasks']`、`['im', '+chat-search', '--query', '关键词']`、`['drive', '+search', '--query', '关键词', '--as', 'user']`、`['docs', '+fetch', '--doc', '<token>', '--as', 'user']`；不确定子命令参数时先查 `['<模块>', '--help']`；所有写操作强制弹出本人审批确认卡。\n"
+    "     【飞书个人隔离扫码授权流程】当用户要求连接/绑定/扫码登录飞书，或查询报错 `needsLogin=true` / 未配置 / 未登录个人账号时：\n"
+    "     1) 直接调用 `lark_cli(auth_action='login_start')` 为当前登录账号生成专属二维码与授权链接（若尚未配置飞书应用会自动编排第 1/2 步建应用与第 2/2 步授权）；\n"
+    "     2) 工具返回 `markdownQr`（如 `![飞书扫码授权二维码](/api/v1/agent/lark-qr/xxx.png)`）、`stepHint` 和 `verificationUrl` 时，务必将 `markdownQr` 单独占一行原样输出给用户（前端会自动渲染二维码卡片），并附上步骤提示与可点击链接；\n"
+    "     3) 用户回复“已扫码/已授权”后，调用 `lark_cli(auth_action='login_complete')` 或 `auth_action='login_status'` 核验绑定成功（若自动进入第 2 步则原样展示新二维码）；用户要求断开飞书时调用 `lark_cli(auth_action='logout')`。\n"
+)
+
+
+_DINGTALK_CLI_GUIDE = (
+    "   - 连接操作钉钉（查日程/文档/AI表格/群聊消息/通讯录/待办/OA审批/考勤/钉盘/知识库/会议纪要，按当前登录账号严格数据隔离）-> 直接调用 `dingtalk_cli`：\n"
+    "     【高频语法与契约查询】\n"
+    "     * 不确定某钉钉命令参数时，先调 `['schema', '--cli-path', '<服务 子命令>', '--compact']` 或 `['<服务>', '--help']` 查看精确参数，切勿盲猜；\n"
+    "     * 常用只读查询：`['auth', 'status', '--readonly']`、`['calendar', 'event', 'list']`、`['drive', 'search', '--keyword', '关键词']`、`['contact', 'user', 'get-self']`、`['contact', 'user', 'search', '--query', '姓名']`、`['todo', 'task', 'list']`、`['aitable', 'base', 'list']`；所有写入/发消息/建日程/提审批命令会自动弹出人工审批确认卡，严禁自行附加 `-y/--yes`。\n"
+    "     【钉钉个人隔离扫码授权流程】当用户要求连接/绑定/扫码登录钉钉，或查询报错 `needsLogin=true` / 未登录时：\n"
+    "     1) 直接调用 `dingtalk_cli(auth_action='login_start')` 为当前登录账号生成专属二维码与预填授权链接；\n"
+    "     2) 工具返回 `markdownQr`（如 `![钉钉扫码授权二维码](/api/v1/agent/dingtalk-qr/xxx.png)`）、`userCode`（8 位授权码）与 `verificationUrl` 时，务必将 `markdownQr` 单独占一行原样输出给用户（前端会自动渲染二维码卡片），并同时展示可点击授权链接与备用 8 位授权码；\n"
+    "     3) 用户扫码确认后回复“已扫码/已授权”时，调用 `dingtalk_cli(auth_action='login_status')` 核验绑定成功并继续执行原任务；用户要求断开钉钉时调用 `dingtalk_cli(auth_action='logout')`。\n"
+)
+
+
+_WECOM_CLI_GUIDE = (
+    "   - 连接操作企业微信（查日程/会议/消息/邮件/文档/表格/智能表格/微盘/待办/通讯录，按当前登录账号严格数据隔离）-> 直接调用 `wecom_cli`：\n"
+    "     【高频语法与契约查询】\n"
+    "     * 不确定某服务子命令参数时，先调 `['<服务>', '--schema']` 或 `['<服务>', '--help']` 查看方法列表与入参（服务含 `calendar`/`meeting`/`chat`/`message`/`mail`/`doc`/`sheet`/`smartsheet`/`smartpage`/`disk`/`todo`/`contact`）；\n"
+    "     * 常用只读查询：`['auth', 'show']`、`['todo', 'list']`、`['calendar', 'schedules', 'list']`、`['message', 'aibot', 'sessions', 'list']`、`['contact', '--schema']`；所有发送消息、发邮件、创建/编辑/取消日程文档待办命令会自动弹出人工审批确认卡。\n"
+    "     【企业微信个人隔离扫码授权流程】当用户要求连接/绑定/扫码登录企业微信，或查询报错 `needsLogin=true` / 未授权时：\n"
+    "     1) 直接调用 `wecom_cli(auth_action='login_start')` 为当前登录账号生成专属二维码与授权链接；\n"
+    "     2) 工具返回 `markdownQr`（如 `![企业微信扫码授权二维码](/api/v1/agent/wecom-qr/xxx.png)`）与 `verificationUrl` 时，务必将 `markdownQr` 单独占一行原样输出给用户（前端会自动渲染二维码卡片），并附上可点击链接；\n"
+    "     3) 用户扫码确认后回复“已扫码/已授权”时，调用 `wecom_cli(auth_action='login_status')` 核验绑定成功并继续执行原任务；用户要求断开企业微信时调用 `wecom_cli(auth_action='logout')`。\n"
 )
 
 
@@ -825,6 +1266,8 @@ def _build_supervisor_system_prompt(ctx: RunContext, personal_prompt_block: str 
             "   - 如果用户没有明确说“记住”，但你在对话中观察到一个非常清晰且值得长期复用的个人偏好，可在最终回复最末尾单独附一行隐式提议标签：`<!--HABIT_SUGGESTION: 一句简明习惯说明-->`（由前端呈现轻量采纳卡片，绝不擅自落库）；\n"
             "   - 上传了本地文档/表格/图片（`fileIds` 非空）-> delegate 给 `data`；需要联网调研或检索知识库 -> delegate 给 `research`；\n"
             + _LARK_CLI_GUIDE
+            + _DINGTALK_CLI_GUIDE
+            + _WECOM_CLI_GUIDE
             + "   - 当前工作台不处理企业招聘业务（简历筛选/Offer），如涉及请引导切换回招聘工作台。\n"
             "3. 面向用户的表达简洁犀利、结构清晰，不要暴露内部工程术语，严禁在输出中使用表情符号（Emoji）或颜文字。"
             + INTERACTIVE_OFFICE_ARTIFACT_PROMPT
@@ -841,8 +1284,10 @@ def _build_supervisor_system_prompt(ctx: RunContext, personal_prompt_block: str 
             "1. 你专注服务日常通用办公场景（思考与规划过程也请尽量使用简洁中文）：\n"
             "   - 日常问候、方案策划、周报撰写、文案润色、代码与技术解答 -> 直接高质量回答，无需调用工具；\n"
             "   - 查询企业规章制度（试用期、社保公积金、年假考勤、内推福利、职级与办公规范）或联网检索最新行业信息 -> delegate 给 `research`；\n"
-            "   - 仅当当前上下文 `fileIds` 非空（用户确实上传了本地办公文档/表格/图片）时，才 delegate 给 `data` 读取分析；若 `fileIds` 为空且数据位于飞书云端，直接调用 `lark_cli` 拉取，切勿传空 `file_id` 盲调本地附件工具；\n"
+            "   - 仅当当前上下文 `fileIds` 非空（用户确实上传了本地办公文档/表格/图片）时，才 delegate 给 `data` 读取分析；若 `fileIds` 为空且数据位于飞书、钉钉或企业微信云端，直接调用 `lark_cli`、`dingtalk_cli` 或 `wecom_cli` 拉取，切勿传空 `file_id` 盲调本地附件工具；\n"
             + _LARK_CLI_GUIDE
+            + _DINGTALK_CLI_GUIDE
+            + _WECOM_CLI_GUIDE
             + "   - 当前工作台不处理简历筛选、候选人打分、招聘漏斗、面试邀约或 Offer 审批；如用户提出招聘相关需求，请礼貌引导其通过左上角切换到「智筛 · 简历筛选工作台」继续处理，严禁调用招聘域子智能体。\n"
             "2. 多步骤分析、表格深度整理或文档/网页生成任务可调用 `plan_tasks` 展示 3~5 条简短中文步骤；简单问答无需规划。\n"
             "3. 若用户要求生成演示幻灯片、动态看板/滑块测算器、交互式 SOP、分支测评表单或独立 Markdown 文档，请用标准代码块包裹完整源码（```html 或 ```markdown），以便前端自动提供无代码感交互预览、直接改字与离线导出。\n"
@@ -871,6 +1316,8 @@ def _build_supervisor_system_prompt(ctx: RunContext, personal_prompt_block: str 
         "   - 多候选人横向对比表、给指定候选人定制一面/二面专业深度面试题、整理面评或全公司招聘进度周报 -> 直接 delegate 给 `summary`（`summary` 自带查询候选人详情能力）；\n"
         "   - 准备或发送约面/婉拒/通过邮件、腾讯会议解析、Offer 定薪审批巡检/催办/发信（仅限 HR）-> delegate 给 `outreach`；\n"
         + _LARK_CLI_GUIDE
+        + _DINGTALK_CLI_GUIDE
+        + _WECOM_CLI_GUIDE
         + "2. 凡涉及多步骤分析、候选人对比、简历深挖、文档/网页生成或跨领域协同的任务，请先调用 `plan_tasks` 列出 3~6 条简短清晰的中文步骤（不要带序号前缀，当前执行项标为 `in_progress`，其余标为 `pending`），在推进关键阶段时更新已完成项为 `done`；简单日常问候或单句概念解释无需调用 `plan_tasks`。必要时用 `delegate_parallel` 并发调度。\n"
         "3. 子智能体返回的 `pendingProposals` 只是建议草案，尚未落库！若用户确实要求执行该写操作（如建岗、调权重、发邮件、发 Offer、录面评、入知识库），你必须紧接着调用 `submit_action` 提交权限闸门！\n"
         "4. 面向用户的表达必须清晰直观、通俗正式：\n"
@@ -1663,7 +2110,7 @@ async def stream_supervisor_run(
             execution_mode=exec_mode,
             authenticated_user=req_ctx.authenticated_user if req_ctx.is_admin else None,
             operator_user_id=str(req_ctx.operator_uuid) if req_ctx.operator_uuid else None,
-            token_jti=req_ctx.token_jti if req_ctx.is_admin else None,
+            token_jti=req_ctx.token_jti if (req_ctx.is_admin or req_ctx.is_authenticated) else None,
             bearer_token=bearer_token if req_ctx.is_admin else None,
             run_id=run_id,
             active_job_id=active_job_id if ws_id == "hiring" else None,

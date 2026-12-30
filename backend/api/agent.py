@@ -30,6 +30,7 @@ from agents.artifact_kit import (
 )
 from agents.runtime.guards import validate_memory_bias_free
 from agents.runtime.policy import (
+    SELF_SCOPED_USER_ACTIONS,
     get_execution_mode_for_jti,
     set_execution_mode_for_ctx,
     verify_and_resolve_pending_action,
@@ -44,12 +45,35 @@ from agents.thread_meta import (
     save_pinned_thread_ids,
     save_thread_title,
 )
-from agents.tools.lark_tools import get_lark_qr_png_bytes
+from agents.tools.dingtalk_tools import (
+    get_dingtalk_qr_png_bytes,
+    get_dingtalk_user_status,
+    logout_dingtalk_user,
+    start_dingtalk_user_login,
+)
+from agents.tools.lark_tools import (
+    get_lark_qr_png_bytes,
+    get_lark_user_status,
+    logout_lark_user,
+    start_lark_user_login,
+)
+from agents.tools.wecom_tools import (
+    get_wecom_qr_png_bytes,
+    get_wecom_user_status,
+    logout_wecom_user,
+    start_wecom_user_login,
+)
 from agents.tools.research_tools import _ensure_default_kb_seeded, ingest_kb_document_to_db
 from core.config import get_settings
 from core.exceptions import HireJudgeError
 from core.openapi_docs import TAG_AGENT, build_error_responses
-from core.security import RequestContext, extract_bearer_token, get_request_context, require_hr_admin
+from core.security import (
+    RequestContext,
+    extract_bearer_token,
+    get_request_context,
+    require_authenticated_user,
+    require_hr_admin,
+)
 from core.workbenches import assert_workbench_accessible, normalize_workbench_id, normalize_workspace_scope
 from db.cache import cache_client
 from db.pool import get_db_pool
@@ -780,9 +804,12 @@ async def get_agent_thread_detail_endpoint(
         act_name = str(p["action_name"])
         defn = ACTION_CATALOG.get(act_name)
         status_val = str(p["status"] or "pending")
+        can_approve_role = ctx.is_admin or (
+            act_name in SELF_SCOPED_USER_ACTIONS and ctx.is_authenticated
+        )
         actionable = (
             status_val == "pending"
-            and ctx.is_admin
+            and can_approve_role
             and (not p["bound_jti"] or p["bound_jti"] == ctx.token_jti)
             and int(p["bound_view_epoch"] or 1) == ctx.view_epoch
         )
@@ -1282,6 +1309,208 @@ async def get_lark_qr_image_endpoint(
         media_type="image/png",
         headers={"Cache-Control": "no-store, max-age=0"},
     )
+
+
+class LarkLoginStartRequest(CamelModel):
+    domains: str = Field(default="all", max_length=256, description="申请的飞书权限域，默认 all")
+    force_new_app: bool = Field(default=False, description="是否显式重新扫码创建个人飞书应用")
+
+
+@router.get(
+    "/lark/status",
+    summary="查询当前登录用户的飞书隔离绑定状态",
+    description="严格按当前 JWT 登录用户（user_id）查询其独立沙箱中的飞书登录状态与待扫码进度，零跨账号共享。",
+    responses=build_error_responses(401),
+)
+async def get_lark_status_endpoint(
+    session_id: str = Query(default="", max_length=64, description="可选的本次扫码会话编号"),
+    ctx: RequestContext = Depends(require_authenticated_user),
+) -> dict[str, Any]:
+    if ctx.operator_uuid is None:
+        raise HireJudgeError(401, "未识别到已登录账号，请重新登录", "AUTH_REQUIRED")
+    return await get_lark_user_status(ctx.operator_uuid, session_id=session_id)
+
+
+@router.post(
+    "/lark/login/start",
+    summary="为当前登录用户发起飞书个人扫码授权",
+    description="在当前用户专属隔离沙箱内发起飞书扫码绑定，返回二维码图片地址、授权链接与步骤提示。",
+    responses=build_error_responses(401, 503),
+)
+async def start_lark_login_endpoint(
+    body: LarkLoginStartRequest | None = None,
+    ctx: RequestContext = Depends(require_authenticated_user),
+) -> dict[str, Any]:
+    if ctx.operator_uuid is None:
+        raise HireJudgeError(401, "未识别到已登录账号，请重新登录", "AUTH_REQUIRED")
+    domains = (body.domains if body is not None else "all") or "all"
+    force_new = bool(body.force_new_app) if body is not None else False
+    res = await start_lark_user_login(ctx.operator_uuid, domains=domains, force_new_app=force_new)
+    if not res.get("ok"):
+        raise HireJudgeError(
+            503,
+            str(res.get("error") or "发起飞书扫码授权失败，请稍后重试"),
+            "LARK_LOGIN_START_FAILED",
+        )
+    return res
+
+
+@router.post(
+    "/lark/logout",
+    summary="断开当前登录用户的飞书绑定并清空个人凭据",
+    description="仅退出并物理清空当前用户的飞书隔离目录与数据库加密凭据记录，不影响平台任何其他账号。",
+    responses=build_error_responses(401),
+)
+async def logout_lark_endpoint(
+    ctx: RequestContext = Depends(require_authenticated_user),
+) -> dict[str, Any]:
+    if ctx.operator_uuid is None:
+        raise HireJudgeError(401, "未识别到已登录账号，请重新登录", "AUTH_REQUIRED")
+    return await logout_lark_user(ctx.operator_uuid)
+
+
+@router.get(
+    "/dingtalk-qr/{qr_id}.png",
+    summary="获取钉钉扫码授权二维码图片（短时效 10 分钟）",
+    description="返回当前用户发起钉钉 Device Flow 授权生成的临时二维码 PNG 图片，登录完成或过期后自动销毁。",
+    responses=build_error_responses(404),
+)
+async def get_dingtalk_qr_image_endpoint(
+    qr_id: str = ApiPath(..., description="二维码短时效随机标识"),
+) -> Response:
+    png_bytes = get_dingtalk_qr_png_bytes(qr_id)
+    if png_bytes is None:
+        raise HireJudgeError(404, "钉钉授权二维码已过期或不存在，请重新发起扫码绑定", "DINGTALK_QR_NOT_FOUND")
+    return Response(
+        content=png_bytes,
+        media_type="image/png",
+        headers={"Cache-Control": "no-store, max-age=0"},
+    )
+
+
+class DingTalkLoginStartRequest(CamelModel):
+    intl: bool = Field(default=False, description="是否使用钉钉国际版 (.io) 登录入口，默认 false")
+
+
+@router.get(
+    "/dingtalk/status",
+    summary="查询当前登录用户的钉钉隔离绑定状态",
+    description="严格按当前 JWT 登录用户（user_id）查询其独立沙箱中的钉钉登录状态与待扫码进度，零跨账号共享。",
+    responses=build_error_responses(401),
+)
+async def get_dingtalk_status_endpoint(
+    session_id: str = Query(default="", max_length=64, description="可选的本次扫码会话编号"),
+    ctx: RequestContext = Depends(require_authenticated_user),
+) -> dict[str, Any]:
+    if ctx.operator_uuid is None:
+        raise HireJudgeError(401, "未识别到已登录账号，请重新登录", "AUTH_REQUIRED")
+    return await get_dingtalk_user_status(ctx.operator_uuid, session_id=session_id)
+
+
+@router.post(
+    "/dingtalk/login/start",
+    summary="为当前登录用户发起钉钉个人扫码授权",
+    description="在当前用户专属隔离沙箱内发起钉钉 Device Flow 授权，返回二维码地址、预填授权链接与 8 位授权码。",
+    responses=build_error_responses(401, 503),
+)
+async def start_dingtalk_login_endpoint(
+    body: DingTalkLoginStartRequest | None = None,
+    ctx: RequestContext = Depends(require_authenticated_user),
+) -> dict[str, Any]:
+    if ctx.operator_uuid is None:
+        raise HireJudgeError(401, "未识别到已登录账号，请重新登录", "AUTH_REQUIRED")
+    intl = bool(body.intl) if body is not None else False
+    res = await start_dingtalk_user_login(ctx.operator_uuid, intl=intl)
+    if not res.get("ok"):
+        raise HireJudgeError(
+            503,
+            str(res.get("error") or "发起钉钉扫码授权失败，请稍后重试"),
+            "DINGTALK_LOGIN_START_FAILED",
+        )
+    return res
+
+
+@router.post(
+    "/dingtalk/logout",
+    summary="断开当前登录用户的钉钉绑定并清空个人凭据",
+    description="仅退出并物理清空当前用户的钉钉隔离目录与数据库加密凭据记录，不影响平台任何其他账号。",
+    responses=build_error_responses(401),
+)
+async def logout_dingtalk_endpoint(
+    ctx: RequestContext = Depends(require_authenticated_user),
+) -> dict[str, Any]:
+    if ctx.operator_uuid is None:
+        raise HireJudgeError(401, "未识别到已登录账号，请重新登录", "AUTH_REQUIRED")
+    return await logout_dingtalk_user(ctx.operator_uuid)
+
+
+@router.get(
+    "/wecom-qr/{qr_id}.png",
+    summary="获取企业微信扫码授权二维码图片（短时效 10 分钟）",
+    description="返回当前用户发起企业微信扫码授权生成的临时二维码 PNG 图片，登录完成或过期后自动销毁。",
+    responses=build_error_responses(404),
+)
+async def get_wecom_qr_image_endpoint(
+    qr_id: str = ApiPath(..., description="二维码短时效随机标识"),
+) -> Response:
+    png_bytes = get_wecom_qr_png_bytes(qr_id)
+    if png_bytes is None:
+        raise HireJudgeError(404, "企业微信授权二维码已过期或不存在，请重新发起扫码绑定", "WECOM_QR_NOT_FOUND")
+    return Response(
+        content=png_bytes,
+        media_type="image/png",
+        headers={"Cache-Control": "no-store, max-age=0"},
+    )
+
+
+@router.get(
+    "/wecom/status",
+    summary="查询当前登录用户的企业微信隔离绑定状态",
+    description="严格按当前 JWT 登录用户（user_id）查询其独立沙箱中的企业微信登录状态与待扫码进度，零跨账号共享。",
+    responses=build_error_responses(401),
+)
+async def get_wecom_status_endpoint(
+    session_id: str = Query(default="", max_length=64, description="可选的本次扫码会话编号"),
+    ctx: RequestContext = Depends(require_authenticated_user),
+) -> dict[str, Any]:
+    if ctx.operator_uuid is None:
+        raise HireJudgeError(401, "未识别到已登录账号，请重新登录", "AUTH_REQUIRED")
+    return await get_wecom_user_status(ctx.operator_uuid, session_id=session_id)
+
+
+@router.post(
+    "/wecom/login/start",
+    summary="为当前登录用户发起企业微信个人扫码授权",
+    description="在当前用户专属隔离沙箱内发起企业微信扫码绑定，返回二维码图片地址与授权链接。",
+    responses=build_error_responses(401, 503),
+)
+async def start_wecom_login_endpoint(
+    ctx: RequestContext = Depends(require_authenticated_user),
+) -> dict[str, Any]:
+    if ctx.operator_uuid is None:
+        raise HireJudgeError(401, "未识别到已登录账号，请重新登录", "AUTH_REQUIRED")
+    res = await start_wecom_user_login(ctx.operator_uuid)
+    if not res.get("ok"):
+        raise HireJudgeError(
+            503,
+            str(res.get("error") or "发起企业微信扫码授权失败，请稍后重试"),
+            "WECOM_LOGIN_START_FAILED",
+        )
+    return res
+
+
+@router.post(
+    "/wecom/logout",
+    summary="断开当前登录用户的企业微信绑定并清空个人凭据",
+    description="仅物理清空当前用户的企业微信隔离目录与数据库加密凭据记录，不影响平台任何其他账号。",
+    responses=build_error_responses(401),
+)
+async def logout_wecom_endpoint(
+    ctx: RequestContext = Depends(require_authenticated_user),
+) -> dict[str, Any]:
+    if ctx.operator_uuid is None:
+        raise HireJudgeError(401, "未识别到已登录账号，请重新登录", "AUTH_REQUIRED")
+    return await logout_wecom_user(ctx.operator_uuid)
 
 
 async def _load_owned_agent_run(conn: Any, run_id_raw: str, ctx: RequestContext) -> tuple[UUID, dict[str, Any], str]:
