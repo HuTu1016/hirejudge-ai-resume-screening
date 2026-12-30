@@ -49,25 +49,24 @@ member = next(m for m in tf.getmembers() if m.isfile() and os.path.basename(m.na
 open('/usr/local/bin/lark-cli', 'wb').write(tf.extractfile(member).read()); \
 os.chmod('/usr/local/bin/lark-cli', 0o755)" \
     && lark-cli --version \
-    && python3 -c "import io, os, platform, tarfile, urllib.request; \
+    && (python3 -c "import io, os, platform, tarfile, urllib.request; \
 arch = 'arm64' if platform.machine().lower() in ('aarch64', 'arm64') else 'amd64'; \
 ver = 'v1.0.74'; \
-urls = [ \
-    f'https://gitee.com/dingtalk-real-ai/dingtalk-workspace-cli/releases/download/{ver}/dws-linux-{arch}.tar.gz', \
-    f'https://github.com/DingTalk-Real-AI/dingtalk-workspace-cli/releases/download/{ver}/dws-linux-{arch}.tar.gz', \
-]; \
-data = None; \
-for u in urls: \
-    try: \
-        data = urllib.request.urlopen(urllib.request.Request(u, headers={'User-Agent': 'hirejudge-docker'}), timeout=60).read(); \
-        break; \
-    except Exception: \
-        continue; \
-assert data, 'Failed to download dws binary'; \
+url = f'https://gitee.com/dingtalk-real-ai/dingtalk-workspace-cli/releases/download/{ver}/dws-linux-{arch}.tar.gz'; \
+data = urllib.request.urlopen(urllib.request.Request(url, headers={'User-Agent': 'hirejudge-docker'}), timeout=90).read(); \
 tf = tarfile.open(fileobj=io.BytesIO(data), mode='r:gz'); \
 member = next(m for m in tf.getmembers() if m.isfile() and os.path.basename(m.name) == 'dws'); \
 open('/usr/local/bin/dws', 'wb').write(tf.extractfile(member).read()); \
 os.chmod('/usr/local/bin/dws', 0o755)" \
+    || python3 -c "import io, os, platform, tarfile, urllib.request; \
+arch = 'arm64' if platform.machine().lower() in ('aarch64', 'arm64') else 'amd64'; \
+ver = 'v1.0.74'; \
+url = f'https://github.com/DingTalk-Real-AI/dingtalk-workspace-cli/releases/download/{ver}/dws-linux-{arch}.tar.gz'; \
+data = urllib.request.urlopen(urllib.request.Request(url, headers={'User-Agent': 'hirejudge-docker'}), timeout=90).read(); \
+tf = tarfile.open(fileobj=io.BytesIO(data), mode='r:gz'); \
+member = next(m for m in tf.getmembers() if m.isfile() and os.path.basename(m.name) == 'dws'); \
+open('/usr/local/bin/dws', 'wb').write(tf.extractfile(member).read()); \
+os.chmod('/usr/local/bin/dws', 0o755)") \
     && dws --version \
     && python3 -c "import io, os, platform, tarfile, urllib.request; \
 arch = 'arm64' if platform.machine().lower() in ('aarch64', 'arm64') else 'x64'; \
