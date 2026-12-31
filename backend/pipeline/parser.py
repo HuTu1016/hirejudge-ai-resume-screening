@@ -8,6 +8,7 @@ from xml.etree import ElementTree as ET
 import mammoth
 from docx import Document
 from core.config import get_settings
+from pipeline.doc_engine import parse_document_unified
 
 logger = logging.getLogger(__name__)
 
@@ -193,10 +194,10 @@ async def parse_resume_file(
     ocr_runner: Callable[[Path], tuple[str, list[tuple[int, int, int]]]] | None = None,
 ) -> ParsedDocument:
     """
-    三级多格式容错解析流水线（FR-6.1）：
+    多格式简历容错解析流水线（接入 DocVortex 多栏/表格主引擎 + 防退化回退 + 云端 VLM 扫描件兜底）：
     - TXT: UTF-8 -> GB18030 -> UTF-16
-    - DOCX: 页眉/页脚 + 段落 + _tc 去重表格 + w:txbxContent -> mammoth 回退
-    - PDF: Stage 1 PyMuPDF -> Stage 2 pdfplumber -> Stage 3 RapidOCR (15页/20s超时)
+    - DOCX: DocVortex 原生结构化 + 页眉/页脚/文本框防漏校验 + 合并单元格自动去重 -> python-docx/mammoth 兜底
+    - PDF: DocVortex 多栏与表格还原（含逐页 70% 防退化门禁回退 PyMuPDF） -> pdfplumber -> RapidOCR / 视觉 VLM 扫描件兜底
     """
     try:
         if not file_path.exists() or file_path.stat().st_size == 0:
@@ -225,35 +226,73 @@ async def parse_resume_file(
             )
 
         if file_type == "docx":
-            try:
-                text = _extract_docx_text(file_path)
-            except Exception as exc:
+            unified = await parse_document_unified(
+                file_path=file_path,
+                file_name=file_path.name,
+                file_ext="docx",
+                include_headers_footers=True,
+                enable_vlm_fallback=False,
+                use_cache=True,
+            )
+            if unified.quarantine_reason is not None:
+                # 若 DocVortex 报错，再用 python-docx / mammoth 做一次兜底校验
+                try:
+                    fallback_text = _extract_docx_text(file_path)
+                    fb_eff = count_effective_chars(fallback_text)
+                    if fb_eff >= 50:
+                        return ParsedDocument(
+                            raw_text=fallback_text,
+                            effective_char_count=fb_eff,
+                            parse_source="text",
+                            page_offsets=[(1, 0, len(fallback_text))],
+                        )
+                except Exception:
+                    pass
                 return ParsedDocument(
                     raw_text="",
                     effective_char_count=0,
-                    quarantine_reason="encrypted_pdf",
-                    error_detail=f"DOCX 文件损坏或加密：{exc}",
+                    quarantine_reason=unified.quarantine_reason,
+                    error_detail=unified.error_detail or "DOCX 文件损坏或加密，无法提取正文",
                 )
-            eff = count_effective_chars(text)
-            if eff < 50:
+
+            best_text = unified.plain_text
+            best_eff = unified.effective_char_count
+            # 防退化：若 DocVortex 产出显著少于经典 python-docx 提取，合并/采用更完整版本
+            if best_eff < 100:
+                try:
+                    legacy_text = _extract_docx_text(file_path)
+                    legacy_eff = count_effective_chars(legacy_text)
+                    if legacy_eff > best_eff:
+                        best_text = legacy_text
+                        best_eff = legacy_eff
+                except Exception:
+                    pass
+
+            if best_eff < 50:
                 return ParsedDocument(
-                    raw_text=text,
-                    effective_char_count=eff,
+                    raw_text=best_text,
+                    effective_char_count=best_eff,
                     quarantine_reason="parse_error",
-                    error_detail=f"DOCX 有效字符不足 50（当前 {eff}）",
+                    error_detail=f"DOCX 有效字符不足 50（当前 {best_eff}）",
                 )
             return ParsedDocument(
-                raw_text=text,
-                effective_char_count=eff,
+                raw_text=best_text,
+                effective_char_count=best_eff,
                 parse_source="text",
-                page_offsets=[(1, 0, len(text))],
+                page_offsets=[(1, 0, len(best_text))],
             )
 
-        # PDF 三级回退
-        try:
-            fitz_text, offsets = _extract_pdf_pymupdf(file_path)
-        except Exception as exc:
-            logger.warning("PyMuPDF failed to open uploaded PDF: %s", exc)
+        # PDF：优先走统一引擎（含加密检查 + DocVortex 多栏/表格 + 逐页防退化 + 扫描页 RapidOCR/VLM 补救）
+        # 当测试或调用方显式注入自定义 ocr_runner 时，先关闭内置单页 OCR/VLM 以尊重外部 ocr_runner 超时语义
+        unified_pdf = await parse_document_unified(
+            file_path=file_path,
+            file_name=file_path.name,
+            file_ext="pdf",
+            include_headers_footers=True,
+            enable_vlm_fallback=(ocr_runner is None),
+            use_cache=(ocr_runner is None),
+        )
+        if unified_pdf.quarantine_reason == "encrypted_pdf":
             return ParsedDocument(
                 raw_text="",
                 effective_char_count=0,
@@ -261,8 +300,10 @@ async def parse_resume_file(
                 error_detail="PDF 文件已加密或内部结构损坏，无法提取正文（已安全隔离）",
             )
 
-        best_text = fitz_text
-        best_eff = count_effective_chars(best_text)
+        best_text = unified_pdf.plain_text
+        best_eff = unified_pdf.effective_char_count
+        offsets = unified_pdf.page_offsets
+        parse_source: Literal["text", "ocr"] = "ocr" if unified_pdf.parse_source in ("ocr", "vlm", "hybrid") else "text"
 
         if best_eff < 100:
             try:
@@ -272,6 +313,7 @@ async def parse_resume_file(
                     best_text = plumber_text
                     best_eff = plumber_eff
                     offsets = [(1, 0, len(best_text))]
+                    parse_source = "text"
             except Exception:
                 pass
 
@@ -279,11 +321,11 @@ async def parse_resume_file(
             return ParsedDocument(
                 raw_text=best_text,
                 effective_char_count=best_eff,
-                parse_source="text",
+                parse_source=parse_source,
                 page_offsets=offsets or [(1, 0, len(best_text))],
             )
 
-        # Stage 3: RapidOCR 扫描件兜底（上限 15 页，硬超时 20s）
+        # 显式注入 ocr_runner 或兜底扫描件 RapidOCR（上限 15 页，硬超时 20s）
         runner = ocr_runner or _run_rapidocr_sync
         try:
             ocr_text, ocr_offsets = await asyncio.wait_for(
@@ -312,7 +354,7 @@ async def parse_resume_file(
             raw_text=best_text,
             effective_char_count=best_eff,
             quarantine_reason="parse_error",
-            error_detail=f"PDF 经三级解析后有效字符仍不足 50（当前 {best_eff}）",
+            error_detail=f"PDF 经多级解析后有效字符仍不足 50（当前 {best_eff}）",
         )
     except Exception as exc:
         logger.warning("Unexpected document parse error: %s", exc)

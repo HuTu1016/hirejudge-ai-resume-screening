@@ -782,6 +782,25 @@ export interface KbDocumentItem {
   createdAt: string
 }
 
+export interface KbSearchMatchItem {
+  documentId: string
+  title: string
+  category: string
+  workspaceId: WorkspaceScopeId | string
+  chunkIndex: number
+  similarity: number
+  matchMode: 'hybrid' | 'vector' | 'keyword' | string
+  excerpt: string
+}
+
+export interface KbSearchResponse {
+  query: string
+  keywords: string[]
+  totalDocuments: number
+  empty: boolean
+  matches: KbSearchMatchItem[]
+}
+
 export interface DingTalkPendingLogin {
   sessionId: string
   mode?: string | null

@@ -24,6 +24,7 @@ from agents.runtime.guards import scrub_text_pii_with_flag
 from agents.runtime.registry import ALL_ROLES, Risk, ToolResult, register_tool
 from core.config import get_settings
 from db.pool import get_db_pool
+from pipeline.doc_engine import parse_document_unified, slice_document_for_agent
 
 logger = logging.getLogger(__name__)
 
@@ -214,12 +215,24 @@ def _to_float(val: Any) -> float | None:
 class ReadOfficeFileArgs(BaseModel):
     file_id: str | None = Field(default=None, description="上传附件的 fileId（不传默认读取当前会话最新附件）")
     sheet_name: str | None = Field(default=None, description="Excel 可选指定工作表名称")
-    max_chars: int = Field(default=3000, ge=300, le=8000)
+    page_range: str | None = Field(
+        default=None,
+        description="PDF/PPT/长文档可选页码范围（如 '1-3'、'4-6' 或 'all'）；长文档推荐分页渐进读取以保留完整细节",
+    )
+    after: str | None = Field(
+        default=None,
+        description="可选续读定位符（如 'p2:b5'，取自上一次返回的 nextRequest.after），用于从截断处无缝续读",
+    )
+    max_chars: int = Field(default=4500, ge=500, le=12000, description="本次返回的最大字符预算")
 
 
 @register_tool(
     name="read_office_file",
-    description="读取通用办公附件与图片截图（支持 .xlsx / .csv / .docx / .pdf / .md / .txt / .json 以及 .png / .jpg / .jpeg / .webp 图片识图）的文本内容、表格预览或图像解析结果",
+    description=(
+        "通过统一多格式引擎读取办公文档、演示文稿、表格与图片截图"
+        "（支持 .pdf / .docx / .doc / .pptx / .ppt / .wps / .et / .dps / .rtf / .xlsx / .xls / .csv / .epub / .html / .odt / .md / .txt / .json 及图片识图）："
+        "保留多栏阅读序、Markdown 表格与目录大纲，扫描 PDF 自动走 OCR/视觉模型兜底，并支持 page_range 与 after 定位符分页续读。"
+    ),
     args_model=ReadOfficeFileArgs,
     risk=Risk.READ,
     roles=ALL_ROLES,
@@ -317,31 +330,58 @@ async def tool_read_office_file(args: ReadOfficeFileArgs, ctx: RunContext) -> To
             },
         )
 
-    if ext == "docx":
-        doc = Document(str(fpath))
-        paras = [p.text.strip() for p in doc.paragraphs if p.text.strip()]
-        raw_txt = "\n".join(paras)
-    elif ext == "pdf":
-        import pymupdf as fitz
+    # 非表格类所有办公文档（PDF / DOCX / DOC / PPTX / PPT / WPS / RTF / HTML / EPUB / ODT / MD / TXT / JSON 等）
+    # 统一经 DocVortex + MinerU 防退化/扫描件兜底 + 分页定位符切片引擎解析
+    unified = await parse_document_unified(
+        file_path=fpath,
+        file_name=str(frow["original_name"]),
+        file_ext=ext,
+        include_headers_footers=False,
+        enable_vlm_fallback=True,
+        enable_title_leveling=False,
+        use_cache=True,
+    )
+    if unified.quarantine_reason is not None:
+        return ToolResult(
+            ok=False,
+            summary=f"文档「{frow['original_name']}」解析失败：{unified.error_detail or '文件可能已加密或损坏'}",
+            hint="如文件设置了打开密码，请先解除密码保护后重新上传。",
+        )
 
-        pdf_doc = fitz.open(str(fpath))
-        raw_txt = "\n".join(page.get_text("text") for page in pdf_doc)
-        pdf_doc.close()
-    else:
-        raw_txt = fpath.read_text(encoding="utf-8", errors="ignore")
+    window = slice_document_for_agent(
+        unified,
+        page_range=args.page_range,
+        after=args.after,
+        max_chars=args.max_chars,
+        include_locators=True,
+    )
+    clean_md, _ = scrub_text_pii_with_flag(window["contentMarkdown"])
+    clean_full_sample, _ = scrub_text_pii_with_flag(unified.plain_text[:4000])
+    is_resume, detected_type, type_label = _classify_document_type(str(frow["original_name"]), clean_full_sample)
 
-    clean_txt, _ = scrub_text_pii_with_flag(raw_txt)
-    is_resume, detected_type, type_label = _classify_document_type(str(frow["original_name"]), clean_txt)
+    page_note = f"共 {unified.page_count} 页" if unified.page_count > 1 else "1 页"
+    trunc_note = "（已截断，可按 nextRequest 续读）" if window["truncated"] else "（已读完）"
     return ToolResult(
         ok=True,
-        summary=f"已读取文档「{frow['original_name']}」（{type_label}，共 {len(clean_txt)} 字符）",
+        summary=(
+            f"已解析文档「{frow['original_name']}」（{type_label}，{page_note}，"
+            f"本次返回 {len(clean_md)} 字符{trunc_note}）"
+        ),
         data={
             "fileId": str(frow["id"]),
             "fileName": frow["original_name"],
+            "engine": window["engine"],
+            "parseSource": window["parseSource"],
             "detectedType": detected_type,
             "isResume": is_resume,
-            "totalChars": len(clean_txt),
-            "contentPreview": clean_txt[: args.max_chars],
+            "pageCount": window["pageCount"],
+            "coveredPages": window["coveredPages"],
+            "totalChars": window["totalChars"],
+            "toc": window["toc"],
+            "contentPreview": clean_md,
+            "truncated": window["truncated"],
+            "lastLocator": window["lastLocator"],
+            "nextRequest": window["nextRequest"],
         },
     )
 

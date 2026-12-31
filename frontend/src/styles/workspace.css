@@ -4350,6 +4350,106 @@
   min-inline-size: 0;
 }
 
+/* 对话 Markdown 表格：解除全局 .hj td/th 的 white-space: nowrap 强制单行限制，并支持宽屏原生 <dialog> 放大查看 */
+.hj .hj-md-table-scroll {
+  overflow-x: auto;
+  overflow-y: auto;
+  max-inline-size: 100%;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(24, 24, 27, 0.16) transparent;
+}
+
+.hj .hj-md-table {
+  inline-size: 100%;
+  min-inline-size: 0;
+  border-collapse: separate;
+  border-spacing: 0;
+  text-align: start;
+}
+
+.hj .hj-md-table th,
+.hj .hj-md-table td {
+  white-space: normal;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+  line-height: 1.62;
+  vertical-align: top;
+  padding: 10px 13px;
+  border-block-start: 1px solid #f0f1f3;
+}
+
+.hj .hj-md-table thead th {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 1;
+  background: #fafafa;
+  color: #18181b;
+  font-size: 12.5px;
+  font-weight: 600;
+  border-block-start: 0;
+  border-block-end: 1px solid #e5e7eb;
+}
+
+.hj .hj-md-table tbody tr:first-child td {
+  border-block-start: 0;
+}
+
+.hj .hj-md-table.is-compact-cols th:first-child,
+.hj .hj-md-table.is-compact-cols td:first-child {
+  inline-size: 26%;
+  min-inline-size: 120px;
+  max-inline-size: 220px;
+}
+
+.hj .hj-md-table.is-wide-cols th,
+.hj .hj-md-table.is-wide-cols td {
+  min-inline-size: 124px;
+}
+
+dialog.hj-md-table-dialog {
+  padding: 0;
+  border: 1px solid #e4e5e9;
+  border-radius: 16px;
+  background: #ffffff;
+  color: #18181b;
+  inline-size: min(94vw, 1360px);
+  max-inline-size: 94vw;
+  max-block-size: 88dvh;
+  margin: auto;
+  box-shadow: 0 24px 64px -16px rgba(15, 23, 42, 0.32);
+  overflow: hidden;
+}
+
+dialog.hj-md-table-dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+dialog.hj-md-table-dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog.hj-md-table-dialog::backdrop {
+  background: rgba(15, 23, 42, 0.48);
+  backdrop-filter: blur(4px);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+dialog.hj-md-table-dialog .hj-md-table th,
+dialog.hj-md-table-dialog .hj-md-table td {
+  padding: 12px 16px;
+  font-size: 13.5px;
+  line-height: 1.7;
+}
+
+dialog.hj-md-table-dialog .hj-md-table.is-compact-cols th:first-child,
+dialog.hj-md-table-dialog .hj-md-table.is-compact-cols td:first-child {
+  inline-size: 20%;
+  min-inline-size: 150px;
+  max-inline-size: 260px;
+}
+
 .hj .business-view {
   display: flex;
   min-inline-size: 0;

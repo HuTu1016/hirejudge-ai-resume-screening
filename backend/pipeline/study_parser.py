@@ -15,6 +15,7 @@ import re
 from typing import Any, Literal
 from uuid import UUID
 
+from pipeline.doc_engine import parse_document_unified
 from pipeline.embedder import embed_text_512
 from pipeline.parser import _decode_txt_bytes, _extract_pdf_pdfplumber, _run_rapidocr_sync, count_effective_chars
 
@@ -322,6 +323,87 @@ def _detect_study_metadata(title: str, raw_text: str, sections: list[StudySectio
     return kind, est_min, brief
 
 
+def _build_study_sections_from_unified(unified: Any, fallback_title: str) -> list[StudySection]:
+    """根据统一文档引擎（DocVortex + TitleLeveling）的块与校准后标题树组装学习章节。"""
+    title_level_by_locator = {
+        str(item.get("locator") or ""): int(item.get("level") or 2)
+        for item in (unified.toc or [])
+        if item.get("locator")
+    }
+    sections: list[StudySection] = []
+    cur_heading = fallback_title
+    cur_level = 1
+    cur_p_start = 1
+    cur_p_end = 1
+    cur_parts: list[str] = []
+
+    def _flush() -> None:
+        nonlocal cur_parts
+        body = "\n\n".join(cur_parts).strip()
+        cur_parts = []
+        if not body and sections:
+            return
+        sections.append(
+            StudySection(
+                section_id=f"sec_{len(sections) + 1}",
+                heading=cur_heading[:160],
+                level=min(3, max(1, cur_level)),
+                page_start=cur_p_start,
+                page_end=max(cur_p_start, cur_p_end),
+                content=body,
+            )
+        )
+
+    for page in unified.pages or []:
+        blocks = page.blocks or []
+        if not blocks and page.markdown:
+            cur_parts.append(page.markdown)
+            cur_p_end = page.page_no
+            continue
+        for blk in blocks:
+            if blk.block_type in ("doc_title", "paragraph_title") and blk.plain_text.strip():
+                if cur_parts:
+                    _flush()
+                cur_heading = blk.plain_text.strip()
+                cur_level = title_level_by_locator.get(blk.locator, blk.level or (1 if blk.block_type == "doc_title" else 2))
+                cur_p_start = page.page_no
+                cur_p_end = page.page_no
+            elif blk.markdown.strip():
+                cur_parts.append(blk.markdown.strip())
+                cur_p_end = page.page_no
+
+    if cur_parts or not sections:
+        _flush()
+
+    valid = [s for s in sections if s.content.strip()]
+    if len(valid) >= 2:
+        return valid[:60]
+
+    # 若 PDF 几乎无显式标题，按页组切分保持目录清晰
+    non_empty_pages = [(p.page_no, p.markdown) for p in (unified.pages or []) if p.markdown.strip()]
+    if len(non_empty_pages) >= 2:
+        paged_sections: list[StudySection] = []
+        group_size = 1 if len(non_empty_pages) <= 12 else 2
+        for i in range(0, len(non_empty_pages), group_size):
+            grp = non_empty_pages[i : i + group_size]
+            p_start, p_end = grp[0][0], grp[-1][0]
+            first_line = grp[0][1].splitlines()[0].lstrip("#").strip()[:36]
+            heading = f"第 {p_start} 页 · {first_line}" if p_start == p_end else f"第 {p_start}-{p_end} 页 · {first_line}"
+            paged_sections.append(
+                StudySection(
+                    section_id=f"sec_{len(paged_sections) + 1}",
+                    heading=heading[:160],
+                    level=2,
+                    page_start=p_start,
+                    page_end=p_end,
+                    content="\n\n".join(md for _, md in grp),
+                )
+            )
+        return paged_sections
+
+    return _split_long_plain_text(unified.markdown or unified.plain_text, fallback_title)
+
+
 async def parse_study_material(
     *,
     file_name: str,
@@ -331,13 +413,29 @@ async def parse_study_material(
     temp_path: Path | None = None,
     custom_title: str | None = None,
 ) -> ParsedStudyMaterial:
-    """统一入口：解析上传的 Markdown/PDF/TXT 文件或直接粘贴的 Markdown 内容。"""
+    """统一入口：解析上传的 Markdown/PDF/TXT 文件或直接粘贴的 Markdown 内容（PDF 走统一 DocVortex + 标题校准 + 扫描件 VLM 兜底）。"""
     fallback_title = (custom_title or "").strip() or re.sub(r"\.(md|pdf|txt)$", "", file_name, flags=re.IGNORECASE).strip() or "未命名学习资料"
 
     if file_type == "pdf":
         if temp_path is None or not temp_path.exists():
             raise ValueError("PDF 文件不存在，请重新上传")
-        raw_text, sections, parse_source = await asyncio.to_thread(_extract_pdf_study_sections, temp_path, fallback_title)
+        unified = await parse_document_unified(
+            file_path=temp_path,
+            file_name=file_name,
+            file_ext="pdf",
+            include_headers_footers=False,
+            enable_vlm_fallback=True,
+            enable_title_leveling=True,
+            use_cache=True,
+        )
+        if unified.quarantine_reason == "encrypted_pdf":
+            raise ValueError("该 PDF 已加密，请解除密码保护后再上传学习")
+        if unified.quarantine_reason is not None or unified.effective_char_count < 30:
+            raw_text, sections, parse_source = await asyncio.to_thread(_extract_pdf_study_sections, temp_path, fallback_title)
+        else:
+            raw_text = unified.markdown or unified.plain_text
+            sections = _build_study_sections_from_unified(unified, fallback_title)
+            parse_source = "ocr" if unified.parse_source in ("ocr", "vlm", "hybrid") else "text"
         title = fallback_title
     else:
         text = pasted_text if pasted_text is not None else _decode_txt_bytes(raw_bytes or b"")

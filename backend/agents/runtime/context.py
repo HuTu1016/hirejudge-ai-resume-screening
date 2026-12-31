@@ -132,6 +132,7 @@ class RunContext:
     active_candidate_id: str | None = None
     selected_candidate_ids: list[str] = field(default_factory=list)
     file_ids: list[str] = field(default_factory=list)
+    kb_document_ids: list[str] = field(default_factory=list)
 
     taint: TaintState = field(default_factory=TaintState)
     budget: TokenBudget = field(default_factory=TokenBudget)

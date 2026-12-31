@@ -10,6 +10,9 @@ env/
 .mypy_cache/
 backend/.env
 backend/uploads/
+backend/lark/
+backend/dingtalk/
+backend/wecom/
 *.egg-info/
 
 # React & Vite Frontend

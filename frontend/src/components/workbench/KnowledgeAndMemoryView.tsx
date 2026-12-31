@@ -12,23 +12,28 @@ import {
   MessageSquarePlus,
   Plus,
   RefreshCw,
+  Search,
   ShieldCheck,
   Trash2,
+  X,
 } from 'lucide-react'
 import {
   createKbDocument,
+  deleteAgentFile,
   deleteAgentMemory,
   deleteKbDocument,
   downloadAgentFileBlob,
   fetchAgentFiles,
   fetchAgentMemories,
   fetchKbDocuments,
+  searchKbDocuments,
   uploadAgentFile,
+  uploadKbDocumentFile,
   upsertAgentMemory,
 } from '@/api/hirejudge'
 import { WORKSPACE_SCOPE_LABELS } from '@/constants/labels'
 import { useWorkbenchStore } from '@/stores/workbench-store'
-import type { WorkspaceScopeId } from '@/types/hirejudge'
+import type { KbSearchResponse, WorkspaceScopeId } from '@/types/hirejudge'
 
 const CATEGORY_OPTIONS = [
   { value: 'hr_policy', label: '人事与试用期制度' },
@@ -41,6 +46,20 @@ const CATEGORY_OPTIONS = [
 
 function categoryLabel(cat: string): string {
   return CATEGORY_OPTIONS.find((item) => item.value === cat)?.label ?? cat
+}
+
+function formatKbSource(sourceName: string): string {
+  const s = (sourceName || '').trim()
+  if (!s || s === 'admin_api' || s === 'manual') return '手动录入'
+  if (s.startsWith('file:')) return `文件上传：${s.slice(5)}`
+  if (s === 'builtin_handbook') return '历史预置示例'
+  return s
+}
+
+function formatMatchMode(mode: string): string {
+  if (mode === 'hybrid') return '语义+关键词混合命中'
+  if (mode === 'keyword') return '精准关键词命中'
+  return '语义向量命中'
 }
 
 function formatBytes(bytes: number): string {
@@ -103,6 +122,13 @@ export function KnowledgeAndMemoryView({ onRequestAdminLogin: _onRequestAdminLog
   // 延迟可撤销删除状态（与全局撤销 Toast 悬停暂停联动）
   const [hiddenDocIds, setHiddenDocIds] = React.useState<string[]>([])
   const [hiddenMemIds, setHiddenMemIds] = React.useState<string[]>([])
+  const [hiddenFileIds, setHiddenFileIds] = React.useState<string[]>([])
+
+  // 知识库真实混合检索试测
+  const [searchInput, setSearchInput] = React.useState('')
+  const [searchBusy, setSearchBusy] = React.useState(false)
+  const [searchError, setSearchError] = React.useState<string | null>(null)
+  const [searchResult, setSearchResult] = React.useState<KbSearchResponse | null>(null)
 
   // 文件上传
   const [uploadingFile, setUploadingFile] = React.useState(false)
@@ -186,18 +212,45 @@ export function KnowledgeAndMemoryView({ onRequestAdminLogin: _onRequestAdminLog
     })
   }
 
-  function handleImportLocalText(file: File | undefined) {
-    if (!file) return
-    const reader = new FileReader()
-    reader.onload = () => {
-      const text = typeof reader.result === 'string' ? reader.result : ''
-      if (!kbTitle.trim()) {
-        setKbTitle(file.name.replace(/\.[^.]+$/, ''))
+  async function handleImportKbFile(file: File | undefined) {
+    if (!file || !hr || kbBusy) return
+    const ext = file.name.split('.').pop()?.toLowerCase() ?? ''
+    if (ext === 'md' || ext === 'markdown' || ext === 'txt') {
+      const reader = new FileReader()
+      reader.onload = () => {
+        const text = typeof reader.result === 'string' ? reader.result : ''
+        if (!kbTitle.trim()) {
+          setKbTitle(file.name.replace(/\.[^.]+$/, ''))
+        }
+        setKbContent(text.slice(0, 60000))
+        showToast(`已载入本地文件「${file.name}」，点击下方按钮即可向量化入库`)
       }
-      setKbContent(text.slice(0, 60000))
-      showToast(`已载入本地文件「${file.name}」，点击下方按钮即可向量化入库`)
+      reader.readAsText(file, 'utf-8')
+      return
     }
-    reader.readAsText(file, 'utf-8')
+
+    setKbError(null)
+    setKbBusy(true)
+    try {
+      const created = await uploadKbDocumentFile(
+        file,
+        {
+          title: kbTitle.trim() || undefined,
+          category: kbCategory,
+          workspaceId: kbWorkspaceScope,
+        },
+        { roleMode: role, viewEpoch }
+      )
+      setKbTitle('')
+      setKbContent('')
+      setKbFormOpen(false)
+      await queryClient.invalidateQueries({ queryKey: ['kbDocuments'] })
+      showToast(`已自动解析「${created.title}」并生成 ${created.chunkCount} 个结构化知识切片`)
+    } catch (err) {
+      setKbError(err instanceof Error ? err.message : '文档解析入库失败，请检查文件是否加密或损坏')
+    } finally {
+      setKbBusy(false)
+    }
   }
 
   async function handleSaveMemory(e: React.FormEvent) {
@@ -283,9 +336,61 @@ export function KnowledgeAndMemoryView({ onRequestAdminLogin: _onRequestAdminLog
     }
   }
 
+  async function handleSearchKb(e: React.FormEvent) {
+    e.preventDefault()
+    const q = searchInput.trim()
+    setSearchError(null)
+    if (q.length < 2) {
+      setSearchError('请输入至少 2 个字的关键词或问题再检索。')
+      return
+    }
+    setSearchBusy(true)
+    try {
+      const res = await searchKbDocuments(
+        q,
+        { roleMode: role, viewEpoch },
+        {
+          workspaceId: scopeFilter === 'all' ? undefined : scopeFilter,
+          topK: 5,
+        }
+      )
+      setSearchResult(res)
+    } catch (err) {
+      setSearchError(err instanceof Error ? err.message : '检索失败，请稍后重试')
+    } finally {
+      setSearchBusy(false)
+    }
+  }
+
+  function handleDeleteFile(fileId: string, fileName: string) {
+    if (!hr || hiddenFileIds.includes(fileId)) return
+    setHiddenFileIds((prev) => [...prev, fileId])
+    let cancelled = false
+    showToast(`已移除办公文件「${fileName}」`, {
+      durationMs: 6000,
+      onExpire: () => {
+        if (cancelled) return
+        void deleteAgentFile(fileId, { roleMode: role, viewEpoch })
+          .then(() => queryClient.invalidateQueries({ queryKey: ['agentFiles'] }))
+          .catch((err) => {
+            setHiddenFileIds((prev) => prev.filter((item) => item !== fileId))
+            showToast(err instanceof Error ? err.message : '删除办公文件失败')
+          })
+      },
+      action: {
+        label: '撤销',
+        onAction: () => {
+          cancelled = true
+          setHiddenFileIds((prev) => prev.filter((item) => item !== fileId))
+          showToast(`已恢复办公文件「${fileName}」`)
+        },
+      },
+    })
+  }
+
   const docs = (kbQuery.data ?? []).filter((d) => !hiddenDocIds.includes(d.id))
   const memories = (memoriesQuery.data ?? []).filter((m) => !hiddenMemIds.includes(m.id))
-  const files = filesQuery.data ?? []
+  const files = (filesQuery.data ?? []).filter((f) => !hiddenFileIds.includes(f.fileId))
 
   return (
     <div className="page">
@@ -392,18 +497,19 @@ export function KnowledgeAndMemoryView({ onRequestAdminLogin: _onRequestAdminLog
                   <button
                     type="button"
                     className="button"
+                    disabled={kbBusy}
                     onClick={() => mdImportRef.current?.click()}
                   >
                     <FileUp size={14} aria-hidden />
-                    <span>导入本地 .md / .txt</span>
+                    <span>{kbBusy ? '正在解析入库…' : '上传 PDF / Word / PPT / WPS / MD'}</span>
                   </button>
                   <input
                     ref={mdImportRef}
                     type="file"
                     hidden
-                    accept=".md,.txt,.markdown"
+                    accept=".pdf,.docx,.doc,.pptx,.ppt,.wps,.rtf,.html,.htm,.odt,.md,.txt,.markdown"
                     onChange={(e) => {
-                      handleImportLocalText(e.target.files?.[0])
+                      void handleImportKbFile(e.target.files?.[0])
                       e.target.value = ''
                     }}
                   />
@@ -478,6 +584,83 @@ export function KnowledgeAndMemoryView({ onRequestAdminLogin: _onRequestAdminLog
             </form>
           )}
 
+          {docs.length > 0 && (
+            <form onSubmit={handleSearchKb} className="panel space-y-2.5 p-3.5" aria-label="知识库实时混合检索">
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="relative min-w-[220px] flex-1">
+                  <Search
+                    size={14}
+                    aria-hidden
+                    className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[#71717a]"
+                  />
+                  <input
+                    type="text"
+                    value={searchInput}
+                    onChange={(e) => setSearchInput(e.target.value)}
+                    placeholder="输入条款号、制度问题或关键词，实时验证真实向量与关键词召回…"
+                    className="w-full rounded-lg border border-[#dcdde2] bg-white py-1.5 pl-8 pr-8 text-[13px] text-[#18181b] outline-none focus:border-[#18181b]"
+                  />
+                  {(searchInput || searchResult) && (
+                    <button
+                      type="button"
+                      aria-label="清空检索结果"
+                      onClick={() => {
+                        setSearchInput('')
+                        setSearchResult(null)
+                        setSearchError(null)
+                      }}
+                      className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-0.5 text-[#71717a] hover:bg-[#f4f4f5] hover:text-[#18181b]"
+                    >
+                      <X size={13} aria-hidden />
+                    </button>
+                  )}
+                </div>
+                <button type="submit" className="button" disabled={searchBusy}>
+                  <Search size={13} aria-hidden />
+                  <span>{searchBusy ? '检索中…' : '检索验证'}</span>
+                </button>
+              </div>
+              {searchError && (
+                <p role="alert" className="text-xs text-[#b91c1c]">
+                  {searchError}
+                </p>
+              )}
+              {searchResult && (
+                <div className="space-y-2 border-t border-[#ebebee] pt-2.5">
+                  <p className="text-xs text-[#52525b]">
+                    在 {searchResult.totalDocuments} 份已入库文档中命中{' '}
+                    <strong className="text-[#18181b]">{searchResult.matches.length}</strong> 条相关切片
+                  </p>
+                  {searchResult.matches.length === 0 ? (
+                    <p className="text-xs text-[#71717a]">未匹配到相关条款，请尝试更换更具体的关键词。</p>
+                  ) : (
+                    <ul className="space-y-2">
+                      {searchResult.matches.map((m, idx) => (
+                        <li
+                          key={`${m.documentId}-${m.chunkIndex}-${idx}`}
+                          className="rounded-lg border border-[#e4e5e9] bg-[#fafafa] p-2.5 text-xs"
+                        >
+                          <div className="mb-1 flex flex-wrap items-center gap-2">
+                            <strong className="text-[#18181b]">{m.title}</strong>
+                            <span className="rounded-full border border-[#dcdde2] bg-white px-2 py-0.5 text-[11px] text-[#3f3f46]">
+                              {formatMatchMode(m.matchMode)}
+                            </span>
+                            <span className="text-[11px] text-[#71717a]">
+                              语义相关度 {Math.round(Math.max(0, m.similarity) * 100)}%
+                            </span>
+                          </div>
+                          <p className="whitespace-pre-wrap leading-relaxed text-[#3f3f46]">
+                            {m.excerpt}
+                          </p>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              )}
+            </form>
+          )}
+
           <section className="panel" aria-label="知识库文档列表">
             {kbQuery.isLoading ? (
               <p className="empty" role="status">
@@ -491,7 +674,19 @@ export function KnowledgeAndMemoryView({ onRequestAdminLogin: _onRequestAdminLog
                 </button>
               </div>
             ) : docs.length === 0 ? (
-              <p className="empty">暂无企业知识库文档。</p>
+              <div className="empty space-y-2.5">
+                <p>暂无已入库的企业知识库文档。</p>
+                {hr && (
+                  <button
+                    type="button"
+                    className="button primary"
+                    onClick={() => setKbFormOpen(true)}
+                  >
+                    <Plus size={14} aria-hidden />
+                    <span>上传或录入第一份制度文档</span>
+                  </button>
+                )}
+              </div>
             ) : (
               <ul className="stack">
                 {docs.map((doc) => {
@@ -516,7 +711,7 @@ export function KnowledgeAndMemoryView({ onRequestAdminLogin: _onRequestAdminLog
                             </p>
                           )}
                           <p className="text-[11.5px] text-[#71717a]">
-                            上传人：{doc.uploadedBy} · 来源：{doc.sourceName || 'admin'} · 入库时间：
+                            {doc.chunkCount} 个知识切片 · 上传人：{doc.uploadedBy} · 来源：{formatKbSource(doc.sourceName)} · 入库时间：
                             {formatIso(doc.createdAt)}
                           </p>
                         </div>
@@ -544,7 +739,7 @@ export function KnowledgeAndMemoryView({ onRequestAdminLogin: _onRequestAdminLog
                             className="button"
                             onClick={() =>
                               openCopilotWithPrompt(
-                                `请基于企业知识库文档《${doc.title}》，提炼最关键的制度条款、适用边界和常见执行注意事项。`
+                                `请直接读取平台本地企业知识库文档《${doc.title}》，提炼最关键的制度条款、适用边界和常见执行注意事项。`
                               )
                             }
                           >
@@ -677,7 +872,7 @@ export function KnowledgeAndMemoryView({ onRequestAdminLogin: _onRequestAdminLog
                 type="file"
                 hidden
                 multiple
-                accept=".xlsx,.csv,.docx,.pdf,.md,.txt,.json"
+                accept=".xlsx,.xls,.csv,.docx,.doc,.pptx,.ppt,.wps,.et,.dps,.rtf,.odt,.ods,.odp,.epub,.html,.htm,.pdf,.md,.txt,.json"
                 onChange={(e) => {
                   const list = Array.from(e.target.files ?? [])
                   e.target.value = ''
@@ -731,6 +926,16 @@ export function KnowledgeAndMemoryView({ onRequestAdminLogin: _onRequestAdminLog
                         <MessageSquarePlus size={13} aria-hidden />
                         <span>智能体分析</span>
                       </button>
+                      {hr && (
+                        <button
+                          type="button"
+                          className="button text-[#b91c1c]"
+                          aria-label={`删除办公文件 ${f.fileName}`}
+                          onClick={() => handleDeleteFile(f.fileId, f.fileName)}
+                        >
+                          <Trash2 size={13} aria-hidden />
+                        </button>
+                      )}
                     </div>
                   </li>
                 ))}

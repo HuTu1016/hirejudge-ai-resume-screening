@@ -1,6 +1,7 @@
 """
-ResearchAgent 工具集（domain='research'，共 4 个只读/计算工具，物理零写权限）：
-1. 企业内部规章制度知识库检索（search_kb）：复用 BAAI/bge-small-zh-v1.5 512 维向量与 pgvector，首次查询若库为空自动初始化默认 HR 制度样例；
+ResearchAgent 工具集（domain='research'，共 5 个只读/计算工具，物理零写权限）：
+1. 企业知识库文档清单（list_kb_docs）与混合检索（search_kb）：100% 基于 PostgreSQL `kb_documents`/`kb_chunks` 真实入库数据，
+   使用 BAAI/bge-small-zh-v1.5 512 维向量 + PostgreSQL 关键词 RRF 融合重排；空库如实返回空结果，绝不自动灌入假数据；
 2. 知识库入库提案（propose_ingest_kb_doc）：交由总控经写操作闸门入库；
 3. 联网检索（web_search）与网页抓取（fetch_url）：
    - 标记 touches_external_network=True, reads_untrusted=True, taints={'web_content'}；
@@ -30,54 +31,142 @@ from db.pool import get_db_pool
 from pipeline.embedder import embed_text_512
 from pipeline.verifier import detect_prompt_injection
 
-_DEFAULT_KB_SEEDS: tuple[tuple[str, str, str], ...] = (
-    (
-        "企业试用期、转正考核与薪酬社保制度（2026版）",
-        "hr_policy",
-        (
-            "1. 试用期期限：劳动合同期限三年以上或无固定期限的，试用期默认 3 个月（最长不超过 6 个月）；"
-            "合同期限一年以上不满三年的，试用期不超过 2 个月。\n"
-            "2. 试用期薪资与五险一金：技术研发与核心骨干岗位试用期薪资默认按正式月薪 100% 发放（常规岗位不低于 80%~100%）；"
-            "入职当月即按全额基数足额缴纳五险一金（住房公积金个人与企业缴纳比例均为 12%）。\n"
-            "3. 转正答辩：入职满 75 天触发转正述职，由直属主管与 HRBP 双重评议通过后按期转正。"
-        ),
-    ),
-    (
-        "企业职级体系（P5-P9）与招聘定薪规范",
-        "compensation",
-        (
-            "1. 职级对标：P5（初级专员/应届校招，月薪 12k-18k）、P6（高级工程师/独立骨干，月薪 20k-32k）、"
-            "P7（技术专家/团队负责人，月薪 33k-50k）、P8（资深架构师/业务总监，月薪 50k-75k）。\n"
-            "2. 年终绩效奖金：标准绩效目标为 2~4 个月基本月薪（14~16 薪制）。\n"
-            "3. Offer 审批权限：所有正式 Offer 必须经【用人部门负责人 -> HRBP 负责人】二级串行审批通过后方可签发电子录用通知书。"
-        ),
-    ),
-    (
-        "员工内部推荐（伯乐奖）与年假考勤制度",
-        "benefits",
-        (
-            "1. 社招内推伯乐奖金：成功内推 P6 候选人且顺利通过试用期转正，发放内推奖金 5,000 元；P7 及以上发放 10,000~15,000 元（入职发 50%，转正发 50%）。\n"
-            "2. 带薪年休假：除法定年假（5~15 天）外，司龄每满 1 年额外增加 1 天企业福利年假，上限 20 天；实行弹性工作制。"
-        ),
-    ),
-)
+_KB_MD_HEADING_RE = re.compile(r"^(#{1,6})\s+(.+?)\s*#*$")
+_KB_TABLE_LINE_RE = re.compile(r"^\s*\|.+\|\s*$")
+_KB_QUERY_EN_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]{1,24}")
+_KB_QUERY_ZH_RE = re.compile(r"[\u4e00-\u9fa5]{2,}")
+_KB_STOP_WORDS = frozenset({"什么", "怎么", "如何", "多少", "哪些", "请问", "一下", "我们", "公司", "企业", "制度", "规定", "可以", "是否"})
 
 
-def _chunk_kb_text(text: str, max_len: int = 420) -> list[str]:
-    paras = [p.strip() for p in re.split(r"\n{2,}|\r\n\r\n", text) if p.strip()]
-    chunks: list[str] = []
-    buf = ""
-    for p in paras:
-        if len(buf) + len(p) + 1 <= max_len:
-            buf = f"{buf}\n{p}".strip() if buf else p
+def _extract_kb_keywords(query: str) -> list[str]:
+    """抽取查询中的精准词项（英文/编号如 P6、75天、五险一金等）供关键词 + 向量 RRF 混合检索。"""
+    terms: list[str] = []
+    seen: set[str] = set()
+    for m in _KB_QUERY_EN_RE.findall(query or ""):
+        t = m.strip()
+        if t and t.lower() not in seen:
+            seen.add(t.lower())
+            terms.append(t)
+    for seg in _KB_QUERY_ZH_RE.findall(query or ""):
+        if len(seg) <= 4:
+            if seg not in _KB_STOP_WORDS and seg not in seen:
+                seen.add(seg)
+                terms.append(seg)
         else:
-            if buf:
-                chunks.append(buf)
-            for start in range(0, len(p), max_len):
-                chunks.append(p[start : start + max_len])
-            buf = ""
-    if buf:
-        chunks.append(buf)
+            # 对较长中文连续词同时取 2~3 字特征片段提升精确命中率
+            for step in (3, 2):
+                for i in range(0, len(seg) - step + 1, 2):
+                    tok = seg[i : i + step]
+                    if tok not in _KB_STOP_WORDS and tok not in seen:
+                        seen.add(tok)
+                        terms.append(tok)
+                        if len(terms) >= 8:
+                            return terms
+    return terms[:8]
+
+
+def _chunk_kb_text(text: str, max_len: int = 480) -> list[str]:
+    """
+    结构化语义切片（借鉴 MinerU Markdown 块模型）：
+    1. 跟踪 Markdown 标题栈（H1~H6），为每个切片注入 `[章 > 节]` 面包屑前缀防止断章取义；
+    2. 保护连续 Markdown 表格块（`|...|`）尽量作为整体原子切片，不从表格中间劈断破坏表头对应关系；
+    3. 超长纯文本段落按窗口安全拆分并保留面包屑。
+    """
+    lines = (text or "").replace("\r\n", "\n").split("\n")
+    heading_stack: list[tuple[int, str]] = []
+    blocks: list[tuple[str, str, bool]] = []  # (breadcrumb, content, is_table)
+    cur_buf: list[str] = []
+    cur_is_table = False
+
+    def _breadcrumb() -> str:
+        return " > ".join(t for _, t in heading_stack[-3:])
+
+    def _flush_buf() -> None:
+        nonlocal cur_buf, cur_is_table
+        body = "\n".join(cur_buf).strip()
+        is_tbl = cur_is_table
+        cur_buf = []
+        cur_is_table = False
+        if body:
+            blocks.append((_breadcrumb(), body, is_tbl))
+
+    for raw_line in lines:
+        stripped = raw_line.strip()
+        m_head = _KB_MD_HEADING_RE.match(stripped)
+        if m_head:
+            _flush_buf()
+            lvl = len(m_head.group(1))
+            htitle = m_head.group(2).strip().replace("**", "")[:80]
+            while heading_stack and heading_stack[-1][0] >= lvl:
+                heading_stack.pop()
+            heading_stack.append((lvl, htitle))
+            continue
+
+        is_tbl_line = bool(_KB_TABLE_LINE_RE.match(raw_line))
+        if not stripped:
+            _flush_buf()
+            continue
+
+        if cur_buf and is_tbl_line != cur_is_table:
+            _flush_buf()
+        cur_is_table = is_tbl_line
+        cur_buf.append(raw_line.rstrip())
+
+    _flush_buf()
+
+    chunks: list[str] = []
+    acc_bc = ""
+    acc_parts: list[str] = []
+    acc_len = 0
+
+    def _emit_acc() -> None:
+        nonlocal acc_bc, acc_parts, acc_len
+        if not acc_parts:
+            return
+        body = "\n".join(acc_parts).strip()
+        prefix = f"【{acc_bc}】\n" if acc_bc else ""
+        chunks.append(f"{prefix}{body}")
+        acc_parts = []
+        acc_len = 0
+
+    table_limit = max(max_len * 2, 960)
+    for bc, body, is_tbl in blocks:
+        if is_tbl:
+            _emit_acc()
+            prefix = f"【{bc}】\n" if bc else ""
+            if len(body) <= table_limit:
+                chunks.append(f"{prefix}{body}")
+            else:
+                # 超大表格按行组切分并自动保留表头两行
+                t_lines = body.split("\n")
+                header_lines = t_lines[:2] if len(t_lines) >= 2 and "-" in t_lines[1] else t_lines[:1]
+                data_lines = t_lines[len(header_lines) :]
+                row_buf: list[str] = list(header_lines)
+                for rline in data_lines:
+                    if len("\n".join(row_buf)) + len(rline) + 1 > table_limit and len(row_buf) > len(header_lines):
+                        chunks.append(f"{prefix}" + "\n".join(row_buf))
+                        row_buf = list(header_lines) + [rline]
+                    else:
+                        row_buf.append(rline)
+                if len(row_buf) > len(header_lines):
+                    chunks.append(f"{prefix}" + "\n".join(row_buf))
+            continue
+
+        if acc_parts and (bc != acc_bc or acc_len + len(body) + 1 > max_len):
+            _emit_acc()
+
+        acc_bc = bc
+        if len(body) <= max_len:
+            acc_parts.append(body)
+            acc_len += len(body) + 1
+        else:
+            prefix = f"【{bc}】\n" if bc else ""
+            for start in range(0, len(body), max_len):
+                piece = body[start : start + max_len].strip()
+                if piece:
+                    chunks.append(f"{prefix}{piece}")
+
+    _emit_acc()
     return chunks or [text[:max_len]]
 
 
@@ -128,74 +217,253 @@ async def ingest_kb_document_to_db(
     return {"documentId": str(doc_id), "title": title, "chunkCount": len(chunks)}
 
 
-async def _ensure_default_kb_seeded() -> None:
+async def search_kb_chunks_in_db(
+    query: str,
+    *,
+    allowed_workspaces: list[str],
+    top_k: int = 5,
+    document_title: str | None = None,
+) -> dict[str, Any]:
+    """
+    真实企业知识库双路混合检索（pgvector 512 维语义 + PostgreSQL ILIKE 关键词 RRF 融合重排）：
+    - 严禁自动灌入任何 Mock/默认种子数据；空库时如实返回 totalDocuments=0 与 matches=[]；
+    - 支持可选 document_title 模糊过滤，确保用户点选或 @ 提及指定制度文档时优先精准命中该文档。
+    """
+    cleaned_q = (query or "").strip()
+    title_filter = (document_title or "").strip()
+    title_pat = f"%{title_filter}%" if title_filter else None
+    ws_list = list(dict.fromkeys(allowed_workspaces or ["global"]))
+
     pool = await get_db_pool()
     async with pool.acquire() as conn:
-        cnt = await conn.fetchval("SELECT count(*) FROM kb_documents")
-    if int(cnt or 0) > 0:
-        return
-    for title, cat, body in _DEFAULT_KB_SEEDS:
-        await ingest_kb_document_to_db(
-            title=title,
-            content_text=body,
-            category=cat,
-            source_name="builtin_handbook",
-            uploaded_by="system_seed",
+        total_docs = int(
+            await conn.fetchval(
+                "SELECT COUNT(*) FROM kb_documents WHERE workspace_id = ANY($1::text[])",
+                ws_list,
+            )
+            or 0
         )
+        if total_docs == 0:
+            return {
+                "query": cleaned_q,
+                "keywords": [],
+                "totalDocuments": 0,
+                "empty": True,
+                "matches": [],
+            }
+
+        q_vec, _ = await asyncio.to_thread(embed_text_512, cleaned_q or title_filter or "企业制度")
+        vec_lit = "[" + ",".join(f"{x:.6f}" for x in q_vec) + "]"
+        vec_limit = max(top_k * 3, 12)
+        kw_terms = _extract_kb_keywords(cleaned_q)
+
+        vec_rows = await conn.fetch(
+            """
+            SELECT c.id::text AS chunk_id, d.id::text AS doc_id, d.title, d.category, d.workspace_id,
+                   c.chunk_index, c.chunk_text,
+                   1 - (c.embedding <=> $1::vector) AS similarity
+            FROM kb_chunks c
+            JOIN kb_documents d ON d.id = c.document_id
+            WHERE c.embedding IS NOT NULL
+              AND d.workspace_id = ANY($3::text[])
+              AND ($4::text IS NULL OR d.title ILIKE $4)
+            ORDER BY c.embedding <=> $1::vector ASC
+            LIMIT $2
+            """,
+            vec_lit,
+            vec_limit,
+            ws_list,
+            title_pat,
+        )
+
+        kw_rows: list[Any] = []
+        if kw_terms:
+            patterns = [f"%{t}%" for t in kw_terms]
+            kw_rows = await conn.fetch(
+                """
+                SELECT c.id::text AS chunk_id, d.id::text AS doc_id, d.title, d.category, d.workspace_id,
+                       c.chunk_index, c.chunk_text,
+                       CASE WHEN c.embedding IS NOT NULL THEN 1 - (c.embedding <=> $1::vector) ELSE 0.0 END AS similarity,
+                       (
+                           SELECT COUNT(*)
+                           FROM unnest($4::text[]) AS pat
+                           WHERE c.chunk_text ILIKE pat OR d.title ILIKE pat
+                       ) AS kw_hits
+                FROM kb_chunks c
+                JOIN kb_documents d ON d.id = c.document_id
+                WHERE d.workspace_id = ANY($3::text[])
+                  AND ($5::text IS NULL OR d.title ILIKE $5)
+                  AND (c.chunk_text ILIKE ANY($4::text[]) OR d.title ILIKE ANY($4::text[]))
+                ORDER BY kw_hits DESC, similarity DESC
+                LIMIT $2
+                """,
+                vec_lit,
+                vec_limit,
+                ws_list,
+                patterns,
+                title_pat,
+            )
+
+    # 向量 + 关键词 Reciprocal Rank Fusion (RRF, k=40) 融合重排，兼顾语义召回与专有名词/条款号精准命中
+    rrf_k = 40.0
+    fused: dict[str, dict[str, Any]] = {}
+    for rank, r in enumerate(vec_rows, start=1):
+        cid = r["chunk_id"]
+        entry = fused.setdefault(
+            cid,
+            {
+                "documentId": r["doc_id"],
+                "title": r["title"],
+                "category": r["category"],
+                "workspaceId": r["workspace_id"],
+                "chunkIndex": int(r["chunk_index"] or 0),
+                "similarity": round(float(r["similarity"] or 0.0), 3),
+                "excerpt": r["chunk_text"],
+                "rrfScore": 0.0,
+                "matchMode": "vector",
+            },
+        )
+        entry["rrfScore"] += 1.0 / (rrf_k + rank)
+
+    for rank, r in enumerate(kw_rows, start=1):
+        cid = r["chunk_id"]
+        if cid in fused:
+            fused[cid]["rrfScore"] += 1.15 / (rrf_k + rank)
+            fused[cid]["matchMode"] = "hybrid"
+        else:
+            fused[cid] = {
+                "documentId": r["doc_id"],
+                "title": r["title"],
+                "category": r["category"],
+                "workspaceId": r["workspace_id"],
+                "chunkIndex": int(r["chunk_index"] or 0),
+                "similarity": round(float(r["similarity"] or 0.0), 3),
+                "excerpt": r["chunk_text"],
+                "rrfScore": 1.15 / (rrf_k + rank),
+                "matchMode": "keyword",
+            }
+
+    ranked = sorted(fused.values(), key=lambda x: (x["rrfScore"], x["similarity"]), reverse=True)[:top_k]
+    hits = [
+        {
+            "documentId": item["documentId"],
+            "title": item["title"],
+            "category": item["category"],
+            "workspaceId": item["workspaceId"],
+            "chunkIndex": item["chunkIndex"],
+            "similarity": item["similarity"],
+            "matchMode": item["matchMode"],
+            "excerpt": item["excerpt"],
+        }
+        for item in ranked
+    ]
+    return {
+        "query": cleaned_q,
+        "keywords": kw_terms,
+        "totalDocuments": total_docs,
+        "empty": False,
+        "matches": hits,
+    }
+
+
+class ListKbDocsArgs(BaseModel):
+    keyword: str | None = Field(default=None, description="可选标题关键词过滤")
+    limit: int = Field(default=20, ge=1, le=50)
+
+
+@register_tool(
+    name="list_kb_docs",
+    description="列出当前工作台真实已入库的企业知识库文档清单（标题、分类、切片数、上传人与入库时间）",
+    args_model=ListKbDocsArgs,
+    risk=Risk.READ,
+    roles=ALL_ROLES,
+    domain="research",
+)
+async def tool_list_kb_docs(args: ListKbDocsArgs, ctx: RunContext) -> ToolResult:
+    cur_ws = ctx.workspace_id or "hiring"
+    ws_list = list(dict.fromkeys(["global", cur_ws]))
+    kw_pat = f"%{args.keyword.strip()}%" if (args.keyword and args.keyword.strip()) else None
+
+    pool = await get_db_pool()
+    async with pool.acquire() as conn:
+        rows = await conn.fetch(
+            """
+            SELECT id::text AS id, title, category, workspace_id, source_name, chunk_count, uploaded_by, created_at
+            FROM kb_documents
+            WHERE workspace_id = ANY($1::text[])
+              AND ($2::text IS NULL OR title ILIKE $2)
+            ORDER BY created_at DESC
+            LIMIT $3
+            """,
+            ws_list,
+            kw_pat,
+            args.limit,
+        )
+    docs = [
+        {
+            "documentId": r["id"],
+            "title": r["title"],
+            "category": r["category"],
+            "workspaceId": r["workspace_id"],
+            "sourceName": r["source_name"],
+            "chunkCount": int(r["chunk_count"] or 0),
+            "uploadedBy": r["uploaded_by"],
+            "createdAt": r["created_at"].isoformat(),
+        }
+        for r in rows
+    ]
+    if not docs:
+        return ToolResult(
+            ok=True,
+            summary="当前企业知识库暂未录入任何文档，请先在「知识库与习惯」页面上传真实企业文档。",
+            data={"totalDocuments": 0, "empty": True, "documents": []},
+        )
+    return ToolResult(
+        ok=True,
+        summary=f"当前企业知识库共有 {len(docs)} 份真实已入库文档",
+        data={"totalDocuments": len(docs), "empty": False, "documents": docs},
+    )
 
 
 class SearchKbArgs(BaseModel):
-    query: str = Field(..., min_length=2, description="要检索的企业规章制度、考勤年假、试用期社保、职级定薪或内推政策问题")
-    top_k: int = Field(default=4, ge=1, le=8)
+    query: str = Field(..., min_length=2, description="要检索的企业知识库制度条款、流程规范或业务问题")
+    document_title: str | None = Field(default=None, description="可选：限定在标题包含该关键词的指定知识库文档内检索")
+    top_k: int = Field(default=5, ge=1, le=10)
 
 
 @register_tool(
     name="search_kb",
-    description="在企业内部规章制度知识库（试用期、五险一金、职级薪资带、内推奖金、年假考勤等）中进行 512 维语义向量检索",
+    description="在真实已入库的企业知识库中进行 512 维语义向量 + 关键词混合检索（支持按文档标题精准过滤；空库如实返回空结果）",
     args_model=SearchKbArgs,
     risk=Risk.READ,
     roles=ALL_ROLES,
     domain="research",
 )
 async def tool_search_kb(args: SearchKbArgs, ctx: RunContext) -> ToolResult:
-    await _ensure_default_kb_seeded()
-    q_vec, _ = await asyncio.to_thread(embed_text_512, args.query)
-    vec_lit = "[" + ",".join(f"{x:.6f}" for x in q_vec) + "]"
     cur_ws = ctx.workspace_id or "hiring"
-
-    pool = await get_db_pool()
-    async with pool.acquire() as conn:
-        rows = await conn.fetch(
-            """
-            SELECT d.id::text AS doc_id, d.title, d.category, d.workspace_id, c.chunk_index, c.chunk_text,
-                   1 - (c.embedding <=> $1::vector) AS similarity
-            FROM kb_chunks c
-            JOIN kb_documents d ON d.id = c.document_id
-            WHERE c.embedding IS NOT NULL
-              AND d.workspace_id IN ('global', $3)
-            ORDER BY c.embedding <=> $1::vector ASC
-            LIMIT $2
-            """,
-            vec_lit,
-            args.top_k,
-            cur_ws,
+    res = await search_kb_chunks_in_db(
+        args.query,
+        allowed_workspaces=["global", cur_ws],
+        top_k=args.top_k,
+        document_title=args.document_title,
+    )
+    if res["empty"]:
+        return ToolResult(
+            ok=True,
+            summary="当前企业知识库暂未录入任何制度文档，请先在「知识库与习惯」页面上传真实企业文档后再查询。",
+            data=res,
         )
-
-    hits = [
-        {
-            "documentId": r["doc_id"],
-            "title": r["title"],
-            "category": r["category"],
-            "workspaceId": r["workspace_id"],
-            "similarity": round(float(r["similarity"] or 0.0), 3),
-            "excerpt": r["chunk_text"],
-        }
-        for r in rows
-    ]
+    hits = res["matches"]
+    if not hits:
+        return ToolResult(
+            ok=True,
+            summary=f"在已入库的 {res['totalDocuments']} 份文档中未检索到与「{args.query[:40]}」匹配的条款，可尝试调用 list_kb_docs 查看现有文档标题或更换关键词。",
+            data=res,
+        )
     return ToolResult(
         ok=True,
-        summary=f"企业知识库命中 {len(hits)} 条制度条款",
-        data={"query": args.query, "matches": hits},
+        summary=f"企业知识库混合检索命中 {len(hits)} 条真实条款（库内共 {res['totalDocuments']} 份文档）",
+        data=res,
     )
 
 

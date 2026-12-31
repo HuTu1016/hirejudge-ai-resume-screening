@@ -11,6 +11,7 @@ OmniSupervisor 总控智能体与 LangGraph 检查点编排引擎：
 import asyncio
 from collections.abc import AsyncIterator
 import contextvars
+from datetime import datetime, timedelta, timezone
 import json
 import logging
 import re
@@ -22,7 +23,14 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, interrupt
 from pydantic import BaseModel, Field
 
-from agents.action_executor import ACTION_CATALOG, build_action_preview, execute_approved_action
+from agents.action_executor import (
+    ACTION_CATALOG,
+    build_action_preview,
+    execute_approved_action,
+    looks_like_raw_cli_dump,
+    resolve_action_display_label,
+    sanitize_user_visible_run_error,
+)
 from agents.artifact_kit import (
     INTERACTIVE_OFFICE_ARTIFACT_PROMPT,
     detect_truncated_html_in_markdown,
@@ -396,19 +404,24 @@ async def tool_submit_action(args: SubmitActionArgs, ctx: RunContext) -> ToolRes
         editable_fields=editable,
         ctx=ctx,
     )
+    display_label = resolve_action_display_label(act_name, args.args)
     pending_payload = {
         "actionId": str(action_id),
         "toolCallId": cur_call_id,
         "action": act_name,
-        "label": defn.label,
+        "label": display_label,
         "risk": defn.risk.value,
         "args": args.args,
         "preview": preview,
         "editableFields": editable,
         "reasonHint": (
-            "检测到会话曾读取外部网页或存在异常风险，已自动降级为人工审批"
+            "检测到会话曾读取外部网页或存在异常风险，已自动降级为人工确认"
             if (ctx.execution_mode == "turbo" and (ctx.taint.web_content or ctx.taint.injection))
-            else ("特权敏感操作强制要求人工确认" if defn.risk == Risk.PRIVILEGED else "当前处于人工审批模式（帮我批准）")
+            else (
+                "特权敏感操作强制要求人工确认"
+                if defn.risk == Risk.PRIVILEGED
+                else "请核对以下关键信息，确认无误后点击「批准执行」"
+            )
         ),
     }
     raise _ApprovalInterruptSignal(pending_payload)
@@ -521,6 +534,237 @@ async def tool_undo_action(args: UndoActionArgs, ctx: RunContext) -> ToolResult:
     return ToolResult(ok=True, summary=f"已成功撤销动作 {res['originalAction']}", data=res)
 
 
+class ReadKbDocArgs(BaseModel):
+    document_id: str | None = Field(
+        default=None,
+        description="平台本地企业知识库文档 UUID（优先使用本轮上下文给出的 document_id）",
+    )
+    title: str | None = Field(
+        default=None,
+        description="可选：按平台本地知识库文档标题精确或模糊匹配（如「公司管理制度-v1-0版意见征集稿」）",
+    )
+    offset: int = Field(default=0, ge=0, description="分段通读长文档时的起始字符偏移量（默认 0；续读传上一次返回的 nextOffset）")
+    max_chars: int = Field(default=18000, ge=1000, le=24000, description="单次返回的最大正文字数（默认 18000，上限 24000）")
+
+
+_KB_TOC_RE = re.compile(r"^(#{1,4})\s+(.+?)\s*#*$", re.MULTILINE)
+_BOOK_TITLE_MENTION_RE = re.compile(r"《([^《》\n]{2,100})》")
+
+
+@register_tool(
+    name="read_kb_doc",
+    description=(
+        "直接读取本平台本地数据库（kb_documents）中已上传的企业知识库文档全文与目录大纲（支持长文档按 offset 分段通读，毫秒级直出）。"
+        "凡用户通过 @ 引用知识库文档、点击「问智能体」或询问本平台已上传的制度/手册全文时，必须优先调用本工具，严禁跑去飞书/钉钉/企业微信搜索！"
+        "若不传 document_id 和 title，则列出当前工作台可见的全部本地知识库文档清单。"
+    ),
+    args_model=ReadKbDocArgs,
+    risk=Risk.READ,
+    roles=ALL_ROLES,
+    domain="supervisor",
+)
+async def tool_read_kb_doc(args: ReadKbDocArgs, ctx: RunContext) -> ToolResult:
+    can_hiring = ctx.system_role != "member"
+    target_id_raw = (args.document_id or "").strip()
+    if not target_id_raw and not (args.title or "").strip() and ctx.kb_document_ids:
+        target_id_raw = ctx.kb_document_ids[0].strip()
+
+    pool = await get_db_pool()
+    async with pool.acquire() as conn:
+        row = None
+        if target_id_raw:
+            try:
+                did = UUID(target_id_raw)
+            except ValueError:
+                return ToolResult(
+                    ok=False,
+                    summary=f"无效的本地知识库文档编号：{target_id_raw}",
+                    error="INVALID_KB_DOC_ID",
+                )
+            row = await conn.fetchrow(
+                """
+                SELECT id::text AS id, title, category, workspace_id, source_name, chunk_count, uploaded_by, content_text, created_at
+                FROM kb_documents
+                WHERE id = $1 AND ($2::boolean OR workspace_id <> 'hiring')
+                """,
+                did,
+                can_hiring,
+            )
+        elif (args.title or "").strip():
+            title_q = args.title.strip()
+            row = await conn.fetchrow(
+                """
+                SELECT id::text AS id, title, category, workspace_id, source_name, chunk_count, uploaded_by, content_text, created_at
+                FROM kb_documents
+                WHERE ($2::boolean OR workspace_id <> 'hiring')
+                  AND (title = $1 OR title ILIKE $3)
+                ORDER BY (title = $1) DESC, created_at DESC
+                LIMIT 1
+                """,
+                title_q,
+                can_hiring,
+                f"%{title_q}%",
+            )
+        else:
+            docs = await conn.fetch(
+                """
+                SELECT id::text AS id, title, category, workspace_id, source_name, chunk_count, length(content_text) AS chars, created_at
+                FROM kb_documents
+                WHERE ($1::boolean OR workspace_id <> 'hiring')
+                ORDER BY created_at DESC
+                LIMIT 30
+                """,
+                can_hiring,
+            )
+            items = [
+                {
+                    "documentId": r["id"],
+                    "title": r["title"],
+                    "category": r["category"],
+                    "workspaceId": str(r["workspace_id"] or "global"),
+                    "chunkCount": int(r["chunk_count"] or 0),
+                    "totalChars": int(r["chars"] or 0),
+                }
+                for r in docs
+            ]
+            if not items:
+                return ToolResult(
+                    ok=True,
+                    summary="当前平台本地知识库暂未上传任何文档，请提示用户先在「知识库与习惯」页面上传。",
+                    data={"empty": True, "documents": []},
+                )
+            return ToolResult(
+                ok=True,
+                summary=f"平台本地知识库共有 {len(items)} 份文档，可传 document_id 或 title 调用 read_kb_doc 读取全文",
+                data={"empty": False, "documents": items},
+            )
+
+    if row is None:
+        return ToolResult(
+            ok=False,
+            summary="未在平台本地知识库找到指定文档（可能已被删除或无访问权限）",
+            error="KB_DOC_NOT_FOUND",
+            hint="可不传参数调用 read_kb_doc 查看当前平台本地知识库已有文档清单。",
+        )
+
+    full_text = str(row["content_text"] or "")
+    total_chars = len(full_text)
+    toc = [f"{m.group(1)} {m.group(2).strip()}" for m in _KB_TOC_RE.finditer(full_text)][:45]
+
+    start = min(max(0, int(args.offset or 0)), total_chars)
+    limit = max(1000, min(24000, int(args.max_chars or 18000)))
+    end = min(total_chars, start + limit)
+    if end < total_chars:
+        # 尽量在换行边界截断，避免从条款句子中间拦腰劈断
+        snap = full_text.rfind("\n", start + int(limit * 0.75), end)
+        if snap > start:
+            end = snap
+
+    segment = full_text[start:end]
+    has_more = end < total_chars
+    return ToolResult(
+        ok=True,
+        summary=(
+            f"已读取平台本地知识库《{row['title']}》第 {start}~{end} 字（共 {total_chars} 字"
+            + (f"，剩余 {total_chars - end} 字可传 offset={end} 续读）" if has_more else "，已读完全文）")
+        ),
+        data={
+            "documentId": row["id"],
+            "title": row["title"],
+            "category": row["category"],
+            "workspaceId": str(row["workspace_id"] or "global"),
+            "chunkCount": int(row["chunk_count"] or 0),
+            "totalChars": total_chars,
+            "offset": start,
+            "returnedChars": len(segment),
+            "hasMore": has_more,
+            "nextOffset": end if has_more else None,
+            "toc": toc,
+            "content": segment,
+        },
+    )
+
+
+async def _resolve_referenced_kb_docs(
+    explicit_ids: list[str] | None,
+    user_message: str,
+    *,
+    can_access_hiring: bool,
+) -> tuple[list[str], str]:
+    """解析本轮通过 @ 显式引用或书名号提及的平台本地知识库文档，生成强绑定上下文提示块。"""
+    valid_uuids: list[UUID] = []
+    for raw in (explicit_ids or [])[:6]:
+        try:
+            valid_uuids.append(UUID(str(raw).strip()))
+        except ValueError:
+            continue
+
+    mentioned_titles = [
+        m.group(1).strip()
+        for m in _BOOK_TITLE_MENTION_RE.finditer(user_message or "")
+        if m.group(1).strip()
+    ][:4]
+
+    if not valid_uuids and not mentioned_titles:
+        return [], ""
+
+    pool = await get_db_pool()
+    matched: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    async with pool.acquire() as conn:
+        if valid_uuids:
+            rows = await conn.fetch(
+                """
+                SELECT id::text AS id, title, category, workspace_id, chunk_count, length(content_text) AS chars
+                FROM kb_documents
+                WHERE id = ANY($1::uuid[])
+                  AND ($2::boolean OR workspace_id <> 'hiring')
+                ORDER BY created_at DESC
+                """,
+                valid_uuids,
+                can_access_hiring,
+            )
+            for r in rows:
+                seen_ids.add(r["id"])
+                matched.append(dict(r))
+
+        for tq in mentioned_titles:
+            rows = await conn.fetch(
+                """
+                SELECT id::text AS id, title, category, workspace_id, chunk_count, length(content_text) AS chars
+                FROM kb_documents
+                WHERE ($1::boolean OR workspace_id <> 'hiring')
+                  AND (title = $2 OR title ILIKE $3)
+                ORDER BY (title = $2) DESC, created_at DESC
+                LIMIT 2
+                """,
+                can_access_hiring,
+                tq,
+                f"%{tq}%",
+            )
+            for r in rows:
+                if r["id"] not in seen_ids:
+                    seen_ids.add(r["id"])
+                    matched.append(dict(r))
+
+    if not matched:
+        return [], ""
+
+    ids = [m["id"] for m in matched]
+    lines = [
+        "【本轮已关联平台本地知识库文档（已存于本系统数据库，严禁去飞书/钉钉/企业微信搜索或下载！）】"
+    ]
+    for m in matched:
+        lines.append(
+            f'- document_id="{m["id"]}"｜标题：《{m["title"]}》｜全文 {int(m["chars"] or 0)} 字（{int(m["chunk_count"] or 0)} 个切片）'
+        )
+    lines.append(
+        "【强制执行要求】上述文档已在本平台知识库就绪：请第一时间直接调用 `read_kb_doc(document_id=...)` 读取正文原文；"
+        "若返回 `hasMore=true` 且用户要求全面/列出所有要点，必须立即用返回的 `nextOffset` 连续调用 `read_kb_doc` 通读完全文后再作系统梳理，严禁跳去调用 `lark_cli`/`dingtalk_cli`/`wecom_cli` 查找这份本地文档！"
+    )
+    return ids, "\n".join(lines) + "\n"
+
+
 class LarkCliArgs(BaseModel):
     auth_action: Literal["", "status", "init_new", "init_status", "login_start", "login_status", "login_complete", "logout"] = Field(
         default="",
@@ -557,7 +801,16 @@ class LarkCliArgs(BaseModel):
     )
     intent_summary: str = Field(
         default="",
-        description="简短中文操作意图说明（如“查询今日飞书日程”或“向招聘群发送面试提醒”，用于写操作审批预览）",
+        description="简短中文操作意图说明（如“提交 12 月 31 日病假请假审批”或“向招聘群发送面试提醒”）",
+    )
+    preview_details: dict[str, str] = Field(
+        default_factory=dict,
+        description=(
+            "仅写操作/对外操作填写：展示在审批确认卡给用户核对的清晰中文业务明细键值对，"
+            "例如请假审批填 {'审批类型':'请假（病假）','开始时间':'2026-12-31 09:00','结束时间':'2026-12-31 18:00','请假事由':'身体不适休息'}；"
+            "发消息填 {'接收对象':'产品研发群','消息内容':'...'}；建日程填 {'日程主题':'...','开始时间':'...','结束时间':'...','参会人':'...'}。"
+            "严禁填写命令行参数名、JSON 原文或超时秒数。"
+        ),
     )
     timeout_seconds: int = Field(default=30, ge=5, le=60, description="命令执行超时秒数（5~60）")
 
@@ -693,10 +946,17 @@ async def tool_lark_cli(args: LarkCliArgs, ctx: RunContext) -> ToolResult:
         )
 
     cmd_preview = "lark-cli " + " ".join(argv)
-    intent_label = (args.intent_summary or "").strip() or f"执行飞书操作：{cmd_preview[:80]}"
+    raw_intent = (args.intent_summary or "").strip()
+    is_readonly_cmd = is_lark_cli_readonly(argv)
+    fallback_intent = (
+        "查询飞书信息"
+        if is_readonly_cmd
+        else resolve_action_display_label("lark_cli_exec", {"args": argv})
+    )
+    intent_label = raw_intent if (raw_intent and not looks_like_raw_cli_dump(raw_intent)) else fallback_intent
 
     # 1. 只读命令直接执行，并落审计日志
-    if is_lark_cli_readonly(argv):
+    if is_readonly_cmd:
         res = await run_lark_cli_subprocess(uid, argv, timeout_seconds=args.timeout_seconds)
         await write_agent_audit_log(
             action="lark_cli_read",
@@ -738,6 +998,7 @@ async def tool_lark_cli(args: LarkCliArgs, ctx: RunContext) -> ToolResult:
             args={
                 "args": argv,
                 "intentSummary": intent_label,
+                "previewDetails": args.preview_details,
                 "commandPreview": cmd_preview,
                 "timeoutSeconds": args.timeout_seconds,
             },
@@ -779,7 +1040,11 @@ class DingTalkCliArgs(BaseModel):
     )
     intent_summary: str = Field(
         default="",
-        description="简短中文操作意图说明（如“查询今日钉钉日程”或“向项目群发送周报提醒”，用于写操作审批预览）",
+        description="简短中文操作意图说明（如“查询今日钉钉日程”或“向项目群发送周报提醒”）",
+    )
+    preview_details: dict[str, str] = Field(
+        default_factory=dict,
+        description="仅写操作/对外操作填写：面向用户核对的中文业务明细键值对（如接收对象、消息内容、日程主题、起止时间、审批事由等）",
     )
     timeout_seconds: int = Field(default=30, ge=5, le=60, description="命令执行超时秒数（5~60）")
 
@@ -870,9 +1135,16 @@ async def tool_dingtalk_cli(args: DingTalkCliArgs, ctx: RunContext) -> ToolResul
         )
 
     cmd_preview = "dws " + " ".join(argv)
-    intent_label = (args.intent_summary or "").strip() or f"执行钉钉操作：{cmd_preview[:80]}"
+    raw_intent = (args.intent_summary or "").strip()
+    is_readonly_cmd = await is_dingtalk_cli_readonly_verified(argv, uid)
+    fallback_intent = (
+        "查询钉钉信息"
+        if is_readonly_cmd
+        else resolve_action_display_label("dingtalk_cli_exec", {"args": argv})
+    )
+    intent_label = raw_intent if (raw_intent and not looks_like_raw_cli_dump(raw_intent)) else fallback_intent
 
-    if await is_dingtalk_cli_readonly_verified(argv, uid):
+    if is_readonly_cmd:
         res = await run_dingtalk_cli_subprocess(uid, argv, timeout_seconds=args.timeout_seconds)
         await write_agent_audit_log(
             action="dingtalk_cli_read",
@@ -914,6 +1186,7 @@ async def tool_dingtalk_cli(args: DingTalkCliArgs, ctx: RunContext) -> ToolResul
             args={
                 "args": argv,
                 "intentSummary": intent_label,
+                "previewDetails": args.preview_details,
                 "commandPreview": cmd_preview,
                 "timeoutSeconds": args.timeout_seconds,
             },
@@ -951,7 +1224,11 @@ class WeComCliArgs(BaseModel):
     )
     intent_summary: str = Field(
         default="",
-        description="简短中文操作意图说明（如“查询今日企业微信日程”或“向项目群发送周报提醒”，用于写操作审批预览）",
+        description="简短中文操作意图说明（如“查询今日企业微信日程”或“向项目群发送周报提醒”）",
+    )
+    preview_details: dict[str, str] = Field(
+        default_factory=dict,
+        description="仅写操作/对外操作填写：面向用户核对的中文业务明细键值对（如接收对象、消息内容、日程主题、起止时间、待办内容等）",
     )
     timeout_seconds: int = Field(default=30, ge=5, le=60, description="命令执行超时秒数（5~60）")
 
@@ -1041,9 +1318,16 @@ async def tool_wecom_cli(args: WeComCliArgs, ctx: RunContext) -> ToolResult:
         )
 
     cmd_preview = "wecom-cli " + " ".join(argv)
-    intent_label = (args.intent_summary or "").strip() or f"执行企业微信操作：{cmd_preview[:80]}"
+    raw_intent = (args.intent_summary or "").strip()
+    is_readonly_cmd = is_wecom_cli_readonly(argv)
+    fallback_intent = (
+        "查询企业微信信息"
+        if is_readonly_cmd
+        else resolve_action_display_label("wecom_cli_exec", {"args": argv})
+    )
+    intent_label = raw_intent if (raw_intent and not looks_like_raw_cli_dump(raw_intent)) else fallback_intent
 
-    if is_wecom_cli_readonly(argv):
+    if is_readonly_cmd:
         res = await run_wecom_cli_subprocess(uid, argv, timeout_seconds=args.timeout_seconds)
         await write_agent_audit_log(
             action="wecom_cli_read",
@@ -1085,6 +1369,7 @@ async def tool_wecom_cli(args: WeComCliArgs, ctx: RunContext) -> ToolResult:
             args={
                 "args": argv,
                 "intentSummary": intent_label,
+                "previewDetails": args.preview_details,
                 "commandPreview": cmd_preview,
                 "timeoutSeconds": args.timeout_seconds,
             },
@@ -1113,6 +1398,7 @@ class SupervisorGraphState(TypedDict, total=False):
     active_candidate_id: str | None
     selected_candidate_ids: list[str]
     file_ids: list[str]
+    kb_document_ids: list[str]
     user_message: str
 
     supervisor_messages: list[dict[str, Any]]
@@ -1178,14 +1464,16 @@ def _synthesize_tool_brief(user_message: str, tool_calls: list[Any]) -> str:
         if labels:
             return f"我将协同调度{'、'.join(labels[:3])}并行检索与分析，为您汇总输出完整的结构化结论。"
 
+    if "read_kb_doc" in tool_names:
+        return "我将直接读取平台本地知识库文档原文，为您逐章梳理并输出清晰完整的分析结论。"
     if "lark_cli" in tool_names:
-        return "我将通过飞书工具（lark_cli）连接飞书查询或执行您指定的操作，并为您整理清晰结果。"
+        return "我将连接您的飞书账号查询或处理这项操作，并为您整理清晰结果。"
     if "dingtalk_cli" in tool_names:
-        return "我将通过您个人专属的钉钉连接查询或执行指定操作，并为您整理清晰结果。"
+        return "我将连接您的钉钉账号查询或处理这项操作，并为您整理清晰结果。"
     if "wecom_cli" in tool_names:
-        return "我将通过您个人专属的企业微信连接查询或执行指定操作，并为您整理清晰结果。"
+        return "我将连接您的企业微信账号查询或处理这项操作，并为您整理清晰结果。"
     if "submit_action" in tool_names:
-        return "我将提交对应写操作至权限审批闸门校验，并为您展示执行结果或审批确认卡片。"
+        return "我将整理待确认的操作详情，确认无误后为您执行。"
     if "ask_user" in tool_names:
         return "我注意到当前需求存在待确认的上下文，将先向您澄清关键目标，再继续推进后续输出。"
     if "plan_tasks" in tool_names:
@@ -1215,12 +1503,13 @@ def _synthesize_direct_brief(user_message: str, final_text: str) -> str:
 
 
 _LARK_CLI_GUIDE = (
-    "   - 连接操作飞书（查日程/任务/群聊/云盘/文档/知识库/多维表格/审批/考勤/会议，按当前登录账号严格数据隔离）-> 直接调用 `lark_cli`：\n"
+    "   - 仅当用户明确提到「飞书」或贴出飞书链接（查飞书日程/任务/群聊/云盘/飞书文档/飞书知识库/多维表格/审批/考勤/会议）时 -> 直接调用 `lark_cli`（严禁用 `lark_cli` 去找本平台已上传的本地知识库文档！）：\n"
     "     【高频准确语法速查（避免盲猜报错消耗轮次）】\n"
     "     * 访问个人多维表格/知识库/云盘/文档时统一加 `--as user`；\n"
     "     * 遇到 `/wiki/<token>` 或 `/base/<token>` 链接，先调 `['base', '+url-resolve', '--url', '<链接>', '--as', 'user']` 或 `['wiki', '+node-get', '--token', '<token>', '--as', 'user']` 解析出真实 `base_token`/`obj_token`（严禁把 wiki 节点 token 直接当多维表格 token）；\n"
     "     * 多维表格查表与记录：`['base', '+table-list', '--base-token', '<base_token>', '--as', 'user']`、`['base', '+record-list', '--base-token', '<base_token>', '--table-id', '<table_id>', '--as', 'user']`（或 `+record-search` 按关键字筛选；注意子命令是单数 `+record-list`，参数名是 `--base-token`，切勿误写成 `+records-list` 或 `--app-token`）；\n"
-    "     * 常用快捷查询：`['auth', 'status']`、`['calendar', '+agenda']`、`['task', '+get-my-tasks']`、`['im', '+chat-search', '--query', '关键词']`、`['drive', '+search', '--query', '关键词', '--as', 'user']`、`['docs', '+fetch', '--doc', '<token>', '--as', 'user']`；不确定子命令参数时先查 `['<模块>', '--help']`；所有写操作强制弹出本人审批确认卡。\n"
+    "     * 常用快捷查询：`['auth', 'status']`、`['calendar', '+agenda']`、`['task', '+get-my-tasks']`、`['im', '+chat-search', '--query', '关键词']`、`['drive', '+search', '--query', '关键词', '--as', 'user']`、`['docs', '+fetch', '--doc', '<token>', '--as', 'user']`；不确定子命令参数时先查 `['<模块>', '--help']`；\n"
+    "     * 【单次审批确认与可读摘要规范】纯预演校验（`--dry-run`）会自动后台静默执行、不弹确认卡；正式写入/发起审批/发消息/建文档只提交一次正式写命令即可（平台会弹出唯一一次本人审批确认卡，用户点「批准执行」后才真实执行）。对 `lark-cli` 标注 `high-risk-write` 且支持 `--yes` 的命令（如 `approval instances create`），请直接在正式写命令中带上 `--yes`，避免批准后因缺 `--yes` 再次弹窗；提交任意正式写命令时务必同时填写简洁中文 `intent_summary` 与 `preview_details` 业务明细（如创建文档填 `文档标题/保存位置/内容摘要`，请假填 `假期类型/起止时间/请假事由`，发消息填 `接收对象/消息内容`，建日程填 `日程主题/起止时间`），严禁将原始命令行放入摘要。\n"
     "     【飞书个人隔离扫码授权流程】当用户要求连接/绑定/扫码登录飞书，或查询报错 `needsLogin=true` / 未配置 / 未登录个人账号时：\n"
     "     1) 直接调用 `lark_cli(auth_action='login_start')` 为当前登录账号生成专属二维码与授权链接（若尚未配置飞书应用会自动编排第 1/2 步建应用与第 2/2 步授权）；\n"
     "     2) 工具返回 `markdownQr`（如 `![飞书扫码授权二维码](/api/v1/agent/lark-qr/xxx.png)`）、`stepHint` 和 `verificationUrl` 时，务必将 `markdownQr` 单独占一行原样输出给用户（前端会自动渲染二维码卡片），并附上步骤提示与可点击链接；\n"
@@ -1232,7 +1521,7 @@ _DINGTALK_CLI_GUIDE = (
     "   - 连接操作钉钉（查日程/文档/AI表格/群聊消息/通讯录/待办/OA审批/考勤/钉盘/知识库/会议纪要，按当前登录账号严格数据隔离）-> 直接调用 `dingtalk_cli`：\n"
     "     【高频语法与契约查询】\n"
     "     * 不确定某钉钉命令参数时，先调 `['schema', '--cli-path', '<服务 子命令>', '--compact']` 或 `['<服务>', '--help']` 查看精确参数，切勿盲猜；\n"
-    "     * 常用只读查询：`['auth', 'status', '--readonly']`、`['calendar', 'event', 'list']`、`['drive', 'search', '--keyword', '关键词']`、`['contact', 'user', 'get-self']`、`['contact', 'user', 'search', '--query', '姓名']`、`['todo', 'task', 'list']`、`['aitable', 'base', 'list']`；所有写入/发消息/建日程/提审批命令会自动弹出人工审批确认卡，严禁自行附加 `-y/--yes`。\n"
+    "     * 常用只读查询：`['auth', 'status', '--readonly']`、`['calendar', 'event', 'list']`、`['drive', 'search', '--keyword', '关键词']`、`['contact', 'user', 'get-self']`、`['contact', 'user', 'search', '--query', '姓名']`、`['todo', 'task', 'list']`、`['aitable', 'base', 'list']`；`--dry-run` 预演校验会自动静默执行不弹窗，正式写入/发消息/建日程/提审批仅提交一次即由平台弹出唯一一次人工审批确认卡，严禁自行附加 `-y/--yes`。\n"
     "     【钉钉个人隔离扫码授权流程】当用户要求连接/绑定/扫码登录钉钉，或查询报错 `needsLogin=true` / 未登录时：\n"
     "     1) 直接调用 `dingtalk_cli(auth_action='login_start')` 为当前登录账号生成专属二维码与预填授权链接；\n"
     "     2) 工具返回 `markdownQr`（如 `![钉钉扫码授权二维码](/api/v1/agent/dingtalk-qr/xxx.png)`）、`userCode`（8 位授权码）与 `verificationUrl` 时，务必将 `markdownQr` 单独占一行原样输出给用户（前端会自动渲染二维码卡片），并同时展示可点击授权链接与备用 8 位授权码；\n"
@@ -1244,7 +1533,7 @@ _WECOM_CLI_GUIDE = (
     "   - 连接操作企业微信（查日程/会议/消息/邮件/文档/表格/智能表格/微盘/待办/通讯录，按当前登录账号严格数据隔离）-> 直接调用 `wecom_cli`：\n"
     "     【高频语法与契约查询】\n"
     "     * 不确定某服务子命令参数时，先调 `['<服务>', '--schema']` 或 `['<服务>', '--help']` 查看方法列表与入参（服务含 `calendar`/`meeting`/`chat`/`message`/`mail`/`doc`/`sheet`/`smartsheet`/`smartpage`/`disk`/`todo`/`contact`）；\n"
-    "     * 常用只读查询：`['auth', 'show']`、`['todo', 'list']`、`['calendar', 'schedules', 'list']`、`['message', 'aibot', 'sessions', 'list']`、`['contact', '--schema']`；所有发送消息、发邮件、创建/编辑/取消日程文档待办命令会自动弹出人工审批确认卡。\n"
+    "     * 常用只读查询：`['auth', 'show']`、`['todo', 'list']`、`['calendar', 'schedules', 'list']`、`['message', 'aibot', 'sessions', 'list']`、`['contact', '--schema']`；`--dry-run` 预演校验会自动静默执行不弹窗，正式发送消息、发邮件、创建/编辑/取消日程文档待办仅提交一次即由平台弹出唯一一次人工审批确认卡。\n"
     "     【企业微信个人隔离扫码授权流程】当用户要求连接/绑定/扫码登录企业微信，或查询报错 `needsLogin=true` / 未授权时：\n"
     "     1) 直接调用 `wecom_cli(auth_action='login_start')` 为当前登录账号生成专属二维码与授权链接；\n"
     "     2) 工具返回 `markdownQr`（如 `![企业微信扫码授权二维码](/api/v1/agent/wecom-qr/xxx.png)`）与 `verificationUrl` 时，务必将 `markdownQr` 单独占一行原样输出给用户（前端会自动渲染二维码卡片），并附上可点击链接；\n"
@@ -1252,11 +1541,39 @@ _WECOM_CLI_GUIDE = (
 )
 
 
-def _build_supervisor_system_prompt(ctx: RunContext, personal_prompt_block: str = "") -> str:
+_CN_WEEKDAYS: tuple[str, ...] = ("星期一", "星期二", "星期三", "星期四", "星期五", "星期六", "星期日")
+_SHANGHAI_TZ = timezone(timedelta(hours=8))
+
+
+def build_current_time_banner() -> str:
+    """动态生成当前北京时间基准锚点，彻底杜绝模型按训练截止日期猜错“今天/明天”或去查旧记录反推日期。"""
+    now = datetime.now(_SHANGHAI_TZ)
+    tomorrow = now + timedelta(days=1)
+    after_tomorrow = now + timedelta(days=2)
+    yesterday = now - timedelta(days=1)
+    return (
+        f"【当前系统真实时间】{now.strftime('%Y-%m-%d %H:%M')}（{_CN_WEEKDAYS[now.weekday()]}，北京时间 UTC+8）｜"
+        f"昨天：{yesterday.strftime('%Y-%m-%d')}｜"
+        f"今天：{now.strftime('%Y-%m-%d')}｜"
+        f"明天：{tomorrow.strftime('%Y-%m-%d')}（{_CN_WEEKDAYS[tomorrow.weekday()]}）｜"
+        f"后天：{after_tomorrow.strftime('%Y-%m-%d')}。\n"
+        "【时间基准铁律】涉及“今天/明天/后天/昨天/本周/下周”等任何相对日期计算，一律严格以上述当前系统真实时间为准；"
+        "严禁使用模型训练记忆猜测日期，也绝对不需要通过查询历史审批、日程或消息时间戳去反推今天是几号。\n"
+    )
+
+
+def _build_supervisor_system_prompt(
+    ctx: RunContext,
+    personal_prompt_block: str = "",
+    kb_prompt_block: str = "",
+) -> str:
+    time_banner = build_current_time_banner()
     if ctx.workspace_id == "grj":
         base = (
             "你是「高瑞杰的工作台」专属个人 AI 搭档（聚焦高效举一反三学习、待办与短长期目标推进、个人规则定制）。\n"
-            f"当前上下文：上传附件 fileIds={ctx.file_ids}。\n\n"
+            + time_banner
+            + kb_prompt_block
+            + f"当前上下文：上传附件 fileIds={ctx.file_ids}，引用本地知识库 kbDocumentIds={ctx.kb_document_ids}。\n\n"
             "【核心能力与严格约束】\n"
             "1. 下方【个人全局宪章 ME.md】【当前场景专项规则包】【个人习惯偏好】【快捷技能】是你必须优先严格遵守的行为准则。\n"
             "2. 任务路由分工：\n"
@@ -1264,7 +1581,8 @@ def _build_supervisor_system_prompt(ctx: RunContext, personal_prompt_block: str 
             "   - 用户要求新增待办/想法/计划、标记完成待办 -> delegate 给 `personal` 生成提案后紧接着调用 `submit_action` 执行（支持 10 分钟一键撤回）；\n"
             "   - 用户明确说“记住：…”“以后都按这个习惯来” -> delegate 给 `personal` 调用 `propose_personal_habit_save` 并立即经 `submit_action` 保存为个人习惯（绝不擅自篡改个人宪章 ME.md）；\n"
             "   - 如果用户没有明确说“记住”，但你在对话中观察到一个非常清晰且值得长期复用的个人偏好，可在最终回复最末尾单独附一行隐式提议标签：`<!--HABIT_SUGGESTION: 一句简明习惯说明-->`（由前端呈现轻量采纳卡片，绝不擅自落库）；\n"
-            "   - 上传了本地文档/表格/图片（`fileIds` 非空）-> delegate 给 `data`；需要联网调研或检索知识库 -> delegate 给 `research`；\n"
+            "   - 引用或阅读本平台本地企业知识库文档 -> 直接调用 `read_kb_doc` 通读原文（支持长文档分段续读），如需语义检索或联网调研再 delegate 给 `research`；\n"
+            "   - 上传了本地文档/表格/图片（`fileIds` 非空）-> delegate 给 `data`；\n"
             + _LARK_CLI_GUIDE
             + _DINGTALK_CLI_GUIDE
             + _WECOM_CLI_GUIDE
@@ -1279,12 +1597,14 @@ def _build_supervisor_system_prompt(ctx: RunContext, personal_prompt_block: str 
     if ctx.workspace_id == "general":
         return (
             "你是 OmniWork「智能工作」默认办公工作台的通用 AI 助手。\n"
-            f"当前上下文：上传附件 fileIds={ctx.file_ids}。\n\n"
+            + time_banner
+            + kb_prompt_block
+            + f"当前上下文：上传附件 fileIds={ctx.file_ids}，引用本地知识库 kbDocumentIds={ctx.kb_document_ids}。\n\n"
             "【核心能力与分域边界】\n"
             "1. 你专注服务日常通用办公场景（思考与规划过程也请尽量使用简洁中文）：\n"
             "   - 日常问候、方案策划、周报撰写、文案润色、代码与技术解答 -> 直接高质量回答，无需调用工具；\n"
-            "   - 查询企业规章制度（试用期、社保公积金、年假考勤、内推福利、职级与办公规范）或联网检索最新行业信息 -> delegate 给 `research`；\n"
-            "   - 仅当当前上下文 `fileIds` 非空（用户确实上传了本地办公文档/表格/图片）时，才 delegate 给 `data` 读取分析；若 `fileIds` 为空且数据位于飞书、钉钉或企业微信云端，直接调用 `lark_cli`、`dingtalk_cli` 或 `wecom_cli` 拉取，切勿传空 `file_id` 盲调本地附件工具；\n"
+            "   - 阅读或全面分析本平台已上传的本地企业知识库文档（尤其是通过 `@` 引用、`【已引用 平台本地知识库文档】` 或「知识库与习惯」里的文档）-> **直接调用 `read_kb_doc` 读取数据库原文**（长文档按 `nextOffset` 连续读完，绝不去飞书/钉钉/企业微信搜索！）；需按模糊关键词跨文档检索或联网调研时 -> delegate 给 `research`；\n"
+            "   - 仅当当前上下文 `fileIds` 非空（用户确实上传了本地办公文档/表格/图片）时，才 delegate 给 `data` 读取分析；若 `fileIds` 为空且用户明确指明读取飞书、钉钉或企业微信云端文件，再调用对应外部协同 CLI；\n"
             + _LARK_CLI_GUIDE
             + _DINGTALK_CLI_GUIDE
             + _WECOM_CLI_GUIDE
@@ -1303,12 +1623,14 @@ def _build_supervisor_system_prompt(ctx: RunContext, personal_prompt_block: str 
     )
     return (
         f"你是智筛（HireJudge）的智能招聘与办公助手。当前服务角色：{role_desc}。\n"
-        f"当前上下文：jobId={ctx.active_job_id or '无'}, candidateId={ctx.active_candidate_id or '无'}, "
-        f"已勾选候选人数={len(ctx.selected_candidate_ids)}, 上传附件 fileIds={ctx.file_ids}。\n\n"
+        + time_banner
+        + kb_prompt_block
+        + f"当前上下文：jobId={ctx.active_job_id or '无'}, candidateId={ctx.active_candidate_id or '无'}, "
+        f"已勾选候选人数={len(ctx.selected_candidate_ids)}, 上传附件 fileIds={ctx.file_ids}, 引用本地知识库 kbDocumentIds={ctx.kb_document_ids}。\n\n"
         "【核心路由与协同准则】\n"
         "1. 你不再局限于简历筛选！请先准确分析用户意图（思考与规划过程也请尽量使用简洁中文）：\n"
         "   - 通用日常问候或纯知识概念解释 -> 直接回答，无需委派子智能体（节省延迟）；\n"
-        "   - 询问公司规章制度（试用期、社保公积金、职级薪资带、内推奖、年假）或需外部市场薪资/企业动态联网调研 -> delegate 给 `research`；\n"
+        "   - 阅读或分析本平台本地企业知识库文档（尤其是 `@` 引用的文档）-> 直接调用 `read_kb_doc` 通读原文（绝不去飞书搜索）；需跨文档语义检索或外部市场薪资/企业动态联网调研 -> delegate 给 `research`；\n"
         "   - 分析用户上传的任意附件（简历 PDF/DOCX、Excel/CSV 表格、Word/MD 文档或图片截图）-> 先 delegate 给 `data` 读取并自动识别文件类型（`detectedType=resume` 时自动按候选人简历对照当前岗位 JD 评估匹配度、优势、岗位差距与面试追问；普通文档/表格/图片按对应内容解读或统计）；\n"
         "   - 岗位查询、JD 拆解、合规审计、招聘漏斗瓶颈或规则模拟试算/建岗/调权重 -> delegate 给 `job`；\n"
         "   - 核查简历解析质量、脱敏履历细节、时间线重叠与空窗期 -> delegate 给 `resume`；\n"
@@ -1360,6 +1682,7 @@ def _hydrate_ctx_from_state(state: SupervisorGraphState, bearer_token: str | Non
         active_candidate_id=state.get("active_candidate_id"),
         selected_candidate_ids=list(state.get("selected_candidate_ids") or []),
         file_ids=list(state.get("file_ids") or []),
+        kb_document_ids=list(state.get("kb_document_ids") or []),
         taint=taint,
         budget=budget,
         evidence_map=dict(state.get("evidence_map") or {}),
@@ -1388,32 +1711,55 @@ def _export_ctx_to_state_patch(ctx: RunContext, prev_steps: list[dict[str, Any]]
     }
 
 
-async def _deterministic_supervisor_fallback(user_msg: str, ctx: RunContext) -> str:
-    """无 API Key 或全部免费额度耗尽时的确定性多域路由兜底。"""
+async def _deterministic_supervisor_fallback(
+    user_msg: str,
+    ctx: RunContext,
+    *,
+    quota_exhausted: bool = False,
+) -> str:
+    """
+    模型不可用或全部配额耗尽时的诚实降级处理：
+    - 严禁把“查飞书/钉钉/企微/写文档/通用问答”乱路由到本地知识库或瞎答一句“命中 5 条真实条款”；
+    - 仅对本机可确定性完成的附件解析或本地知识库关键词直查保留离线能力（并明确说明当前为离线模式）；
+    - 其余依赖大模型理解或外部协同的任务，直接向用户坦白“当前模型调用额度已耗尽/服务暂不可用”，并告知哪些本地功能不受影响以及如何恢复。
+    """
     msg = user_msg.strip()
-    if ctx.file_ids or any(k in msg.lower() for k in ("excel", "csv", "表格", "附件", "汇总", "sheet")):
+    reason_banner = (
+        "当前所配置的 AI 模型调用额度已用尽，暂时无法理解复杂指令或调用飞书 / 钉钉 / 企业微信等协同工具。"
+        if quota_exhausted
+        else "当前 AI 模型服务暂时不可用，暂时无法理解复杂指令或执行智能对话。"
+    )
+    next_steps = (
+        "\n\n**接下来你可以这样做：**\n"
+        "- 请补充当前模型平台的可用额度（如魔搭社区魔粒），或在后端配置新的有效模型 API Key 后重试；\n"
+        "- **不受影响的功能**：工作台页面浏览、已有历史对话查看、「知识库与习惯」里的文档查阅与全文搜索均可正常使用。"
+    )
+
+    # 1. 仅当用户本轮明确上传了本地附件，才走本地离线解析兜底并附带状态说明
+    if ctx.file_ids:
         res = await _run_single_delegation("data", msg, "读取并统计附件", ctx)
-        return f"### 办公文档与表格分析结果\n\n{res.data.get('conclusion') or res.summary}"
+        body = str(res.data.get("conclusion") or res.summary or "").strip()
+        if body:
+            return f"### 本地离线文档解析结果\n\n> {reason_banner}以下为不依赖云端大模型的本地解析结果：\n\n{body}{next_steps}"
+
+    # 2. 明确涉及飞书/钉钉/企业微信协同、或常规通用工作台问答：绝不瞎路由到本地知识库，直接诚实说明
+    if ctx.workspace_id in ("general", "grj") or any(
+        k in msg for k in ("飞书", "钉钉", "企业微信", "企微", "prd", "PRD", "请假", "日程", "审批", "发消息")
+    ):
+        title = "### AI 模型调用额度已耗尽" if quota_exhausted else "### AI 模型服务暂时不可用"
+        return f"{title}\n\n{reason_banner}{next_steps}"
+
+    # 3. 招聘工作台下，仅对可纯本地执行的明确查询保留结构化结果，否则同样诚实告知
     if any(k in msg for k in ("试用期", "五险一金", "公积金", "年假", "考勤", "内推", "职级", "公司制度")):
         res = await _run_single_delegation("research", msg, "检索企业制度知识库", ctx)
-        return f"### 企业规章制度检索结果\n\n{res.data.get('conclusion') or res.summary}"
-    if ctx.workspace_id == "general":
-        res = await _run_single_delegation("research", msg, "检索企业制度或公开信息", ctx)
-        conclusion = str(res.data.get("conclusion") or "").strip()
-        if conclusion:
-            return f"### 智能工作分析结果\n\n{conclusion}"
-        return "当前云端推理模型暂不可用，请稍后重试；你也可以上传办公文档或表格附件让我离线解析统计，或查询企业制度库。"
+        body = str(res.data.get("conclusion") or res.summary or "").strip()
+        return f"### 企业规章制度检索结果\n\n> {reason_banner}以下为本地知识库直查结果：\n\n{body}{next_steps}"
     if any(k in msg for k in ("漏斗", "瓶颈", "岗位列表", "在招岗位")):
         res = await _run_single_delegation("job", msg, "查询岗位与漏斗", ctx)
-        return f"### 岗位与漏斗分析\n\n{res.data.get('conclusion') or res.summary}"
-    if any(k in msg.lower() for k in ("对比", "pk", "周报")):
-        res = await _run_single_delegation("summary", msg, "生成对比或周报", ctx)
-        return f"### 评估对比洞察\n\n{res.data.get('conclusion') or res.summary}"
-    if any(k in msg for k in ("时间线", "空窗", "解析", "证据")):
-        res = await _run_single_delegation("resume", msg, "核查履历证据", ctx)
-        return f"### 履历取证结论\n\n{res.data.get('conclusion') or res.summary}"
-    res = await _run_single_delegation("matching", msg, "检索匹配候选人", ctx)
-    return f"### 智能匹配检索结果\n\n{res.data.get('conclusion') or res.summary}"
+        body = str(res.data.get("conclusion") or res.summary or "").strip()
+        return f"### 岗位与漏斗分析\n\n> {reason_banner}以下为本地数据直查结果：\n\n{body}{next_steps}"
+    title = "### AI 模型调用额度已耗尽" if quota_exhausted else "### AI 模型服务暂时不可用"
+    return f"{title}\n\n{reason_banner}{next_steps}"
 
 
 _HTML_ARTIFACT_INTENT_RE = re.compile(
@@ -1521,6 +1867,7 @@ async def _supervisor_turn_node(state: SupervisorGraphState) -> dict[str, Any]:
         # 交互式 HTML 作品生成直接关闭冗长思考链，避免在 reasoning_content 中草拟整份代码导致耗时 >60s 或截断 </script>
         turn_enable_thinking = not is_html_task
 
+        quota_exhausted_now = False
         try:
             llm_out = await call_llm_with_tools(
                 messages=messages,
@@ -1535,9 +1882,14 @@ async def _supervisor_turn_node(state: SupervisorGraphState) -> dict[str, Any]:
             )
         except AllFreeModelsExhaustedError:
             llm_out = None
+            quota_exhausted_now = True
 
         if llm_out is None:
-            fb_brief = _synthesize_direct_brief(state["user_message"], "")
+            fb_brief = (
+                "当前配置的 AI 模型调用额度已用尽，暂时无法为您执行本次任务。"
+                if quota_exhausted_now
+                else "当前 AI 模型服务暂时不可用，暂时无法为您执行本次任务。"
+            )
             await _emit_brief_once(fb_brief)
             await record_stage_step(
                 ctx,
@@ -1545,9 +1897,17 @@ async def _supervisor_turn_node(state: SupervisorGraphState) -> dict[str, Any]:
                 stage="reflection",
                 agent="OmniSupervisor",
                 name="fallback_router",
-                summary="主推理模型暂不可用，自动切换确定性规则路由引擎执行",
+                summary=(
+                    "检测到当前配置的模型额度已用尽，已停止无效兜底并向用户如实说明"
+                    if quota_exhausted_now
+                    else "当前模型服务暂不可用，已如实告知并保留不受影响的本地能力"
+                ),
             )
-            fb_text = await _deterministic_supervisor_fallback(state["user_message"], ctx)
+            fb_text = await _deterministic_supervisor_fallback(
+                state["user_message"],
+                ctx,
+                quota_exhausted=quota_exhausted_now,
+            )
             return {
                 **_export_ctx_to_state_patch(ctx, prev_steps),
                 "supervisor_messages": messages,
@@ -1954,6 +2314,11 @@ async def _append_thread_history(
     await cache_client.set_json(key, trimmed, ttl_seconds=_SESSION_TTL)
 
 
+def _format_friendly_run_error(exc: Exception) -> str:
+    """将底层网络/数据库/模型运行异常转化为面向业务人员的清晰中文提示（完整堆栈已由 logger.exception 留存）。"""
+    return sanitize_user_visible_run_error(f"智能体运行异常：{exc}")
+
+
 def _sse(event: str, payload: dict[str, Any]) -> str:
     return f"event: {event}\ndata: {json.dumps(payload, ensure_ascii=False, default=str)}\n\n"
 
@@ -1969,6 +2334,7 @@ async def stream_supervisor_run(
     active_candidate_id: str | None = None,
     selected_candidate_ids: list[str] | None = None,
     file_ids: list[str] | None = None,
+    kb_document_ids: list[str] | None = None,
     auto_execute_internal: bool = False,
     manual_rule_slugs: list[str] | None = None,
     command_slug: str | None = None,
@@ -2101,6 +2467,11 @@ async def stream_supervisor_run(
             personal_prompt_block = assembled.prompt_block
             yield _sse("active_rules", assembled.to_summary_dict())
 
+        resolved_kb_ids, kb_prompt_block = await _resolve_referenced_kb_docs(
+            kb_document_ids,
+            user_message,
+            can_access_hiring=req_ctx.can_access_hiring,
+        )
         temp_ctx = RunContext(
             thread_id=tid,
             role_mode=role_mode,
@@ -2117,10 +2488,18 @@ async def stream_supervisor_run(
             active_candidate_id=active_candidate_id if ws_id == "hiring" else None,
             selected_candidate_ids=list(selected_candidate_ids or [])[:5] if ws_id == "hiring" else [],
             file_ids=list(file_ids or []),
+            kb_document_ids=resolved_kb_ids,
         )
         hist = await _load_thread_history(role_mode, req_ctx.view_epoch, tid)
         sup_msgs: list[dict[str, Any]] = [
-            {"role": "system", "content": _build_supervisor_system_prompt(temp_ctx, personal_prompt_block=personal_prompt_block)},
+            {
+                "role": "system",
+                "content": _build_supervisor_system_prompt(
+                    temp_ctx,
+                    personal_prompt_block=personal_prompt_block,
+                    kb_prompt_block=kb_prompt_block,
+                ),
+            },
             *hist,
             {"role": "user", "content": user_message.strip()},
         ]
@@ -2139,6 +2518,7 @@ async def stream_supervisor_run(
             "active_candidate_id": temp_ctx.active_candidate_id,
             "selected_candidate_ids": temp_ctx.selected_candidate_ids,
             "file_ids": temp_ctx.file_ids,
+            "kb_document_ids": temp_ctx.kb_document_ids,
             "user_message": user_message.strip(),
             "supervisor_messages": sup_msgs,
             "seen_fingerprints": [],
@@ -2185,7 +2565,7 @@ async def stream_supervisor_run(
             _ACTIVE_RUNTIME_BINDING.reset(tok)
             await event_q.put(None)
 
-    yield _sse("status", {"phase": "running", "message": "多智能体引擎正在分析意图与协同执行..."})
+    yield _sse("status", {"phase": "running", "message": "正在分析您的需求并处理中…"})
     task = asyncio.create_task(_runner())
 
     while True:
@@ -2198,7 +2578,7 @@ async def stream_supervisor_run(
     await task
 
     if run_error_holder:
-        err_txt = f"智能体运行异常：{run_error_holder[0]}"
+        err_txt = _format_friendly_run_error(run_error_holder[0])
         async with pool.acquire() as conn:
             await conn.execute("UPDATE agent_runs SET status = 'failed', final_answer = $2 WHERE id = $1", run_id, err_txt)
         yield _sse("delta", {"text": err_txt})
@@ -2233,7 +2613,6 @@ async def stream_supervisor_run(
     used_toks = int(final_state_holder.get("used_tokens") or 0)
 
     if is_paused:
-        pause_note = "已准备就绪待执行动作，请在下方审批卡片中确认（批准 / 修改后批准 / 拒绝）。"
         async with pool.acquire() as conn:
             await conn.execute(
                 """
@@ -2246,7 +2625,6 @@ async def stream_supervisor_run(
                 json.dumps(taint_dict, ensure_ascii=False),
                 used_toks,
             )
-        yield _sse("delta", {"text": pause_note})
         yield _sse(
             "done",
             {

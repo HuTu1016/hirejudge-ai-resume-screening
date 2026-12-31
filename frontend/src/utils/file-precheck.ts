@@ -7,7 +7,27 @@ const OFFICE_DOC_NAME_RE =
   /(?:制度|规范|管理办法|手册|员工手册|周报|月报|报表|汇总|预算|台账|合同|协议|模板|offer|jd|岗位说明|职位描述|组织架构|薪酬方案|面试指南)/i
 const RESUME_NAME_RE = /(?:简历|resume|cv|应聘|候选人|求职|个人资料)/i
 const IMAGE_EXTS = new Set(['png', 'jpg', 'jpeg', 'webp', 'bmp', 'gif'])
-const OFFICE_ONLY_EXTS = new Set(['xlsx', 'csv', 'md', 'json'])
+const OFFICE_ONLY_EXTS = new Set([
+  'xlsx',
+  'xls',
+  'csv',
+  'md',
+  'json',
+  'doc',
+  'pptx',
+  'ppt',
+  'wps',
+  'et',
+  'dps',
+  'rtf',
+  'odt',
+  'ods',
+  'odp',
+  'epub',
+  'html',
+  'htm',
+  'ofd',
+])
 
 export interface ClassifiedDropResult {
   resumeCandidates: File[]
@@ -35,10 +55,6 @@ export function classifyDroppedFiles(
 
   for (const file of files) {
     const ext = file.name.split('.').pop()?.toLowerCase() ?? ''
-    if (ext === 'doc') {
-      legacyDocFiles.push(file.name)
-      continue
-    }
     const isImg = file.type.startsWith('image/') || IMAGE_EXTS.has(ext)
     if (isImg || OFFICE_ONLY_EXTS.has(ext)) {
       chatRaw.push(file)

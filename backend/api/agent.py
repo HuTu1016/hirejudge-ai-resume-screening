@@ -14,11 +14,17 @@ import time
 from typing import Any, Literal
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, Depends, File, Header, Path as ApiPath, Query, Request, Response, UploadFile
+from fastapi import APIRouter, Depends, File, Form, Header, Path as ApiPath, Query, Request, Response, UploadFile
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import Field
 
-from agents.action_executor import ACTION_CATALOG
+from agents.action_executor import (
+    ACTION_CATALOG,
+    build_action_preview,
+    resolve_action_display_label,
+    sanitize_user_visible_brief,
+    sanitize_user_visible_run_error,
+)
 from agents.artifact_kit import (
     extract_artifact_versions_from_steps,
     extract_html_blocks_from_markdown,
@@ -63,7 +69,7 @@ from agents.tools.wecom_tools import (
     logout_wecom_user,
     start_wecom_user_login,
 )
-from agents.tools.research_tools import _ensure_default_kb_seeded, ingest_kb_document_to_db
+from agents.tools.research_tools import ingest_kb_document_to_db, search_kb_chunks_in_db
 from core.config import get_settings
 from core.exceptions import HireJudgeError
 from core.openapi_docs import TAG_AGENT, build_error_responses
@@ -77,6 +83,7 @@ from core.security import (
 from core.workbenches import assert_workbench_accessible, normalize_workbench_id, normalize_workspace_scope
 from db.cache import cache_client
 from db.pool import get_db_pool
+from pipeline.doc_engine import ALL_DOCUMENT_EXTS, parse_document_unified
 from schemas.common import CamelModel
 
 router = APIRouter(prefix="/agent", tags=[TAG_AGENT])
@@ -84,8 +91,23 @@ kb_router = APIRouter(prefix="/kb", tags=[TAG_AGENT])
 
 _ALLOWED_AGENT_EXTS = {
     "xlsx",
+    "xls",
     "csv",
     "docx",
+    "doc",
+    "pptx",
+    "ppt",
+    "wps",
+    "et",
+    "dps",
+    "rtf",
+    "odt",
+    "ods",
+    "odp",
+    "epub",
+    "html",
+    "htm",
+    "ofd",
     "pdf",
     "md",
     "txt",
@@ -97,7 +119,7 @@ _ALLOWED_AGENT_EXTS = {
     "bmp",
     "gif",
 }
-_MAX_FILE_BYTES = 10 * 1024 * 1024
+_MAX_FILE_BYTES = 15 * 1024 * 1024
 
 _RL_WINDOW_SEC = 60
 _RL_MAX_REQ = 30
@@ -126,6 +148,7 @@ class AgentChatRequest(CamelModel):
     candidate_id: str | None = Field(default=None, description="当前打开核验抽屉的候选人 UUID（可选）")
     selected_candidate_ids: list[str] = Field(default_factory=list, description="当前批量勾选的候选人 UUID 列表")
     file_ids: list[str] = Field(default_factory=list, description="关联的通用办公附件 fileId 列表")
+    kb_document_ids: list[str] = Field(default_factory=list, description="本轮通过 @ 显式引用的平台本地知识库文档 UUID 列表")
     manual_rule_slugs: list[str] = Field(default_factory=list, description="仅 grj 工作台：本轮通过 @ 显式召唤的手动规则 slug 列表")
     command_slug: str | None = Field(default=None, max_length=80, description="仅 grj 工作台：本轮通过 / 触发的个人快捷技能 slug")
     auto_execute_internal: bool = Field(
@@ -377,6 +400,7 @@ async def agent_chat_stream(
         active_candidate_id=body.candidate_id,
         selected_candidate_ids=body.selected_candidate_ids,
         file_ids=body.file_ids,
+        kb_document_ids=body.kb_document_ids,
         auto_execute_internal=body.auto_execute_internal,
         manual_rule_slugs=body.manual_rule_slugs,
         command_slug=body.command_slug,
@@ -790,7 +814,7 @@ async def get_agent_thread_detail_endpoint(
         )
         ledger_rows = await conn.fetch(
             """
-            SELECT id, run_id, action_name, result, compensation, undo_deadline, undone
+            SELECT id, run_id, action_name, args, result, compensation, undo_deadline, undone
             FROM agent_action_ledger
             WHERE run_id = ANY($1::uuid[])
             ORDER BY created_at ASC
@@ -802,7 +826,6 @@ async def get_agent_thread_detail_endpoint(
     pending_by_run: dict[str, list[AgentThreadApprovalItem]] = {}
     for p in pending_rows:
         act_name = str(p["action_name"])
-        defn = ACTION_CATALOG.get(act_name)
         status_val = str(p["status"] or "pending")
         can_approve_role = ctx.is_admin or (
             act_name in SELF_SCOPED_USER_ACTIONS and ctx.is_authenticated
@@ -813,19 +836,27 @@ async def get_agent_thread_detail_endpoint(
             and (not p["bound_jti"] or p["bound_jti"] == ctx.token_jti)
             and int(p["bound_view_epoch"] or 1) == ctx.view_epoch
         )
+        parsed_args = _parse_jsonb(p["args"], {})
+        stored_preview = _parse_jsonb(p["preview"], {})
+        # 历史已落库的协同 CLI 待审批项在读取时自动用最新业务预览解析器重水合，消除旧版命令行泄漏
+        hydrated_preview = (
+            build_action_preview(act_name, parsed_args)
+            if act_name in SELF_SCOPED_USER_ACTIONS and isinstance(parsed_args, dict)
+            else stored_preview
+        )
         pending_by_run.setdefault(str(p["run_id"]), []).append(
             AgentThreadApprovalItem(
                 action_id=str(p["id"]),
                 action=act_name,
-                label=defn.label if defn else act_name,
+                label=resolve_action_display_label(act_name, parsed_args),
                 risk=str(p["risk_level"] or "write_internal"),
-                args=_parse_jsonb(p["args"], {}),
-                preview=_parse_jsonb(p["preview"], {}),
+                args=parsed_args,
+                preview=hydrated_preview,
                 editable_fields=_parse_jsonb(p["editable_fields"], []),
                 reason_hint=(
-                    "请确认是否继续执行该动作。"
+                    "请核对以下关键信息，确认无误后点击「批准执行」。"
                     if actionable
-                    else ("挂起令牌已过期或切换过视角，请重新发起指令。" if status_val == "pending" else "")
+                    else ("本次确认已失效，请重新发送指令后再试。" if status_val == "pending" else "")
                 ),
                 status=status_val,
                 actionable=actionable,
@@ -835,13 +866,13 @@ async def get_agent_thread_detail_endpoint(
     ledger_by_run: dict[str, list[AgentThreadExecutedItem]] = {}
     for lrow in ledger_rows:
         act_name = str(lrow["action_name"])
-        defn = ACTION_CATALOG.get(act_name)
+        parsed_largs = _parse_jsonb(lrow["args"], {})
         comp = _parse_jsonb(lrow["compensation"], None)
         ledger_by_run.setdefault(str(lrow["run_id"]), []).append(
             AgentThreadExecutedItem(
                 ledger_id=str(lrow["id"]),
                 action=act_name,
-                label=defn.label if defn else act_name,
+                label=resolve_action_display_label(act_name, parsed_largs),
                 undoable=bool(comp) and lrow["undo_deadline"] is not None,
                 undo_until=lrow["undo_deadline"].isoformat() if lrow["undo_deadline"] else None,
                 undone=bool(lrow["undone"]),
@@ -931,9 +962,10 @@ async def get_agent_thread_detail_endpoint(
             if delta >= 100:
                 dur_ms = round(delta, 1)
 
-        content = str(r["final_answer"] or "")
-        if not content and str(r["status"]) == "awaiting_approval":
-            content = "已准备就绪待执行动作，请在下方审批卡片中确认。"
+        content = sanitize_user_visible_run_error(str(r["final_answer"] or ""))
+        run_approvals = pending_by_run.get(rid, [])
+        if run_approvals and content.strip().startswith("已准备就绪待执行动作，请在下方审批卡片中确认"):
+            content = ""
         elif not content and str(r["status"]) == "running":
             content = "（该轮对话此前已中断，可继续发送消息续聊）"
 
@@ -941,12 +973,12 @@ async def get_agent_thread_detail_endpoint(
             AgentThreadTurnItem(
                 run_id=rid,
                 question=str(r["user_message"] or ""),
-                brief=turn_brief,
+                brief=sanitize_user_visible_brief(turn_brief),
                 thinking=turn_thinking,
                 content=content,
                 status=str(r["status"] or "completed"),
                 trace=trace_items,
-                approvals=pending_by_run.get(rid, []),
+                approvals=run_approvals,
                 executed=ledger_by_run.get(rid, []),
                 artifact_versions=artifact_versions_map,
                 duration_ms=dur_ms,
@@ -1188,17 +1220,53 @@ async def download_agent_file_endpoint(
     )
 
 
+@router.delete(
+    "/files/{file_id}",
+    summary="删除指定的办公附件或导出文件记录",
+    description="仅限 HR 管理员调用：删除 `agent_files` 中的指定记录，并安全清理上传目录下的物理文件。",
+    responses=build_error_responses(401, 403, 404, 422),
+)
+async def delete_agent_file_endpoint(
+    file_id: str = ApiPath(..., description="附件或导出结果 UUID"),
+    _ctx: RequestContext = Depends(require_hr_admin),
+) -> dict[str, object]:
+    try:
+        fid = UUID(file_id.strip())
+    except ValueError as exc:
+        raise HireJudgeError(422, "非法的 fileId UUID", "INVALID_UUID") from exc
+
+    pool = await get_db_pool()
+    async with pool.acquire() as conn:
+        row = await conn.fetchrow(
+            "DELETE FROM agent_files WHERE id = $1 RETURNING id::text AS id, stored_path",
+            fid,
+        )
+    if row is None:
+        raise HireJudgeError(404, "文件记录不存在", "FILE_NOT_FOUND")
+
+    stored_raw = str(row["stored_path"] or "").strip()
+    if stored_raw:
+        try:
+            upload_root = Path(get_settings().upload_dir).resolve()
+            fpath = Path(stored_raw).resolve()
+            if upload_root in fpath.parents and fpath.is_file():
+                fpath.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+    return {"deleted": True, "fileId": str(fid)}
+
+
 @kb_router.get(
     "/documents",
     summary="获取企业规章制度向量知识库文档列表",
-    description="查询已入库的企业制度、薪酬职级与招聘手册文档列表（首次为空时自动初始化默认企业制度样例）。",
+    description="查询 PostgreSQL 中真实已入库的企业制度、业务规范与手册文档列表（严格使用真实数据，绝不自动注入示例或假数据）。",
     response_model=list[KbDocumentItem],
 )
 async def list_kb_documents_endpoint(
     workspace_id: str | None = Query(default=None, description="可选工作台作用域过滤：global / general / hiring"),
     ctx: RequestContext = Depends(get_request_context),
 ) -> list[KbDocumentItem]:
-    await _ensure_default_kb_seeded()
     ws_filter = normalize_workspace_scope(workspace_id) if (workspace_id and workspace_id.strip()) else None
     if ws_filter == "hiring" and not ctx.can_access_hiring:
         raise HireJudgeError(403, "当前账号无权查看招聘专属制度文档", "FORBIDDEN_WORKBENCH_ACCESS")
@@ -1232,6 +1300,34 @@ async def list_kb_documents_endpoint(
     ]
 
 
+@kb_router.get(
+    "/search",
+    summary="在真实企业知识库中执行 512 维向量 + 关键词混合检索",
+    description="直接针对已入库文档切片执行 RRF 融合检索，用于核验知识库命中效果与原文定位（按当前登录角色与工作台范围隔离）。",
+    responses=build_error_responses(403, 422),
+)
+async def search_kb_documents_endpoint(
+    q: str = Query(..., min_length=2, max_length=200, description="检索问题或精准条款/关键词"),
+    workspace_id: str | None = Query(default=None, description="可选工作台作用域过滤：global / general / hiring"),
+    document_title: str | None = Query(default=None, max_length=120, description="可选限定文档标题关键词"),
+    top_k: int = Query(default=5, ge=1, le=10, description="返回最大命中切片数"),
+    ctx: RequestContext = Depends(get_request_context),
+) -> dict[str, Any]:
+    ws_filter = normalize_workspace_scope(workspace_id) if (workspace_id and workspace_id.strip()) else None
+    if ws_filter == "hiring" and not ctx.can_access_hiring:
+        raise HireJudgeError(403, "当前账号无权检索招聘专属制度文档", "FORBIDDEN_WORKBENCH_ACCESS")
+    if ws_filter:
+        allowed_ws = [ws_filter]
+    else:
+        allowed_ws = ["global", "general", "hiring"] if ctx.can_access_hiring else ["global", "general"]
+    return await search_kb_chunks_in_db(
+        q,
+        allowed_workspaces=allowed_ws,
+        top_k=top_k,
+        document_title=document_title,
+    )
+
+
 @kb_router.post(
     "/documents",
     summary="新增企业制度或知识手册文档入库（512维向量索引）",
@@ -1250,6 +1346,82 @@ async def create_kb_document_endpoint(
         category=body.category,
         workspace_id=ws_scope,
         source_name="admin_api",
+        uploaded_by=ctx.authenticated_user or "hr_admin",
+    )
+    pool = await get_db_pool()
+    async with pool.acquire() as conn:
+        r = await conn.fetchrow("SELECT * FROM kb_documents WHERE id = $1", UUID(res["documentId"]))
+    return KbDocumentItem(
+        id=str(r["id"]),
+        title=r["title"],
+        category=r["category"],
+        workspace_id=str(r["workspace_id"] or "global"),
+        source_name=r["source_name"],
+        chunk_count=int(r["chunk_count"] or 0),
+        uploaded_by=r["uploaded_by"],
+        content_preview=" ".join(str(r["content_text"] or "").split())[:240],
+        content_text=str(r["content_text"] or ""),
+        created_at=r["created_at"].isoformat(),
+    )
+
+
+@kb_router.post(
+    "/documents/upload",
+    summary="直接上传 PDF / Office / WPS / Markdown 制度文档并自动结构化解析入库",
+    description=(
+        "仅限 HR 管理员调用：通过统一文档解析引擎（DocVortex + 防退化校验 + 扫描页 OCR/VLM 兜底 + 标题层级校准）"
+        "提取保留表格与标题树的 Markdown 正文，并切分建立 512 维向量与关键词混合索引。"
+    ),
+    response_model=KbDocumentItem,
+    responses=build_error_responses(401, 403, 413, 422),
+)
+async def upload_kb_document_file_endpoint(
+    file: UploadFile = File(..., description="制度或手册文档（支持 PDF/DOCX/DOC/PPTX/PPT/WPS/XLSX/RTF/HTML/MD/TXT）"),
+    title: str = Form(default="", max_length=120, description="可选自定义标题（留空则自动使用文件名）"),
+    category: str = Form(default="general", max_length=40, description="制度分类标签"),
+    workspace_id: str = Form(default="global", max_length=32, description="可见工作台范围：global / general / hiring"),
+    ctx: RequestContext = Depends(require_hr_admin),
+) -> KbDocumentItem:
+    raw_name = Path(file.filename or "制度文档.pdf").name
+    ext = Path(raw_name).suffix.lower().lstrip(".")
+    if ext not in ALL_DOCUMENT_EXTS:
+        raise HireJudgeError(
+            422,
+            f"暂不支持该文件格式（.{ext or 'unknown'}），请上传 PDF、Word、PPT、WPS、Excel、Markdown 或 TXT 文档。",
+            "UNSUPPORTED_KB_FILE_TYPE",
+        )
+
+    raw_bytes = await file.read()
+    if not raw_bytes:
+        raise HireJudgeError(422, "上传文件为空，请重新选择有效文档", "EMPTY_FILE")
+    if len(raw_bytes) > _MAX_FILE_BYTES:
+        raise HireJudgeError(413, f"单个知识库文档不能超过 {_MAX_FILE_BYTES // (1024 * 1024)} MB", "FILE_TOO_LARGE")
+
+    unified = await parse_document_unified(
+        raw_bytes=raw_bytes,
+        file_name=raw_name,
+        file_ext=ext,
+        include_headers_footers=False,
+        enable_vlm_fallback=True,
+        enable_title_leveling=True,
+        use_cache=True,
+    )
+    if unified.quarantine_reason is not None or unified.effective_char_count < 15:
+        raise HireJudgeError(
+            422,
+            unified.error_detail or "未能从该文档提取出足够的有效文字，请检查文件是否加密或损坏",
+            "KB_DOCUMENT_PARSE_FAILED",
+        )
+
+    final_title = (title or "").strip() or Path(raw_name).stem[:110] or "未命名制度文档"
+    ws_scope = normalize_workspace_scope(workspace_id, default="global")
+    content_md = (unified.markdown or unified.plain_text).strip()[:120000]
+    res = await ingest_kb_document_to_db(
+        title=final_title,
+        content_text=content_md,
+        category=(category or "general").strip()[:40] or "general",
+        workspace_id=ws_scope,
+        source_name=f"file:{raw_name[:80]}",
         uploaded_by=ctx.authenticated_user or "hr_admin",
     )
     pool = await get_db_pool()

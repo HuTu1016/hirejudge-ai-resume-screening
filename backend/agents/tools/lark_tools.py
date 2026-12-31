@@ -36,6 +36,7 @@ from uuid import UUID
 from agents.tools.dingtalk_tools import (
     decrypt_user_cli_bundle,
     encrypt_user_cli_bundle,
+    has_standalone_dry_run_flag,
     normalize_user_uuid,
 )
 from core.config import get_settings
@@ -113,6 +114,9 @@ _READONLY_SUBCOMMANDS: frozenset[str] = frozenset(
         "info",
         "meta",
         "show",
+        "initiated",
+        "mine",
+        "history",
         "describe",
         "inspect",
         "view",
@@ -190,6 +194,7 @@ _READONLY_PLUS_PREFIXES: tuple[str, ...] = (
     "+triage",
     "+diff",
     "+check",
+    "+preview",
 )
 
 _WRITE_HINTS: tuple[str, ...] = (
@@ -703,6 +708,8 @@ def is_lark_cli_readonly(argv: list[str]) -> bool:
     lower_tokens = [t.lower() for t in argv]
     if any(t in ("--help", "-h", "--version", "-v") for t in lower_tokens):
         return True
+    if has_standalone_dry_run_flag(argv):
+        return True
 
     first = lower_tokens[0]
     if first in _READONLY_TOP_COMMANDS:
@@ -744,6 +751,9 @@ def is_lark_cli_readonly(argv: list[str]) -> bool:
 
     for p in positional:
         if p.startswith("+") and any(p == pref or p.startswith(f"{pref}-") for pref in _READONLY_PLUS_PREFIXES):
+            # +preview 带 -o/--output 会写本地文件，不按只读放行；--list-only 或无落盘输出属于纯只读
+            if p == "+preview" and any(t in ("-o", "--output") or t.startswith("--output=") for t in lower_tokens):
+                return False
             return True
         if p in _READONLY_SUBCOMMANDS:
             return True

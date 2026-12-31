@@ -71,12 +71,18 @@ async def init_agent_checkpointer() -> BaseCheckpointSaver:
             min_size=1,
             max_size=6,
             timeout=15.0,
-            max_idle=240.0,
+            max_idle=120.0,
+            max_lifetime=1200.0,
+            check=AsyncConnectionPool.check_connection,
             open=False,
             kwargs={
                 "autocommit": True,
                 "prepare_threshold": 0,
                 "row_factory": dict_row,
+                "keepalives": 1,
+                "keepalives_idle": 30,
+                "keepalives_interval": 10,
+                "keepalives_count": 3,
             },
         )
         await pool.open(wait=True, timeout=15.0)

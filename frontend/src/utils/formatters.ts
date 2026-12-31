@@ -93,7 +93,9 @@ export function formatDisplayText(text?: string | null): string {
       /[（(]?\s*(?:jobId|candidateId|fileId|threadId)\s*[=：:]\s*[0-9a-f-]{8,36}\s*[）)]?[，,、;；]?/gi,
       ''
     )
-    .replace(/\bOmniSupervisor\b/g, '智筛助手')
+    .replace(/[（(]\s*(?:lark_cli|dingtalk_cli|wecom_cli|lark-cli|wecom-cli|dws|read_kb_doc)\s*[)）]/gi, '')
+    .replace(/通过飞书工具连接飞书查询或执行您指定的操作/g, '连接您的飞书账号查询或处理这项操作')
+    .replace(/\bOmniSupervisor\b/g, '智能助手')
 }
 
 const AGENT_LABELS_CN: Record<string, string> = {
@@ -135,6 +137,18 @@ const TOOL_LABELS_CN: Record<string, string> = {
   analyze_table: '统计分析表格',
   export_file: '导出文件',
   search_kb: '检索企业知识库',
+  read_kb_doc: '读取知识库文档',
+  lark_cli: '飞书协同',
+  dingtalk_cli: '钉钉协同',
+  wecom_cli: '企业微信协同',
+  memory_read: '读取办公习惯',
+  memory_write: '保存办公习惯',
+  undo_action: '撤销操作',
+  artifact_self_heal: '页面质检自愈',
+  html_continuation: '补全页面代码',
+  fallback_router: '规则兜底',
+  loop_guard: '防重复拦截',
+  budget_converge: '阶段成果汇总',
   web_search: '联网市场调研',
   fetch_url: '读取网页资料',
   check_outbox: '核查发件记录',

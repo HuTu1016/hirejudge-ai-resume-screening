@@ -12,7 +12,8 @@ import pytest
 from httpx import ASGITransport, AsyncClient
 
 from agents.llm_client import AssistantTurn, ToolCallItem, set_mock_tool_llm_handler
-from core.config import get_settings
+from core.security import create_access_token, hash_password
+from db.pool import get_db_pool
 from main import app
 
 
@@ -42,45 +43,95 @@ def _clean_mock():
 
 @pytest.mark.asyncio
 async def test_agent_general_domains_data_kb_and_sse_protocol():
-    settings = get_settings()
     transport = ASGITransport(app=app)
+    pool = await get_db_pool()
+    hr_uname = f"ut_e2e_hr_{uuid.uuid4().hex[:8]}"
+    blind_uname = f"ut_e2e_iv_{uuid.uuid4().hex[:8]}"
+    created_uids: list[uuid.UUID] = []
+    async with pool.acquire() as conn:
+        hr_uid = await conn.fetchval(
+            """
+            INSERT INTO users (username, password_hash, display_name, department, role, is_active)
+            VALUES ($1, $2, 'E2E-HR', '测试部', 'hr', TRUE)
+            RETURNING id
+            """,
+            hr_uname,
+            hash_password("TestPass@2026"),
+        )
+        blind_uid = await conn.fetchval(
+            """
+            INSERT INTO users (username, password_hash, display_name, department, role, is_active)
+            VALUES ($1, $2, 'E2E-面试官', '测试部', 'interviewer', TRUE)
+            RETURNING id
+            """,
+            blind_uname,
+            hash_password("TestPass@2026"),
+        )
+        created_uids.extend([hr_uid, blind_uid])
 
-    async with AsyncClient(transport=transport, base_url="http://test") as client:
-        blind_hdr = {"X-Role-Mode": "interviewer_blind", "X-View-Epoch": "1"}
+    tok, _, _ = create_access_token(
+        user_id=str(hr_uid),
+        username=hr_uname,
+        display_name="E2E-HR",
+        department="测试部",
+        system_role="hr",
+    )
+    blind_tok, _, _ = create_access_token(
+        user_id=str(blind_uid),
+        username=blind_uname,
+        display_name="E2E-面试官",
+        department="测试部",
+        system_role="interviewer",
+    )
+    blind_hdr = {
+        "Authorization": f"Bearer {blind_tok}",
+        "X-Role-Mode": "interviewer_blind",
+        "X-View-Epoch": "1",
+    }
+    hr_hdr = {
+        "Authorization": f"Bearer {tok}",
+        "X-Role-Mode": "hr_admin",
+        "X-Admin-Scope": "true",
+        "X-View-Epoch": "2",
+    }
 
+    try:
+      async with AsyncClient(transport=transport, base_url="http://test") as client:
         # 1. 盲筛不可开启 Turbo
         r_blind_mode = await client.put("/api/v1/agent/execution-mode", headers=blind_hdr, json={"mode": "turbo"})
         assert r_blind_mode.status_code in (401, 403)
 
-        # 登录 HR
-        login = await client.post(
-            "/api/v1/auth/login",
-            json={"username": settings.admin_username, "password": settings.admin_password},
-        )
-        tok = login.json()["accessToken"]
-        hr_hdr = {
-            "Authorization": f"Bearer {tok}",
-            "X-Role-Mode": "hr_admin",
-            "X-Admin-Scope": "true",
-            "X-View-Epoch": "2",
-        }
-
-        # 2. 企业知识库列表默认种子 + 新增 + 删除
+        # 2. 企业知识库真实 CRUD + 混合检索（严禁自动注入任何 system_seed 假数据）
         kb_list = await client.get("/api/v1/kb/documents", headers=blind_hdr)
         assert kb_list.status_code == 200
-        assert len(kb_list.json()) >= 3
+        assert isinstance(kb_list.json(), list)
 
+        kb_title = f"测试差旅报销规范-{uuid.uuid4().hex[:4]}"
         kb_new = await client.post(
             "/api/v1/kb/documents",
             headers=hr_hdr,
             json={
-                "title": f"测试差旅报销规范-{uuid.uuid4().hex[:4]}",
+                "title": kb_title,
                 "contentText": "国内一线城市住宿差旅标准为每晚不超过 650 元，高铁二等座实报实销。",
                 "category": "finance_policy",
             },
         )
         assert kb_new.status_code == 200
         doc_id = kb_new.json()["id"]
+
+        kb_after = await client.get("/api/v1/kb/documents", headers=blind_hdr)
+        assert kb_after.status_code == 200
+        assert any(d["id"] == doc_id for d in kb_after.json())
+
+        kb_search = await client.get(
+            "/api/v1/kb/search",
+            params={"q": "一线城市住宿 650 元", "document_title": kb_title},
+            headers=blind_hdr,
+        )
+        assert kb_search.status_code == 200
+        s_body = kb_search.json()
+        assert s_body["empty"] is False
+        assert any(m["documentId"] == doc_id for m in s_body["matches"])
 
         # 3. 上传 CSV 表格附件并通过多智能体委托 DataAgent 做按部门分组求和 + 导出
         csv_bytes = "部门,编制缺口,预算万元\n研发部,5,260\n研发部,3,140\n产品部,2,95\n".encode("utf-8")
@@ -173,12 +224,23 @@ async def test_agent_general_domains_data_kb_and_sse_protocol():
         assert "delta" in ev_names
         assert "done" in ev_names
 
-        # 验证导出的 CSV 文件可真实下载
+        # 验证导出的 CSV 文件可真实下载，并在测试后一并清理
         tool_results = [p for e, p in events if e == "tool_result" and p.get("tool") == "export_file"]
         assert len(tool_results) == 1 and tool_results[0]["ok"] is True
+        exported_fid = (tool_results[0].get("data") or {}).get("fileId")
         full_delta = "".join(p.get("text", "") for e, p in events if e == "delta")
         assert "8" in full_delta
 
-        # 清理测试知识库文档
+        # 清理测试知识库文档与测试上传/导出文件
         del_kb = await client.delete(f"/api/v1/kb/documents/{doc_id}", headers=hr_hdr)
         assert del_kb.status_code == 200
+        del_file = await client.delete(f"/api/v1/agent/files/{file_id}", headers=hr_hdr)
+        assert del_file.status_code == 200
+        assert del_file.json()["deleted"] is True
+        if exported_fid:
+            del_exp = await client.delete(f"/api/v1/agent/files/{exported_fid}", headers=hr_hdr)
+            assert del_exp.status_code == 200
+    finally:
+        async with pool.acquire() as conn:
+            await conn.execute("DELETE FROM agent_runs WHERE user_id = ANY($1::uuid[])", created_uids)
+            await conn.execute("DELETE FROM users WHERE id = ANY($1::uuid[])", created_uids)

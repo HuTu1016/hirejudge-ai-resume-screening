@@ -51,13 +51,38 @@ export const ACTION_RISK_META: Record<string, { text: string; cls: string }> = {
     cls: 'bg-[#eff6ff] text-[#1d4ed8] border-[#bfdbfe]',
   },
   write_external: {
-    text: '对外发送（请核对）',
+    text: '待确认执行',
     cls: 'bg-[#fffbeb] text-[#b45309] border-[#fde68a]',
   },
   privileged: {
     text: '敏感操作（记入审计）',
     cls: 'bg-[#fef2f2] text-[#b91c1c] border-[#fecaca]',
   },
+}
+
+/** 按具体动作语义返回精准的中文风险徽章，避免创建云文档/日程被误标为「对外发送」。 */
+export function getActionRiskMeta(
+  risk: string,
+  action?: string,
+  label?: string
+): { text: string; cls: string } {
+  if (risk === 'write_external') {
+    const act = (action || '').toLowerCase()
+    const lbl = label || ''
+    const isOutboundSend =
+      act.startsWith('send_') ||
+      /(发送|发信|邮件|消息|回复|转发|录用通知|Offer)/i.test(lbl)
+    return {
+      text: isOutboundSend ? '对外发送（请核对）' : '待确认执行',
+      cls: 'bg-[#fffbeb] text-[#b45309] border-[#fde68a]',
+    }
+  }
+  return (
+    ACTION_RISK_META[risk] ?? {
+      text: '待确认执行',
+      cls: 'bg-[#f4f4f5] text-[#3f3f46] border-[#e4e4e7]',
+    }
+  )
 }
 
 /** 审批卡片参数字段的中文名称与控件类型映射 */

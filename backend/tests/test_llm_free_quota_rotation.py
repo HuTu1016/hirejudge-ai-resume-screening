@@ -297,3 +297,60 @@ async def test_modelscope_slot_takes_priority_and_rotates_on_429(
     assert r2[0] == "modelscope/deepseek-ai/DeepSeek-V4.1-Flash-1214:auto"
     assert r2[1] == {"ok": "deepseek"}
 
+
+@pytest.mark.asyncio
+async def test_modelscope_magicubes_409_detected_and_honest_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """魔搭返回 HTTP 409 Magicubes are unavailable 时精准判定额度耗尽；总控诚实告知额度不足而不瞎答本地知识库统计。"""
+    from agents.runtime.context import RunContext
+    from agents.supervisor import _deterministic_supervisor_fallback
+
+    class FakeModelScopeMagicubesError(Exception):
+        def __init__(self):
+            self.status_code = 409
+            self.body = {
+                "message": "Magicubes are unavailable (exhausted or not supported for this model), and no provider API key is configured for this model."
+            }
+            super().__init__(
+                "Error code: 409 - Magicubes are unavailable (exhausted or not supported for this model), and no provider API key is configured for this model."
+            )
+
+    assert llm_client.is_quota_exhausted_error(FakeModelScopeMagicubesError()) is True
+
+    monkeypatch.setenv("MODELSCOPE_API_KEY", "ms-test-token-123456")
+    monkeypatch.setenv(
+        "MODELSCOPE_MODELS",
+        "deepseek-ai/DeepSeek-V4.1-Flash-1214:auto,Qwen/Qwen3.8-Flash-Next:auto",
+    )
+    monkeypatch.setenv("TELEAI_API_KEY", "")
+    monkeypatch.setenv("DASHSCOPE_API_KEY", "")
+    get_settings.cache_clear()
+    await llm_client.reset_exhausted_free_models()
+
+    call_log: list[str] = []
+    monkeypatch.setattr(
+        llm_client,
+        "_get_openai_client",
+        _make_fake_client_factory(
+            {
+                "modelscope/deepseek-ai/DeepSeek-V4.1-Flash-1214:auto": FakeModelScopeMagicubesError(),
+                "modelscope/Qwen/Qwen3.8-Flash-Next:auto": FakeModelScopeMagicubesError(),
+            },
+            call_log,
+        ),
+    )
+
+    with pytest.raises(AllFreeModelsExhaustedError):
+        await llm_client.call_llm_json("sys", "usr")
+    status = await llm_client.get_free_quota_status()
+    assert status["allFreeQuotaExhausted"] is True
+
+    # 额度耗尽时问飞书 PRD：严禁瞎去搜本地知识库返回“命中 5 条真实条款”，必须明确告知模型额度耗尽
+    ctx = RunContext(thread_id="th_quota_honest", role_mode="hr_admin", view_epoch=1, workspace_id="general")
+    fb = await _deterministic_supervisor_fallback("飞书文档中查小芸相关的PRD，找到小芸都有什么功能", ctx, quota_exhausted=True)
+    assert "额度已耗尽" in fb or "额度已用尽" in fb
+    assert "不受影响" in fb
+    assert "命中" not in fb
+
+

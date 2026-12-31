@@ -1,4 +1,5 @@
 import * as React from 'react'
+import { useQuery } from '@tanstack/react-query'
 import {
   AlertCircle,
   ArrowDown,
@@ -23,6 +24,7 @@ import {
   FileUp,
   Globe,
   Image as ImageIcon,
+  Maximize2,
   Paperclip,
   Plus,
   RotateCcw,
@@ -58,9 +60,9 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip
 import { InteractiveArtifactCard } from '@/components/workbench/InteractiveArtifactCard'
 import { useWorkbenchStore } from '@/stores/workbench-store'
 import {
-  ACTION_RISK_META,
   formatPreviewKey,
   formatPreviewValue,
+  getActionRiskMeta,
   getApprovalFieldMeta,
   TRACE_STAGE_LABELS,
 } from '@/constants/labels'
@@ -85,7 +87,6 @@ import type {
   CandidateSummary,
   CopilotCitationItem,
   JobProfile,
-  KbDocumentItem,
   WorkbenchHandoffEvent,
   WorkbenchId,
 } from '@/types/hirejudge'
@@ -156,14 +157,60 @@ function formatStepLatency(ms?: number): string | null {
   return mins > 0 ? `${hours}h ${mins}m` : `${hours}h`
 }
 
+/** 严格校验外链协议，仅放行 http/https/mailto，阻断 javascript:/data: 等不安全协议。 */
+function sanitizeExternalHref(rawUrl: string): string | null {
+  const trimmed = rawUrl.trim()
+  if (!trimmed) return null
+  try {
+    const parsed = new URL(trimmed)
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:' || parsed.protocol === 'mailto:') {
+      return parsed.href
+    }
+  } catch {
+    return null
+  }
+  return null
+}
+
+/** 剥离裸 URL 末尾误粘连的中英文标点与不成对右括号，避免破坏跳转地址。 */
+function splitTrailingUrlPunctuation(rawUrl: string): { url: string; trailing: string } {
+  let url = rawUrl
+  let trailing = ''
+  const trailingPunctRe = /[.,;:!?'"，。；：！？、》」』】）>\]]$/
+  while (url.length > 0) {
+    const last = url[url.length - 1]
+    if (last === ')') {
+      const openCount = (url.match(/\(/g) ?? []).length
+      const closeCount = (url.match(/\)/g) ?? []).length
+      if (closeCount > openCount) {
+        trailing = last + trailing
+        url = url.slice(0, -1)
+        continue
+      }
+      break
+    }
+    if (trailingPunctRe.test(last)) {
+      trailing = last + trailing
+      url = url.slice(0, -1)
+      continue
+    }
+    break
+  }
+  return { url, trailing }
+}
+
+const INLINE_LINK_CLASS =
+  'font-medium text-[#2563eb] underline decoration-[#2563eb]/45 underline-offset-[3px] transition-colors hover:text-[#1d4ed8] hover:decoration-[#1d4ed8] focus-visible:rounded-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#2563eb]'
+
 function renderInlineTokens(
   text: string,
   citations: CopilotCitationItem[],
-  onClickCitation: (citation: CopilotCitationItem) => void
+  onClickCitation: (citation: CopilotCitationItem) => void,
+  depth = 0
 ): React.ReactNode[] {
   const citationByTag = new Map(citations.map((c) => [c.tag.toUpperCase(), c]))
   const parts = text.split(
-    /(\*\*[^*]+\*\*|`[^`]+`|\[(?:E|依据\s*)\d+\]|\/api\/v1\/agent\/files\/[0-9a-f-]+\/download)/gi
+    /(\*\*[^*]+\*\*|`[^`]+`|\[[^\]\n]+\]\((?:https?:\/\/|mailto:)[^\s)\n]+\)|https?:\/\/[^\s<>「」『』【】（）\u4e00-\u9fff]+|\[(?:E|依据\s*)\d+\]|\/api\/v1\/agent\/files\/[0-9a-f-]+\/download)/gi
   )
   return parts.map((part, idx) => {
     if (!part) return null
@@ -180,14 +227,73 @@ function renderInlineTokens(
         </a>
       )
     }
+    const mdLinkMatch = /^\[([^\]\n]+)\]\(((?:https?:\/\/|mailto:)[^\s)\n]+)\)$/i.exec(part)
+    if (mdLinkMatch) {
+      const label = mdLinkMatch[1]
+      const safeHref = sanitizeExternalHref(mdLinkMatch[2])
+      if (safeHref) {
+        return (
+          <a
+            key={idx}
+            href={safeHref}
+            target="_blank"
+            rel="noopener noreferrer"
+            className={`${INLINE_LINK_CLASS} break-words`}
+          >
+            {formatDisplayText(label)}
+            <ExternalLink size={12} aria-hidden className="ml-0.5 inline-block align-[-1px] opacity-80" />
+          </a>
+        )
+      }
+      return <React.Fragment key={idx}>{formatDisplayText(label)}</React.Fragment>
+    }
+    if (/^https?:\/\//i.test(part)) {
+      const { url, trailing } = splitTrailingUrlPunctuation(part)
+      const safeHref = sanitizeExternalHref(url)
+      if (safeHref) {
+        return (
+          <React.Fragment key={idx}>
+            <a
+              href={safeHref}
+              target="_blank"
+              rel="noopener noreferrer"
+              className={`${INLINE_LINK_CLASS} break-all`}
+            >
+              {url}
+              <ExternalLink size={12} aria-hidden className="ml-0.5 inline-block align-[-1px] opacity-80" />
+            </a>
+            {trailing ? formatDisplayText(trailing) : null}
+          </React.Fragment>
+        )
+      }
+    }
     if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
+      const inner = part.slice(2, -2)
       return (
         <strong key={idx} className="font-semibold text-[#18181b]">
-          {formatDisplayText(part.slice(2, -2))}
+          {depth < 2 ? renderInlineTokens(inner, citations, onClickCitation, depth + 1) : formatDisplayText(inner)}
         </strong>
       )
     }
     if (part.startsWith('`') && part.endsWith('`') && part.length > 2) {
+      const inner = part.slice(1, -1).trim()
+      if (/^https?:\/\/\S+$/i.test(inner)) {
+        const safeHref = sanitizeExternalHref(inner)
+        if (safeHref) {
+          return (
+            <a
+              key={idx}
+              href={safeHref}
+              target="_blank"
+              rel="noopener noreferrer"
+              className={`${INLINE_LINK_CLASS} break-all`}
+            >
+              {inner}
+              <ExternalLink size={12} aria-hidden className="ml-0.5 inline-block align-[-1px] opacity-80" />
+            </a>
+          )
+        }
+      }
       return (
         <code
           key={idx}
@@ -451,8 +557,10 @@ function buildFileUpgradePrompts(
   if (/```(?:html|htm)\b/i.test(content) || /<!doctype\s+html/i.test(content)) return []
   const exts = files.map((f) => f.fileExt.toLowerCase().replace(/^\./, ''))
   const names = files.map((f) => f.fileName).join('、')
-  const hasTable = exts.some((e) => e === 'xlsx' || e === 'csv')
-  const hasDoc = exts.some((e) => e === 'docx' || e === 'pdf' || e === 'md' || e === 'txt')
+  const hasTable = exts.some((e) => e === 'xlsx' || e === 'xls' || e === 'csv')
+  const hasDoc = exts.some((e) =>
+    ['docx', 'doc', 'pptx', 'ppt', 'wps', 'dps', 'rtf', 'pdf', 'epub', 'html', 'htm', 'odt', 'md', 'txt'].includes(e)
+  )
 
   if (hasTable) {
     return [
@@ -479,6 +587,185 @@ function buildFileUpgradePrompts(
     ]
   }
   return []
+}
+
+function MarkdownTableBlock({
+  headerCells,
+  bodyRows,
+  citations,
+  onClickCitation,
+}: {
+  headerCells: string[]
+  bodyRows: string[][]
+  citations: CopilotCitationItem[]
+  onClickCitation: (citation: CopilotCitationItem) => void
+}) {
+  const [expanded, setExpanded] = React.useState(false)
+  const [copied, setCopied] = React.useState(false)
+  const dialogRef = React.useRef<HTMLDialogElement>(null)
+  const pressedOutsideRef = React.useRef(false)
+  const titleId = React.useId()
+
+  const colCount = Math.max(headerCells.length, ...bodyRows.map((r) => r.length), 1)
+  const rowCount = bodyRows.length
+  const tableSizeClass = colCount <= 2 ? 'is-compact-cols' : colCount >= 5 ? 'is-wide-cols' : ''
+
+  React.useEffect(() => {
+    const dlg = dialogRef.current
+    if (!dlg) return
+    if (expanded) {
+      if (!dlg.open) dlg.showModal()
+    } else if (dlg.open) {
+      dlg.close()
+    }
+  }, [expanded])
+
+  const handleCopyTable = async () => {
+    const sep = headerCells.map(() => '---')
+    const mdLines = [
+      `| ${headerCells.join(' | ')} |`,
+      `| ${sep.join(' | ')} |`,
+      ...bodyRows.map((row) => `| ${row.join(' | ')} |`),
+    ].join('\n')
+    try {
+      await navigator.clipboard.writeText(mdLines)
+      setCopied(true)
+      window.setTimeout(() => setCopied(false), 1800)
+    } catch {
+      // ignore clipboard permission error
+    }
+  }
+
+  const isPointerOutsideDialog = (e: React.PointerEvent<HTMLDialogElement>) => {
+    const dlg = dialogRef.current
+    if (!dlg) return false
+    const r = dlg.getBoundingClientRect()
+    return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom
+  }
+
+  const renderTable = (inModal: boolean) => (
+    <table className={cn('hj-md-table text-[13px]', tableSizeClass)}>
+      <thead>
+        <tr>
+          {headerCells.map((h, ci) => (
+            <th key={ci} scope="col">
+              {renderInlineTokens(h, citations, onClickCitation)}
+            </th>
+          ))}
+        </tr>
+      </thead>
+      <tbody>
+        {bodyRows.map((row, ri) => (
+          <tr key={ri} className="transition-colors hover:bg-[#f8fafc]">
+            {headerCells.map((_, ci) => (
+              <td key={ci} className={cn('text-[#3f3f46]', inModal && 'text-[#27272a]')}>
+                {renderInlineTokens(row[ci] ?? '', citations, onClickCitation)}
+              </td>
+            ))}
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  )
+
+  return (
+    <div className="my-3 overflow-hidden rounded-xl border border-[#e5e7eb] bg-white">
+      <div className="flex items-center justify-between gap-2 border-b border-[#f0f1f3] bg-[#fafafa] px-3 py-1.5 text-[11.5px] text-[#71717a]">
+        <span>
+          表格 · {rowCount} 行 × {colCount} 列
+        </span>
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            onClick={() => void handleCopyTable()}
+            aria-label="复制表格内容"
+            title="复制 Markdown 表格"
+            className="inline-flex min-h-[26px] items-center gap-1 rounded-md px-2 py-0.5 text-[11.5px] text-[#52525b] transition-colors hover:bg-[#eceef2] hover:text-[#18181b] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[#2563eb]"
+          >
+            {copied ? <Check size={12} className="text-[#15803d]" aria-hidden /> : <Copy size={12} aria-hidden />}
+            <span>{copied ? '已复制' : '复制'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setExpanded(true)}
+            aria-label="放大查看表格"
+            title="放大全屏查看表格"
+            className="inline-flex min-h-[26px] items-center gap-1 rounded-md px-2 py-0.5 text-[11.5px] font-medium text-[#3f3f46] transition-colors hover:bg-[#eceef2] hover:text-[#18181b] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[#2563eb]"
+          >
+            <Maximize2 size={12} aria-hidden />
+            <span>放大</span>
+          </button>
+        </div>
+      </div>
+
+      <div
+        tabIndex={0}
+        role="region"
+        aria-label={`数据表格，共 ${rowCount} 行 ${colCount} 列`}
+        className="hj-md-table-scroll max-h-[520px]"
+      >
+        {renderTable(false)}
+      </div>
+
+      <dialog
+        ref={dialogRef}
+        aria-labelledby={titleId}
+        {...({ closedby: 'any' } as Record<string, unknown>)}
+        className="hj-md-table-dialog"
+        onClose={() => {
+          if (dialogRef.current) dialogRef.current.returnValue = ''
+          setExpanded(false)
+        }}
+        onPointerDown={(e) => {
+          pressedOutsideRef.current = isPointerOutsideDialog(e)
+        }}
+        onPointerUp={(e) => {
+          if (pressedOutsideRef.current && isPointerOutsideDialog(e)) {
+            setExpanded(false)
+          }
+          pressedOutsideRef.current = false
+        }}
+      >
+        <div className="flex shrink-0 items-center justify-between gap-3 border-b border-[#e5e7eb] bg-[#fafafa] px-5 py-3.5">
+          <div className="flex items-baseline gap-2.5">
+            <h1 id={titleId} className="text-[15px] font-semibold text-[#18181b]">
+              表格放大查看
+            </h1>
+            <span className="text-[12px] text-[#71717a]">
+              共 {rowCount} 行 × {colCount} 列
+            </span>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void handleCopyTable()}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[#dcdde2] bg-white px-2.5 py-1.5 text-[12px] font-medium text-[#3f3f46] hover:bg-[#f4f4f5]"
+            >
+              {copied ? <Check size={13} className="text-[#15803d]" aria-hidden /> : <Copy size={13} aria-hidden />}
+              <span>{copied ? '已复制表格' : '复制表格'}</span>
+            </button>
+            <button
+              type="button"
+              autoFocus
+              aria-label="关闭表格放大视图"
+              onClick={() => setExpanded(false)}
+              className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[#dcdde2] bg-white text-[#52525b] hover:bg-[#f4f4f5] hover:text-[#18181b]"
+            >
+              <X size={15} aria-hidden />
+            </button>
+          </div>
+        </div>
+        <div
+          tabIndex={0}
+          role="region"
+          aria-label="放大查看的完整表格内容"
+          className="hj-md-table-scroll min-h-0 flex-1 bg-white"
+        >
+          {expanded ? renderTable(true) : null}
+        </div>
+      </dialog>
+    </div>
+  )
 }
 
 function CopilotMarkdown({
@@ -586,33 +873,13 @@ function CopilotMarkdown({
         i += 1
       }
       blocks.push(
-        <div
+        <MarkdownTableBlock
           key={`tbl-${i}`}
-          className="my-3 overflow-x-auto rounded-xl border border-[#e5e7eb] bg-white"
-        >
-          <table className="w-full border-collapse text-left text-[13px]">
-            <thead>
-              <tr className="border-b border-[#e5e7eb] bg-[#fafafa]">
-                {headerCells.map((h, ci) => (
-                  <th key={ci} className="whitespace-nowrap px-3 py-2 font-semibold text-[#18181b]">
-                    {renderInlineTokens(h, citations, onClickCitation)}
-                  </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {bodyRows.map((row, ri) => (
-                <tr key={ri} className="border-b border-[#f0f1f3] last:border-b-0">
-                  {row.map((cell, ci) => (
-                    <td key={ci} className="px-3 py-2 align-top text-[#3f3f46]">
-                      {renderInlineTokens(cell, citations, onClickCitation)}
-                    </td>
-                  ))}
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+          headerCells={headerCells}
+          bodyRows={bodyRows}
+          citations={citations}
+          onClickCitation={onClickCitation}
+        />
       )
       continue
     }
@@ -943,10 +1210,7 @@ function ApprovalCardView({
     return init
   })
 
-  const riskMeta = ACTION_RISK_META[item.risk] ?? {
-    text: item.risk,
-    cls: 'bg-[#f4f4f5] text-[#3f3f46] border-[#e4e4e7]',
-  }
+  const riskMeta = getActionRiskMeta(item.risk, item.action, item.label)
 
   const commitEdit = () => {
     const parsed: Record<string, unknown> = {}
@@ -981,17 +1245,23 @@ function ApprovalCardView({
       </div>
 
       <div className="p-3.5">
-        {item.reasonHint && (
+        {!item.resolved && !item.expiredHint && item.reasonHint && (
           <p className="mb-2.5 text-[12px] text-[#5c616b]">{item.reasonHint}</p>
         )}
 
-        <dl className="grid grid-cols-1 gap-2 rounded-lg border border-[#ebebee] bg-[#f8f9fa] p-2.5 sm:grid-cols-2">
-          {Object.entries(item.preview || {}).map(([k, v]) => (
-            <div key={k} className="min-w-0">
-              <dt className="text-[11px] text-[#5c616b]">{formatPreviewKey(k)}</dt>
-              <dd className="truncate font-medium text-[#18181b]">{formatPreviewValue(v)}</dd>
-            </div>
-          ))}
+        <dl className="grid grid-cols-1 gap-x-4 gap-y-2.5 rounded-lg border border-[#ebebee] bg-[#f8f9fa] p-3 sm:grid-cols-2">
+          {Object.entries(item.preview || {}).map(([k, v]) => {
+            const valText = formatPreviewValue(v)
+            const isWide = valText.length > 26 || valText.includes('\n')
+            return (
+              <div key={k} className={cn('min-w-0', isWide && 'sm:col-span-2')}>
+                <dt className="text-[11px] text-[#5c616b]">{formatPreviewKey(k)}</dt>
+                <dd className="mt-0.5 whitespace-pre-wrap break-words font-medium leading-relaxed text-[#18181b]">
+                  {valText}
+                </dd>
+              </div>
+            )
+          })}
         </dl>
 
         {editing && item.editableFields.length > 0 && !item.resolved && (
@@ -1066,7 +1336,7 @@ function ApprovalCardView({
             <span className="inline-flex items-center gap-1.5 text-[12px] font-medium text-[#3f3f46]">
               <CheckCircle2 size={14} className="text-[#15803d]" aria-hidden />
               {item.resolved === 'rejected'
-                ? '已人工拒绝执行'
+                ? '已拒绝执行'
                 : item.resolved === 'edited'
                   ? '已修改参数并批准执行'
                   : '已批准执行'}
@@ -1416,8 +1686,8 @@ function formatFileSizeShort(bytes?: number): string {
 
 function getFileExtTone(ext: string): 'pdf' | 'doc' | 'sheet' | 'text' {
   if (ext === 'pdf') return 'pdf'
-  if (ext === 'docx' || ext === 'doc') return 'doc'
-  if (ext === 'xlsx' || ext === 'csv') return 'sheet'
+  if (['docx', 'doc', 'pptx', 'ppt', 'wps', 'dps', 'rtf', 'odt', 'odp', 'epub', 'html', 'htm'].includes(ext)) return 'doc'
+  if (['xlsx', 'xls', 'et', 'ods', 'csv'].includes(ext)) return 'sheet'
   return 'text'
 }
 
@@ -1477,7 +1747,6 @@ export function CopilotPanel({
   const [scopeQuery, setScopeQuery] = React.useState('')
   const [scopeHighlightIdx, setScopeHighlightIdx] = React.useState(0)
   const [mentionCandidates, setMentionCandidates] = React.useState<CandidateSummary[]>([])
-  const [mentionDocs, setMentionDocs] = React.useState<KbDocumentItem[]>([])
   const [personalRules, setPersonalRules] = React.useState<PersonalRuleItem[]>([])
   const [personalStudyDocs, setPersonalStudyDocs] = React.useState<StudyDocumentSummary[]>([])
   const [pinnedMentions, setPinnedMentions] = React.useState<PinnedMention[]>([])
@@ -1587,9 +1856,9 @@ export function CopilotPanel({
                     : undefined,
               expiredHint:
                 a.status === 'voided' || a.status === 'expired'
-                  ? '该待审批动作已失效或被系统作废。'
+                  ? '本次确认已失效，请重新发送指令后再试。'
                   : a.status === 'pending' && !a.actionable
-                    ? '挂起令牌已随刷新/视角变化失效，请重新发起指令。'
+                    ? '本次确认已失效，请重新发送指令后再试。'
                     : undefined,
             })),
             executed: t.executed.map((ex) => ({
@@ -2015,18 +2284,22 @@ export function CopilotPanel({
     el.style.height = `${Math.min(Math.max(el.scrollHeight, 68), 220)}px`
   }, [input])
 
-  React.useEffect(() => {
-    if (!visible) return
-    let cancelled = false
-    fetchKbDocuments({ roleMode: storeRole, viewEpoch: storeViewEpoch })
-      .then((docs) => {
-        if (!cancelled) setMentionDocs(docs.slice(0, 12))
-      })
-      .catch(() => {})
-    return () => {
-      cancelled = true
+  const mentionKbQuery = useQuery({
+    queryKey: ['kbDocuments', 'mention', workspaceId, storeRole, storeViewEpoch],
+    enabled: visible,
+    queryFn: ({ signal }) => fetchKbDocuments({ signal, roleMode: storeRole, viewEpoch: storeViewEpoch }),
+  })
+
+  const mentionDocs = React.useMemo(() => {
+    const all = mentionKbQuery.data ?? []
+    if (workspaceId === 'general') {
+      return all.filter((d) => !d.workspaceId || d.workspaceId === 'global' || d.workspaceId === 'general')
     }
-  }, [visible, storeRole, storeViewEpoch])
+    if (workspaceId === 'hiring') {
+      return all.filter((d) => !d.workspaceId || d.workspaceId === 'global' || d.workspaceId === 'hiring')
+    }
+    return all
+  }, [mentionKbQuery.data, workspaceId])
 
   React.useEffect(() => {
     if (!isPersonal || !visible) {
@@ -2170,12 +2443,13 @@ export function CopilotPanel({
       refParts.push(`候选人：${candMentions.map((m) => m.label).join('、')}`)
     }
     if (kbMentions.length > 0) {
-      refParts.push(`知识库文档：${kbMentions.map((m) => `《${m.label}》`).join('、')}`)
+      refParts.push(`平台本地知识库文档：${kbMentions.map((m) => `《${m.label}》`).join('、')}`)
     }
     if (studyMentions.length > 0) {
       refParts.push(`个人学习资料：${studyMentions.map((m) => `《${m.label}》`).join('、')}`)
     }
     const text = refParts.length > 0 ? `【已引用 ${refParts.join('；')}】\n${baseText}` : baseText
+    const kbDocumentIds = Array.from(new Set(kbMentions.map((m) => m.id).filter(Boolean))).slice(0, 6)
     const manualRuleSlugs = isPersonal
       ? ruleMentions.map((m) => m.code || m.label).filter(Boolean)
       : []
@@ -2234,7 +2508,7 @@ export function CopilotPanel({
       executed: [],
       citations: [],
       startedAt,
-      status: '正在分析意图与调度工具…',
+      status: '正在理解您的需求…',
     }
 
     draftsByThreadRef.current.delete(activeKeyRef.current)
@@ -2290,6 +2564,7 @@ export function CopilotPanel({
           candidateId: isNonHiring ? null : candidateId,
           selectedCandidateIds: isNonHiring ? [] : mergedSelectedCandidateIds,
           fileIds: attached.map((f) => f.fileId),
+          ...(kbDocumentIds.length > 0 ? { kbDocumentIds } : {}),
           ...(manualRuleSlugs.length > 0 ? { manualRuleSlugs } : {}),
         },
         { roleMode: role, viewEpoch, signal: controller.signal },
@@ -2520,7 +2795,7 @@ export function CopilotPanel({
       ...turn,
       content: '',
       error: undefined,
-      status: '正在校验身份并从持久化检查点恢复执行…',
+      status: '正在确认授权并继续执行…',
       approvals: turn.approvals.map((a) => (a.actionId === actionId ? { ...a, resolving: true } : a)),
     }))
 
@@ -3813,7 +4088,7 @@ export function CopilotPanel({
           type="file"
           hidden
           multiple
-          accept=".pdf,.docx,.txt,.xlsx,.csv,.md,.json,.png,.jpg,.jpeg,.webp,.bmp,.gif"
+          accept=".pdf,.docx,.doc,.pptx,.ppt,.wps,.et,.dps,.rtf,.odt,.ods,.odp,.epub,.html,.htm,.txt,.xlsx,.xls,.csv,.md,.json,.png,.jpg,.jpeg,.webp,.bmp,.gif"
           onChange={(e) => {
             const files = Array.from(e.target.files ?? [])
             e.target.value = ''
@@ -3905,18 +4180,23 @@ export function CopilotPanel({
               {loadingThreadId === current.id && current.turns.length === 0 ? (
                 <p className="thinking" role="status" aria-live="polite">
                   <span className="thinking-dot animate-pulse" aria-hidden />
-                  <span>正在从数据库恢复历史会话…</span>
+                  <span>正在加载历史会话…</span>
                 </p>
               ) : null}
               {current.turns.map((turn, index) => {
                 const durText = formatDuration(turn.durationMs)
                 const copyId = `${current.id}-${index}`
                 const isTurnDone = !activeIsStreaming || index < current.turns.length - 1
+                const visibleContent =
+                  turn.approvals.length > 0 &&
+                  /^已准备就绪待执行动作[，,。]/.test(turn.content.trim())
+                    ? ''
+                    : turn.content
 
                 return (
                   <article className="turn" key={index}>
                     <div className="question">
-                      <p>{turn.question}</p>
+                      <p>{formatDisplayText(turn.question)}</p>
                       {turn.attachedFiles.length > 0 && (
                         <div className="mt-1.5 flex flex-wrap gap-1.5">
                           {turn.attachedFiles.map((f) => (
@@ -3938,7 +4218,7 @@ export function CopilotPanel({
 
                     <div className="answer">
                       {/* 图1顶部：开场任务摘要（明确说明要做什么、输出什么） */}
-                      {turn.brief && <p className="turn-brief">{turn.brief}</p>}
+                      {turn.brief && <p className="turn-brief">{formatDisplayText(turn.brief)}</p>}
 
                       {/* 任务规划进度卡片（极简浅灰圆角清单，置于思考链路折叠区上方保持常驻清晰可见） */}
                       {turn.plan.length > 0 && (
@@ -4050,12 +4330,16 @@ export function CopilotPanel({
                                           <div className="trace-note-line">{formatDisplayText(tr.detail)}</div>
                                         )}
 
-                                        {tr.argsPreview && tr.argsPreview !== '{}' && (
-                                          <details className="trace-args-disclosure">
-                                            <summary className="trace-args-summary">查看调用参数</summary>
-                                            <pre className="trace-args-pre">{tr.argsPreview}</pre>
-                                          </details>
-                                        )}
+                                        {tr.argsPreview &&
+                                          tr.argsPreview !== '{}' &&
+                                          !['lark_cli', 'dingtalk_cli', 'wecom_cli', 'submit_action'].includes(
+                                            tr.name
+                                          ) && (
+                                            <details className="trace-args-disclosure">
+                                              <summary className="trace-args-summary">查看调用参数</summary>
+                                              <pre className="trace-args-pre">{tr.argsPreview}</pre>
+                                            </details>
+                                          )}
                                       </li>
                                     )
                                   })}
@@ -4102,9 +4386,9 @@ export function CopilotPanel({
                         />
                       ))}
 
-                      {turn.content && (
+                      {visibleContent && (
                         <CopilotMarkdown
-                          content={turn.content}
+                          content={visibleContent}
                           citations={turn.citations}
                           runId={turn.runId}
                           artifactVersions={turn.artifactVersions}
@@ -4327,14 +4611,14 @@ export function CopilotPanel({
                         </div>
                       )}
 
-                      {isTurnDone && turn.content && (
+                      {isTurnDone && visibleContent && (
                         <div className="answer-actions">
                           <button
                             type="button"
                             className="answer-action-btn"
                             title="复制回答内容"
                             aria-label="复制回答内容"
-                            onClick={() => handleCopyAnswer(copyId, turn.content)}
+                            onClick={() => handleCopyAnswer(copyId, visibleContent)}
                           >
                             {copiedKey === copyId ? (
                               <>

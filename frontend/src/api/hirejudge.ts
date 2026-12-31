@@ -37,6 +37,7 @@ import type {
   JobMemberItem,
   JobProfile,
   KbDocumentItem,
+  KbSearchResponse,
   OfferRecordItem,
   OfferSendEmailResponse,
   ParsedJdDraft,
@@ -1027,6 +1028,7 @@ export async function streamAgentChat(
     candidateId?: string | null
     selectedCandidateIds?: string[]
     fileIds?: string[]
+    kbDocumentIds?: string[]
     manualRuleSlugs?: string[]
     commandSlug?: string | null
   },
@@ -1121,6 +1123,17 @@ export function uploadAgentFile(file: File, ctx: AuthContext) {
   })
 }
 
+export function deleteAgentFile(fileId: string, ctx: AuthContext) {
+  return apiRequest<{ deleted: boolean; fileId: string }>(
+    `/api/v1/agent/files/${encodeURIComponent(fileId)}`,
+    {
+      method: 'DELETE',
+      adminOnly: true,
+      ...ctx,
+    }
+  )
+}
+
 export function fetchWorkbenches(ctx: AuthContext) {
   return apiRequest<WorkbenchesResponse>('/api/v1/workbenches', {
     method: 'GET',
@@ -1159,10 +1172,43 @@ export function createKbDocument(
   })
 }
 
+export function uploadKbDocumentFile(
+  file: File,
+  opts: { title?: string; category?: string; workspaceId?: WorkspaceScopeId },
+  ctx: AuthContext
+) {
+  const form = new FormData()
+  form.append('file', file, file.name)
+  if (opts.title?.trim()) form.append('title', opts.title.trim())
+  if (opts.category) form.append('category', opts.category)
+  if (opts.workspaceId) form.append('workspace_id', opts.workspaceId)
+  return apiRequest<KbDocumentItem>('/api/v1/kb/documents/upload', {
+    method: 'POST',
+    adminOnly: true,
+    body: form,
+    ...ctx,
+  })
+}
+
 export function deleteKbDocument(docId: string, ctx: AuthContext) {
   return apiRequest<{ deleted: boolean }>(`/api/v1/kb/documents/${encodeURIComponent(docId)}`, {
     method: 'DELETE',
     adminOnly: true,
+    ...ctx,
+  })
+}
+
+export function searchKbDocuments(
+  query: string,
+  ctx: AuthContext,
+  opts?: { workspaceId?: WorkspaceScopeId; documentTitle?: string; topK?: number }
+) {
+  const params = new URLSearchParams({ q: query.trim() })
+  if (opts?.workspaceId) params.set('workspace_id', opts.workspaceId)
+  if (opts?.documentTitle?.trim()) params.set('document_title', opts.documentTitle.trim())
+  if (opts?.topK) params.set('top_k', String(opts.topK))
+  return apiRequest<KbSearchResponse>(`/api/v1/kb/search?${params.toString()}`, {
+    method: 'GET',
     ...ctx,
   })
 }

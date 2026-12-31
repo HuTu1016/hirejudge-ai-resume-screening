@@ -92,42 +92,6 @@ def _validate_uuid(raw_id: str, label: str = "jobId") -> UUID:
         raise HireJudgeError(404, f"无效的 {label}：{raw_id}", "NOT_FOUND") from exc
 
 
-_DEFAULT_JOBS = [
-    {
-        "title": "高级 Python 后端与大模型智能体工程师",
-        "department": "AI 平台研发部",
-        "description": "负责高并发 FastAPI 后端服务、LangGraph 多智能体编排与 PostgreSQL/pgvector 检索系统建设。",
-        "structured_criteria": {
-            "required_skills": ["Python", "FastAPI", "PostgreSQL", "LangGraph", "RAG", "Redis"],
-            "preferred_skills": ["Docker", "Pytest", "向量数据库"],
-        },
-        "hard_filters": {
-            "enabled": True,
-            "cap_score": 50.0,
-            "summary": "本科及以上学历 · 具备 Python 后端与数据库开发经验 · 必持 Python / FastAPI 核心技能",
-        },
-        "scoring_weights": {"skill": 45, "project": 25, "experience": 15, "education": 15},
-        "redline_keywords": ["简历造假", "竞业限制未解除"],
-    },
-    {
-        "title": "全栈前端架构师 (React 18 / TypeScript)",
-        "department": "企业级 SaaS 产品部",
-        "description": "负责高信息密度 B2B SaaS 工作台架构设计、Design System 组件库与大规模虚拟列表性能优化。",
-        "structured_criteria": {
-            "required_skills": ["React", "TypeScript", "Tailwind CSS", "Zustand", "Vite"],
-            "preferred_skills": ["Radix UI", "shadcn/ui", "无障碍设计"],
-        },
-        "hard_filters": {
-            "enabled": True,
-            "cap_score": 50.0,
-            "summary": "本科及以上学历 · 精通 React 18 与 TypeScript 强类型工程体系",
-        },
-        "scoring_weights": {"skill": 45, "project": 25, "experience": 15, "education": 15},
-        "redline_keywords": ["外包挂靠"],
-    },
-]
-
-
 @router.get(
     "",
     summary="获取招聘岗位列表",

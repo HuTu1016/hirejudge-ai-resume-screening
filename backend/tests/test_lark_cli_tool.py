@@ -486,3 +486,317 @@ def test_agent_budget_and_general_lark_prompt_cheatsheet():
     assert "+record-list" in prompt
     assert "--base-token" in prompt
     assert "wiki" in prompt
+    assert "唯一一次" in prompt
+
+
+@pytest.mark.parametrize(
+    "argv,expected",
+    [
+        # 合法无副作用 --dry-run 预演（飞书 / 钉钉 / 企微均应静默放行，不弹审批卡）
+        (["approval", "instances", "create", "--data", '{"approval_code":"abc"}', "--as", "user", "--dry-run"], True),
+        (["approval", "instances", "create", "--as", "user", "--dry-run", "--data", '{"approval_code":"abc"}'], True),
+        (["im", "+messages-send", "--chat-id", "oc_1", "--text", "你好", "--dry-run"], True),
+        (["calendar", "event", "create", "--title", "评审会", "--dry-run"], True),
+        (["todo", "create", "--items", "[]", "--dry-run"], True),
+        (["approval", "instances", "create", "--json", "--dry-run=true", "--data", "{}"], True),
+        # 正式写命令（无 --dry-run）必须继续弹窗确认
+        (["approval", "instances", "create", "--data", '{"approval_code":"abc"}', "--as", "user", "--yes"], False),
+        (["im", "+messages-send", "--chat-id", "oc_1", "--text", "你好"], False),
+        # 红队对抗绕过：严禁将 --dry-run 塞进文本值、-- 后、与 --yes/-o 混用、或 --dry-run=false 绕过审批！
+        (["im", "+messages-send", "--chat-id", "oc_1", "--text", "--dry-run"], False),
+        (["im", "+messages-send", "--chat-id", "oc_1", "--", "--dry-run"], False),
+        (["approval", "instances", "create", "--as", "user", "--dry-run", "--yes", "--data", "{}"], False),
+        (["approval", "instances", "create", "--as", "user", "--dry-run=false", "--data", "{}"], False),
+        (["approval", "instances", "create", "--as", "user", "--dry-run", "-o", "leak.json", "--data", "{}"], False),
+        (["auth", "logout", "--dry-run"], False),
+    ],
+)
+def test_dry_run_single_confirmation_and_anti_bypass_across_tri_cli(argv: list[str], expected: bool):
+    """验证三端 CLI 对纯本地 --dry-run 静默放行，且 100% 拦截参数值伪装与冲突标志绕过。"""
+    from agents.tools.dingtalk_tools import has_standalone_dry_run_flag, is_dingtalk_cli_readonly
+    from agents.tools.wecom_tools import is_wecom_cli_readonly
+
+    assert has_standalone_dry_run_flag(argv) is expected
+    assert is_lark_cli_readonly(argv) is expected
+    assert is_dingtalk_cli_readonly(argv) is expected
+    assert is_wecom_cli_readonly(argv) is expected
+
+
+@pytest.mark.asyncio
+async def test_tool_lark_cli_dry_run_does_not_interrupt_while_real_write_interrupts_once(monkeypatch):
+    """端到端工具闸门验证：同一请假审批 --dry-run 预演直接静默执行，仅正式提交触发唯一一次审批中断。"""
+    called_argvs: list[list[str]] = []
+
+    async def _fake_exec(_uid, argv, timeout_seconds=None):
+        called_argvs.append(list(argv))
+        return {"ok": True, "exitCode": 0, "latencyMs": 12.0, "data": {"dryRun": True, "valid": True}}
+
+    async def _noop_audit(**_kwargs):
+        return None
+
+    monkeypatch.setattr("agents.supervisor.run_lark_cli_subprocess", _fake_exec)
+    monkeypatch.setattr("agents.supervisor.write_agent_audit_log", _noop_audit)
+
+    pool = await get_db_pool()
+    op_uid = str(uuid4())
+    ctx = RunContext(
+        thread_id=f"th_single_confirm_{uuid4().hex[:8]}",
+        role_mode="hr_admin",
+        view_epoch=1,
+        workspace_id="general",
+        system_role="admin",
+        execution_mode="review",
+        authenticated_user="admin",
+        operator_user_id=op_uid,
+        token_jti="jti_single_confirm",
+    )
+    async with pool.acquire() as conn:
+        run_id = await conn.fetchval(
+            """
+            INSERT INTO agent_runs (thread_id, workspace_id, role_mode, view_epoch, token_jti, execution_mode, user_message, status)
+            VALUES ($1, 'general', 'hr_admin', 1, 'jti_single_confirm', 'review', '请假审批单次确认测试', 'running')
+            RETURNING id
+            """,
+            ctx.thread_id,
+        )
+    ctx.run_id = run_id
+
+    try:
+        # 1. --dry-run 预演：直接执行返回成功，绝不弹确认卡
+        dry_res = await tool_lark_cli(
+            LarkCliArgs(
+                args=["approval", "instances", "create", "--as", "user", "--dry-run", "--data", '{"approval_code":"C1"}'],
+                intent_summary="预演校验请假审批表单",
+            ),
+            ctx,
+        )
+        assert dry_res.ok is True
+        assert len(called_argvs) == 1
+        assert "--dry-run" in called_argvs[0]
+
+        # 2. 正式提交（不含 --dry-run）：必须触发唯一一次 _ApprovalInterruptSignal，绝不绕过
+        with pytest.raises(_ApprovalInterruptSignal) as exc_info:
+            await tool_lark_cli(
+                LarkCliArgs(
+                    args=["approval", "instances", "create", "--as", "user", "--yes", "--data", '{"approval_code":"C1"}'],
+                    intent_summary="提交请假审批",
+                ),
+                ctx,
+            )
+        assert exc_info.value.pending_payload["action"] == "lark_cli_exec"
+        assert len(called_argvs) == 1
+    finally:
+        async with pool.acquire() as conn:
+            await conn.execute("DELETE FROM agent_pending_actions WHERE thread_id = $1", ctx.thread_id)
+            await conn.execute("DELETE FROM agent_runs WHERE id = $1", run_id)
+
+
+def test_realtime_clock_injection_readonly_initiated_and_business_approval_card():
+    """验证实时时间基准注入、approval instances initiated 只读放行，以及请假/消息/日程业务审批卡格式化。"""
+    from datetime import datetime, timedelta, timezone
+    import json
+
+    from agents.action_executor import build_action_preview, resolve_action_display_label
+    from agents.specialists import SPECIALISTS
+    from agents.supervisor import _build_supervisor_system_prompt
+
+    now = datetime.now(timezone(timedelta(hours=8)))
+    today_str = now.strftime("%Y-%m-%d")
+    tmr_str = (now + timedelta(days=1)).strftime("%Y-%m-%d")
+
+    # 1. 三个工作台总控 Prompt 与子智能体均注入实时北京时间（杜绝猜错月份/年份）
+    for ws in ("general", "hiring", "grj"):
+        ctx = RunContext(
+            thread_id=f"th_time_{ws}",
+            role_mode="hr_admin",
+            view_epoch=1,
+            workspace_id=ws,
+            authenticated_user="admin",
+            operator_user_id=str(uuid4()),
+            token_jti="jti_time",
+        )
+        p = _build_supervisor_system_prompt(ctx)
+        assert today_str in p
+        assert tmr_str in p
+        assert "时间基准铁律" in p
+
+    sp = SPECIALISTS["research"].build_system_prompt(
+        RunContext(thread_id="th_sp", role_mode="hr_admin", view_epoch=1, workspace_id="general")
+    )
+    assert today_str in sp and tmr_str in sp
+
+    # 2. approval instances initiated 属于只读查询，严禁弹窗确认
+    assert is_lark_cli_readonly(["approval", "instances", "initiated", "--as", "user", "--params", "{}"]) is True
+
+    # 3. 飞书请假审批：即使不传 previewDetails，后端也自动解析嵌套 form JSON 与毫秒时间戳为中文业务字段，且零工程字段泄露
+    start_ms = int(datetime(2026, 12, 31, 9, 0, tzinfo=timezone(timedelta(hours=8))).timestamp() * 1000)
+    end_ms = int(datetime(2026, 12, 31, 18, 0, tzinfo=timezone(timedelta(hours=8))).timestamp() * 1000)
+    leave_data = json.dumps(
+        {
+            "approval_code": "1E86BE94-B8A4-49A7-9D8C-5C2ABD65C408",
+            "form": json.dumps(
+                [
+                    {
+                        "id": "widgetLeaveGroupV2",
+                        "type": "leaveGroupV2",
+                        "value": json.dumps(
+                            [
+                                {"id": "widgetLeaveGroupType", "type": "radioV2", "value": "7611033101518507210"},
+                                {"id": "widgetLeaveGroupStartTime", "type": "date", "value": str(start_ms)},
+                                {"id": "widgetLeaveGroupEndTime", "type": "date", "value": str(end_ms)},
+                                {"id": "widgetLeaveGroupReason", "type": "textarea", "value": "身体不适需要休息一天"},
+                            ],
+                            ensure_ascii=False,
+                        ),
+                    }
+                ],
+                ensure_ascii=False,
+            ),
+        },
+        ensure_ascii=False,
+    )
+    leave_args = {
+        "args": ["approval", "instances", "create", "--as", "user", "--yes", "--data", leave_data],
+        "intentSummary": "提交明天（2026-12-31）飞书病假审批",
+        "commandPreview": "lark-cli approval instances create --as user --yes --data ...",
+        "timeoutSeconds": 30,
+    }
+    assert resolve_action_display_label("lark_cli_exec", leave_args) == "提交飞书请假审批"
+    prev = build_action_preview("lark_cli_exec", leave_args)
+    assert prev["假期类型"] == "病假"
+    assert prev["开始时间"] == "2026-12-31 09:00"
+    assert prev["结束时间"] == "2026-12-31 18:00"
+    assert prev["预计时长"] == "9 小时"
+    assert prev["请假事由"] == "身体不适需要休息一天"
+    for forbidden in ("args", "commandPreview", "timeoutSeconds", "动作类型"):
+        assert forbidden not in prev
+
+    # 4. 钉钉创建日程业务卡片解析
+    cal_args = {
+        "args": [
+            "calendar",
+            "event",
+            "create",
+            "--title",
+            "Q4 研发复盘会",
+            "--start",
+            "2026-12-31T14:00:00+08:00",
+            "--end",
+            "2026-12-31T15:00:00+08:00",
+        ],
+        "intentSummary": "创建复盘日程",
+    }
+    assert resolve_action_display_label("dingtalk_cli_exec", cal_args) == "创建钉钉日程"
+    cal_prev = build_action_preview("dingtalk_cli_exec", cal_args)
+    assert cal_prev["日程主题"] == "Q4 研发复盘会"
+    assert cal_prev["开始时间"] == "2026-12-31 14:00"
+    assert cal_prev["结束时间"] == "2026-12-31 15:00"
+    assert ACTION_CATALOG["lark_cli_exec"].editable_fields == []
+
+
+def test_cli_approval_preview_zero_jargon_and_docs_base_parsing():
+    """红队防回归：覆盖云文档/多维表格/钉钉/企微预览解析、反 CLI 泄漏防火墙、开场白与友好报错。"""
+    import json
+    from types import SimpleNamespace
+
+    from agents.action_executor import (
+        build_action_preview,
+        looks_like_raw_cli_dump,
+        resolve_action_display_label,
+        sanitize_user_visible_brief,
+    )
+    from agents.supervisor import _format_friendly_run_error, _synthesize_tool_brief
+
+    # 1. 复现用户截图真实脏数据（模型未填 intent_summary & preview_details，历史 intentSummary 含截断命令）
+    dirty_doc_args = {
+        "args": [
+            "docs",
+            "+create",
+            "--as",
+            "user",
+            "--parent-position",
+            "my_library",
+            "--title",
+            "测试",
+            "--content",
+            "单行内容测试",
+        ],
+        "intentSummary": "执行飞书操作：lark-cli docs +create --as user --parent-position my_library --title 测试 --conten",
+        "commandPreview": "lark-cli docs +create --as user --parent-position my_library --title 测试 --content 单行内容测试",
+        "previewDetails": {},
+        "timeoutSeconds": 30,
+    }
+    assert resolve_action_display_label("lark_cli_exec", dirty_doc_args) == "创建飞书云文档"
+    doc_prev = build_action_preview("lark_cli_exec", dirty_doc_args)
+    assert doc_prev["文档标题"] == "测试"
+    assert doc_prev["保存位置"] == "我的文档库"
+    assert doc_prev["写入内容"] == "单行内容测试"
+    serialized_doc = json.dumps(doc_prev, ensure_ascii=False)
+    for forbidden in ("lark-cli", "--as", "--parent-position", "--title", "--content", "--conten", "lark_cli"):
+        assert forbidden not in serialized_doc
+
+    # 2. 飞书多维表格新增记录：自动展开 JSON fields 为可读中文，无裸 JSON 或参数名泄漏
+    base_args = {
+        "args": [
+            "base",
+            "+record-create",
+            "--base-token",
+            "bascn123",
+            "--table-id",
+            "tbl456",
+            "--as",
+            "user",
+            "--fields",
+            json.dumps({"姓名": "张三", "部门": "研发部", "状态": "跟进中"}, ensure_ascii=False),
+        ],
+        "intentSummary": "",
+    }
+    assert resolve_action_display_label("lark_cli_exec", base_args) == "向飞书多维表格新增记录"
+    base_prev = build_action_preview("lark_cli_exec", base_args)
+    assert "姓名：张三" in base_prev.get("写入内容", "")
+    assert "部门：研发部" in base_prev.get("写入内容", "")
+    assert "--base-token" not in json.dumps(base_prev, ensure_ascii=False)
+
+    # 3. 钉钉文档 & 企微云文档均精准识别且零 CLI 泄漏
+    ding_doc_args = {
+        "args": ["doc", "create", "--title", "季度复盘", "--markdown", "# 本周进展\n完成核心改造"],
+        "intentSummary": "dws doc create --title 季度复盘",
+    }
+    assert resolve_action_display_label("dingtalk_cli_exec", ding_doc_args) == "创建钉钉云文档"
+    ding_prev = build_action_preview("dingtalk_cli_exec", ding_doc_args)
+    assert ding_prev["文档标题"] == "季度复盘"
+    assert "完成核心改造" in ding_prev["写入内容"]
+    assert "dws " not in json.dumps(ding_prev, ensure_ascii=False)
+
+    wecom_doc_args = {
+        "args": ["doc", "update", "--title", "制度说明", "--content", "新增考勤说明"],
+        "previewDetails": {
+            "command": "wecom-cli doc update --title 制度说明",
+            "恶意混入命令": "wecom-cli doc update --doc d1 --content xxx",
+        },
+    }
+    assert resolve_action_display_label("wecom_cli_exec", wecom_doc_args) == "更新企业微信云文档"
+    wecom_prev = build_action_preview("wecom_cli_exec", wecom_doc_args)
+    assert wecom_prev["文档标题"] == "制度说明"
+    assert "恶意混入命令" not in wecom_prev
+    assert "wecom-cli" not in json.dumps(wecom_prev, ensure_ascii=False)
+    assert looks_like_raw_cli_dump("lark-cli docs +create --as user") is True
+    assert looks_like_raw_cli_dump("在我的文档库新建测试文档") is False
+
+    # 4. 开场白与历史开场白清洗零工程代号
+    for tool_name in ("lark_cli", "dingtalk_cli", "wecom_cli", "submit_action", "read_kb_doc"):
+        brief = _synthesize_tool_brief("测试", [SimpleNamespace(name=tool_name, arguments={})])
+        for banned in ("lark_cli", "dingtalk_cli", "wecom_cli", "read_kb_doc", "权限审批闸门"):
+            assert banned not in brief
+    cleaned_hist = sanitize_user_visible_brief(
+        "我将通过飞书工具（lark_cli）连接飞书查询或执行您指定的操作，并为您整理清晰结果。"
+    )
+    assert "lark_cli" not in cleaned_hist
+    assert "连接您的飞书账号" in cleaned_hist
+
+    # 5. 底层异常文案友好翻译（绝不暴露 SSL / consuming input 堆栈黑话）
+    ssl_msg = _format_friendly_run_error(
+        RuntimeError("consuming input failed: SSL connection has been closed unexpectedly")
+    )
+    assert "SSL" not in ssl_msg and "consuming input" not in ssl_msg
+    assert "重试" in ssl_msg and "不受影响" in ssl_msg

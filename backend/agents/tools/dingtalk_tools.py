@@ -105,6 +105,85 @@ _BLOCKED_FLAGS: frozenset[str] = frozenset(
 
 _YES_FLAGS: frozenset[str] = frozenset({"-y", "--yes"})
 
+_DRY_RUN_SAFE_PREV_BOOL_FLAGS: frozenset[str] = frozenset(
+    {
+        "--json",
+        "--readonly",
+        "--quiet",
+        "--verbose",
+        "-v",
+        "--debug",
+        "--compact",
+        "--all",
+        "--page-all",
+        "--is-all-day",
+        "--intl",
+        "--international",
+        "--no-browser",
+    }
+)
+
+_DRY_RUN_BLOCKED_TOP_COMMANDS: frozenset[str] = frozenset(
+    {
+        "auth",
+        "config",
+        "profile",
+        "plugin",
+        "upgrade",
+        "update",
+        "uninstall",
+        "init",
+        "login",
+        "logout",
+        "skill",
+        "skills",
+    }
+)
+
+_DRY_RUN_CONFLICT_FLAGS: frozenset[str] = frozenset(
+    {
+        "-y",
+        "--yes",
+        "--force",
+        "-o",
+        "--output",
+        "--output-dir",
+        "--dry-run=false",
+        "--dry-run=0",
+    }
+)
+
+
+def has_standalone_dry_run_flag(argv: list[str]) -> bool:
+    """
+    安全判定命令是否为纯本地无副作用的 `--dry-run` 预演校验（适用于 lark-cli / dws / wecom-cli）：
+    1. 严禁对 auth/config/profile/init 等管理或凭据类顶层命令放行；
+    2. 若出现 `--yes` / `-y` / `--force` / `-o` / `--output` / `--output-dir` / `--dry-run=false` 一律拒绝按只读放行；
+    3. 遇 `--` 立即停止扫描，且要求 `--dry-run` 前一个 token 不能是未知的带值 flag（防止 `--text --dry-run` 将正文伪装成标志位绕过审批）。
+    """
+    if len(argv) < 2:
+        return False
+    first = argv[0].strip().lower()
+    if first in _DRY_RUN_BLOCKED_TOP_COMMANDS:
+        return False
+
+    found_dry_run = False
+    for idx, raw_tok in enumerate(argv):
+        tok = raw_tok.strip().lower()
+        if tok == "--":
+            break
+        flag_name = tok.split("=", 1)[0]
+        if tok in _DRY_RUN_CONFLICT_FLAGS or flag_name in ("-y", "--yes", "--force", "-o", "--output", "--output-dir"):
+            return False
+        if tok in ("--dry-run", "--dry-run=true", "--dry-run=1"):
+            if idx == 0:
+                return False
+            prev = argv[idx - 1].strip().lower()
+            if prev.startswith("-") and "=" not in prev and prev not in _DRY_RUN_SAFE_PREV_BOOL_FLAGS:
+                continue
+            found_dry_run = True
+    return found_dry_run
+
 _READONLY_TOP_COMMANDS: frozenset[str] = frozenset({"schema", "version", "help", "doctor"})
 
 _READONLY_LEAF_VERBS: frozenset[str] = frozenset(
@@ -782,6 +861,8 @@ def is_dingtalk_cli_readonly(argv: list[str]) -> bool:
     lower_tokens = [t.lower() for t in argv]
     if any(t in ("--help", "-h", "--version") for t in lower_tokens):
         return True
+    if has_standalone_dry_run_flag(argv):
+        return True
 
     first = lower_tokens[0]
     if first in _READONLY_TOP_COMMANDS:
@@ -832,6 +913,8 @@ async def is_dingtalk_cli_readonly_verified(argv: list[str], user_id: str | UUID
         return False
     lower_tokens = [t.lower() for t in argv]
     if any(t in ("--help", "-h", "--version") for t in lower_tokens):
+        return True
+    if has_standalone_dry_run_flag(argv):
         return True
     if lower_tokens[0] in _READONLY_TOP_COMMANDS or (lower_tokens[0] == "auth" and len(lower_tokens) >= 2 and lower_tokens[1] == "status"):
         return True

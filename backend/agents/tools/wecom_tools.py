@@ -47,6 +47,7 @@ from agents.tools.dingtalk_tools import (
     decrypt_user_cli_bundle,
     encrypt_user_cli_bundle,
     get_cli_vault_root,
+    has_standalone_dry_run_flag,
     normalize_user_uuid,
 )
 from core.config import get_settings
@@ -574,6 +575,8 @@ def is_wecom_cli_readonly(argv: list[str]) -> bool:
 
     lower_tokens = [t.lower() for t in argv]
     if any(t in ("--help", "-h", "--version", "-V", "--doc", "--schema") for t in argv):
+        return True
+    if has_standalone_dry_run_flag(argv):
         return True
 
     first = lower_tokens[0]

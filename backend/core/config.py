@@ -110,6 +110,8 @@ class Settings(BaseSettings):
     wecom_cli_bin: str = ""
     wecom_cli_timeout_seconds: float = 30.0
     cli_vault_dir: str = ""
+    mineru_api_url: str = ""
+    mineru_api_key: str = ""
     deep_review_score_band: str = "75,85"
     deep_review_min_page_chars: int = 80
 
